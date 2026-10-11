@@ -6,7 +6,7 @@ applyTo:
   - **/.claude/learning/task-skill-proposals.json
   - **/.claude/learning/skill-adoption.jsonl
   - **/.claude/learning/runs.jsonl
-deployedAt: "2026-10-11T16:47:37.458Z"
+deployedAt: "2026-10-11T16:49:24.689Z"
 ---
 
 # extension-value-audit
