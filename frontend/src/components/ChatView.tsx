@@ -1,0 +1,1316 @@
+import React, { useState, useRef, useEffect, useMemo } from "react";
+import {
+  Send,
+  Trash2,
+  Download,
+  Sliders,
+  Copy,
+  Check,
+  Zap,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  BrainCircuit,
+  Sparkles,
+  StopCircle,
+  Terminal,
+  Globe,
+  ExternalLink,
+  ShieldAlert,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+} from "lucide-react";
+import { api } from "../lib/api";
+import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
+import { SteveAvatar } from "./SteveAvatar";
+import type { AvatarStatus } from "./SteveAvatar";
+import { VoiceController } from "./VoiceController";
+import { VisionFeed } from "./VisionFeed";
+import { useVoice } from "../hooks/useVoice";
+import { useCamera } from "../hooks/useCamera";
+
+interface ChatViewProps {
+  systemPromptOverride: string;
+  onUpdateSystemPrompt: (prompt: string) => void;
+}
+
+interface DisplayMessage extends ChatMessage {
+  id: string;
+  timestamp: string;
+  latencyMs?: number;
+  thought?: string;
+  finalContent: string;
+  isStreaming?: boolean;
+  toolActivities?: ToolActivityItem[];
+  critique?: {
+    score: number;
+    feedback: string;
+    rubric: Record<string, number>;
+  };
+}
+
+// Helper: Split raw content into <thought> and final response
+function parseCoTContent(raw: string): { thought: string; final: string; isStillThinking: boolean } {
+  const thoughtMatch = raw.match(/<thought>([\s\S]*?)<\/thought>/i);
+  if (thoughtMatch) {
+    const thought = thoughtMatch[1].trim();
+    const final = raw.replace(/<thought>[\s\S]*?<\/thought>/i, "").trim();
+    return { thought, final, isStillThinking: false };
+  }
+
+  // Check if open <thought> tag is currently streaming without closing tag yet
+  const openTagMatch = raw.match(/<thought>([\s\S]*)$/i);
+  if (openTagMatch) {
+    return { thought: openTagMatch[1].trim(), final: "", isStillThinking: true };
+  }
+
+  return { thought: "", final: raw, isStillThinking: false };
+}
+
+interface ExtractedSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+function extractSources(content: string, toolActivities?: ToolActivityItem[]): ExtractedSource[] {
+  const sources: ExtractedSource[] = [];
+  const seenUrls = new Set<string>();
+
+  const getDomain = (urlStr: string) => {
+    try {
+      const parsed = new URL(urlStr);
+      return parsed.hostname.replace(/^www\./, "");
+    } catch {
+      return "external";
+    }
+  };
+
+  // 1. Markdown links: [Title](https://...)
+  const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let match;
+  while ((match = mdLinkRegex.exec(content)) !== null) {
+    const title = match[1].trim();
+    const url = match[2].trim();
+    if (!seenUrls.has(url)) {
+      seenUrls.add(url);
+      sources.push({ title, url, domain: getDomain(url) });
+    }
+  }
+
+  // 2. Raw URLs (e.g. from plain sources lists)
+  const rawUrlRegex = /(https?:\/\/[^\s)\]<>"']+)/g;
+  while ((match = rawUrlRegex.exec(content)) !== null) {
+    const url = match[1].trim().replace(/[.,;:]+$/, "");
+    if (!seenUrls.has(url)) {
+      seenUrls.add(url);
+      sources.push({ title: getDomain(url), url, domain: getDomain(url) });
+    }
+  }
+
+  // 3. Tool activities (fetch_web_page, web_search)
+  if (toolActivities) {
+    for (const act of toolActivities) {
+      if (act.args && typeof act.args === "object") {
+        const potentialUrl = (act.args as any).url;
+        if (typeof potentialUrl === "string" && potentialUrl.startsWith("http") && !seenUrls.has(potentialUrl)) {
+          seenUrls.add(potentialUrl);
+          sources.push({
+            title: `Live Fetch: ${getDomain(potentialUrl)}`,
+            url: potentialUrl,
+            domain: getDomain(potentialUrl),
+          });
+        }
+      }
+    }
+  }
+
+  return sources;
+}
+
+function extractApprovalIds(content: string, toolActivities?: ToolActivityItem[]): string[] {
+  const ids = new Set<string>();
+  const match = content.match(/appr-\d+-[a-z0-9]+/gi);
+  if (match) {
+    match.forEach((id) => ids.add(id));
+  }
+  if (toolActivities) {
+    for (const act of toolActivities) {
+      if (act.result && typeof act.result === "object") {
+        const approval = (act.result as any).approval;
+        if (approval && approval.id) {
+          ids.add(approval.id);
+        }
+      }
+    }
+  }
+  return Array.from(ids);
+}
+
+export const ChatView: React.FC<ChatViewProps> = ({
+  systemPromptOverride,
+  onUpdateSystemPrompt,
+}) => {
+  const [messages, setMessages] = useState<DisplayMessage[]>([
+    {
+      id: "initial-steve",
+      role: "assistant",
+      content:
+        "<thought>\nPlatform initialized. Establishing primary user connection.\nStanding by for software architecture, cybersecurity, and multimodal directives.\n</thought>\n\nGreetings. I'm Steve, your personal AI systems engineer and cybersecurity strategist. How can I assist your operations today?",
+      thought:
+        "Platform initialized. Establishing primary user connection.\nStanding by for software architecture, cybersecurity, and multimodal directives.",
+      finalContent:
+        "Greetings. I'm Steve, your personal AI systems engineer and cybersecurity strategist. How can I assist your operations today?",
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      latencyMs: 8,
+    },
+  ]);
+
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [temperature, setTemperature] = useState(0.7);
+  const [webAccess, setWebAccess] = useState<boolean>(() => {
+    const stored = localStorage.getItem("steve_web_access");
+    return stored !== null ? stored === "true" : true; // Default ON
+  });
+  const [showSettings, setShowSettings] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({
+    "initial-steve": false,
+  });
+  const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
+  const [approvalStates, setApprovalStates] = useState<
+    Record<
+      string,
+      {
+        status: "pending" | "authorizing" | "rejecting" | "approved" | "rejected";
+        result?: string;
+        error?: string;
+      }
+    >
+  >({});
+
+  const [escalationConfig, setEscalationConfig] = useState<EscalationConfig>(() => ({
+    allowEscalation: localStorage.getItem("steve_escalation_enabled") === "true",
+    anthropicApiKey: localStorage.getItem("steve_anthropic_api_key") || "",
+    openaiApiKey: localStorage.getItem("steve_openai_api_key") || "",
+  }));
+
+  const handleInlineApprove = async (approvalId: string) => {
+    setApprovalStates((prev) => ({
+      ...prev,
+      [approvalId]: { status: "authorizing" },
+    }));
+    try {
+      const res = await api.approveWorkspaceAction(approvalId);
+      if (res.success) {
+        setApprovalStates((prev) => ({
+          ...prev,
+          [approvalId]: {
+            status: "approved",
+            result: res.result ? (typeof res.result === "string" ? res.result : JSON.stringify(res.result, null, 2)) : "Action executed successfully.",
+          },
+        }));
+      } else {
+        setApprovalStates((prev) => ({
+          ...prev,
+          [approvalId]: {
+            status: "pending",
+            error: res.error || "Approval execution failed.",
+          },
+        }));
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setApprovalStates((prev) => ({
+        ...prev,
+        [approvalId]: {
+          status: "pending",
+          error: msg || "Approval execution error.",
+        },
+      }));
+    }
+  };
+
+  const handleInlineReject = async (approvalId: string) => {
+    setApprovalStates((prev) => ({
+      ...prev,
+      [approvalId]: { status: "rejecting" },
+    }));
+    try {
+      const res = await api.rejectWorkspaceAction(approvalId, "Rejected by operator via chat interface.");
+      if (res.success) {
+        setApprovalStates((prev) => ({
+          ...prev,
+          [approvalId]: {
+            status: "rejected",
+            result: "Request rejected.",
+          },
+        }));
+      } else {
+        setApprovalStates((prev) => ({
+          ...prev,
+          [approvalId]: {
+            status: "pending",
+            error: res.error || "Rejection failed.",
+          },
+        }));
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setApprovalStates((prev) => ({
+        ...prev,
+        [approvalId]: {
+          status: "pending",
+          error: msg || "Rejection error.",
+        },
+      }));
+    }
+  };
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const custom = e as CustomEvent<boolean>;
+      if (typeof custom.detail === "boolean") {
+        setWebAccess(custom.detail);
+      }
+    };
+    const escHandler = (e: Event) => {
+      const custom = e as CustomEvent<EscalationConfig>;
+      if (custom.detail) {
+        setEscalationConfig(custom.detail);
+      }
+    };
+    window.addEventListener("steve:web-access-changed", handler);
+    window.addEventListener("steve:escalation-changed", escHandler);
+    return () => {
+      window.removeEventListener("steve:web-access-changed", handler);
+      window.removeEventListener("steve:escalation-changed", escHandler);
+    };
+  }, []);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Hook integrations: Voice & Camera
+  const {
+    isListening,
+    isSpeaking,
+    autoRead,
+    hasSTTSupport,
+    hasTTSSupport,
+    transcript,
+    toggleListening,
+    speak,
+    stopSpeaking,
+    toggleAutoRead,
+  } = useVoice((incomingTranscript) => {
+    setInput(incomingTranscript);
+  });
+
+  const {
+    isActive: isCameraActive,
+    videoRef,
+    error: cameraError,
+    lastSnapshot,
+    toggleCamera,
+    captureSnapshot,
+    clearSnapshot,
+  } = useCamera();
+
+  // Determine Steve's active humanoid avatar state
+  const avatarStatus: AvatarStatus = useMemo(() => {
+    if (isListening) return "listening";
+    if (loading) return "thinking";
+    if (isSpeaking) return "speaking";
+    return "idle";
+  }, [isListening, loading, isSpeaking]);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, loading]);
+
+  const toggleThoughtAccordion = (id: string) => {
+    setExpandedThoughts((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
+
+  const handleStopGeneration = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+  };
+
+  const handleSend = async (textToSend?: string) => {
+    const prompt = (textToSend || input).trim();
+    if ((!prompt && !lastSnapshot) || loading) return;
+
+    // Stop speaking if new message is sent
+    stopSpeaking();
+
+    const userMessageId = `msg-${Date.now()}-user`;
+    const asstMessageId = `msg-${Date.now()}-asst`;
+
+    const userMsg: DisplayMessage = {
+      id: userMessageId,
+      role: "user",
+      content: prompt || "Attached visual frame for inspection.",
+      finalContent: prompt || "Attached visual frame for inspection.",
+      image: lastSnapshot || undefined,
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+
+    const imageToSend = lastSnapshot || undefined;
+    clearSnapshot();
+    setInput("");
+
+    // Prepare assistant placeholder for SSE streaming
+    const asstPlaceholder: DisplayMessage = {
+      id: asstMessageId,
+      role: "assistant",
+      content: "",
+      finalContent: "",
+      thought: "",
+      isStreaming: true,
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+
+    const newHistory = [...messages, userMsg];
+    setMessages([...newHistory, asstPlaceholder]);
+    setLoading(true);
+
+    // Expand thought accordion by default during active reasoning
+    setExpandedThoughts((prev) => ({ ...prev, [asstMessageId]: true }));
+
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+
+    try {
+      const apiMessages: ChatMessage[] = newHistory.map((m) => ({
+        role: m.role,
+        content: m.content,
+        image: m.image,
+      }));
+
+      let accumulated = "";
+
+      const { latencyMs, fullText } = await api.streamChatMessage(
+        apiMessages,
+        (delta) => {
+          accumulated += delta;
+          const { thought, final } = parseCoTContent(accumulated);
+
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === asstMessageId
+                ? {
+                    ...msg,
+                    content: accumulated,
+                    thought: thought || msg.thought,
+                    finalContent: final,
+                  }
+                : msg
+            )
+          );
+        },
+        {
+          systemOverride: systemPromptOverride,
+          temperature,
+          image: imageToSend,
+          signal: abortController.signal,
+          escalationConfig,
+          onEvent: (event) => {
+            if (event.type === "thought") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === asstMessageId
+                    ? { ...msg, thought: event.content }
+                    : msg
+                )
+              );
+            } else if (event.type === "critique") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === asstMessageId
+                    ? {
+                        ...msg,
+                        critique: {
+                          score: event.score,
+                          feedback: event.feedback,
+                          rubric: event.rubric,
+                        },
+                      }
+                    : msg
+                )
+              );
+            } else if (event.type === "tool_call") {
+              const newAct: ToolActivityItem = {
+                id: `act-${Date.now()}-${event.tool}`,
+                tool: event.tool,
+                args: event.args,
+                status: "calling",
+                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+                step: event.step,
+              };
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === asstMessageId
+                    ? {
+                        ...msg,
+                        toolActivities: [...(msg.toolActivities || []), newAct],
+                      }
+                    : msg
+                )
+              );
+            } else if (event.type === "tool_result") {
+              setMessages((prev) =>
+                prev.map((msg) => {
+                  if (msg.id !== asstMessageId) return msg;
+                  const currentActs = msg.toolActivities || [];
+                  const updatedActs = currentActs.map((act) =>
+                    act.tool === event.tool && act.status === "calling"
+                      ? {
+                          ...act,
+                          result: event.result,
+                          status: event.success !== false ? ("completed" as const) : ("error" as const),
+                        }
+                      : act
+                  );
+                  return { ...msg, toolActivities: updatedActs };
+                })
+              );
+            } else if (event.type === "error") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === asstMessageId
+                    ? {
+                        ...msg,
+                        finalContent: msg.finalContent
+                          ? `${msg.finalContent}\n\n⚠️ Error: ${event.message}`
+                          : `⚠️ Error: ${event.message}`,
+                      }
+                    : msg
+                )
+              );
+            }
+          },
+        }
+      );
+
+      const finalParsed = parseCoTContent(fullText || accumulated);
+
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === asstMessageId
+            ? {
+                ...msg,
+                content: fullText || accumulated,
+                thought: finalParsed.thought || msg.thought,
+                finalContent: finalParsed.final,
+                latencyMs,
+                isStreaming: false,
+              }
+            : msg
+        )
+      );
+
+      // Auto-speak response if enabled (filters out thought tags automatically)
+      if (autoRead && finalParsed.final) {
+        speak(finalParsed.final);
+      }
+    } catch (err: unknown) {
+      if ((err as Error)?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === asstMessageId ? { ...msg, isStreaming: false } : msg
+          )
+        );
+      } else {
+        const errMsg = err instanceof Error ? err.message : "Stream error occurred.";
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === asstMessageId
+              ? {
+                  ...msg,
+                  content: `### ❌ Request Error\n\n${errMsg}`,
+                  finalContent: `### ❌ Request Error\n\n${errMsg}`,
+                  isStreaming: false,
+                }
+              : msg
+          )
+        );
+      }
+    } finally {
+      setLoading(false);
+      abortControllerRef.current = null;
+      setTimeout(() => textareaRef.current?.focus(), 50);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  const handleClearHistory = () => {
+    if (window.confirm("Clear active conversation history with Steve?")) {
+      stopSpeaking();
+      setMessages([
+        {
+          id: `init-${Date.now()}`,
+          role: "assistant",
+          content: "Conversation history cleared. Ready for your next directive.",
+          finalContent: "Conversation history cleared. Ready for your next directive.",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
+    }
+  };
+
+  const handleExportChat = () => {
+    const markdown = messages
+      .map(
+        (m) =>
+          `### ${m.role === "assistant" ? "Steve" : "User"} (${m.timestamp})\n\n${
+            m.thought ? `> **Thought Process:**\n> ${m.thought.replace(/\n/g, "\n> ")}\n\n` : ""
+          }${m.finalContent}\n`
+      )
+      .join("\n---\n\n");
+
+    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `steve_session_${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyToClipboard = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  // Render markdown content
+  const renderMessageContent = (content: string, msgId: string) => {
+    const parts = content.split(/(```[\s\S]*?```)/g);
+
+    return parts.map((part, index) => {
+      if (part.startsWith("```") && part.endsWith("```")) {
+        const lines = part.slice(3, -3).trim().split("\n");
+        const language = lines[0].match(/^[a-z0-9_-]+$/i) ? lines[0] : "text";
+        const code = language === lines[0] ? lines.slice(1).join("\n") : lines.join("\n");
+        const blockId = `${msgId}-code-${index}`;
+
+        return (
+          <div
+            key={index}
+            className="my-3 rounded-xl overflow-hidden border border-cyber-border bg-cyber-950 font-mono text-xs"
+          >
+            <div className="bg-cyber-900 px-4 py-2 flex items-center justify-between border-b border-cyber-border/80 text-slate-400">
+              <span className="text-[11px] uppercase tracking-wider text-cyan-400 font-semibold">{language}</span>
+              <button
+                type="button"
+                onClick={() => copyToClipboard(code, blockId)}
+                className="flex items-center space-x-1.5 hover:text-white transition-colors cursor-pointer text-slate-400"
+              >
+                {copiedId === blockId ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-emerald-400">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="p-4 overflow-x-auto text-slate-200 leading-relaxed">
+              <code>{code}</code>
+            </pre>
+          </div>
+        );
+      }
+
+      const lines = part.split("\n");
+      return (
+        <div key={index} className="space-y-1.5 leading-relaxed text-sm">
+          {lines.map((line, lIdx) => {
+            if (line.startsWith("### ")) {
+              return (
+                <h3 key={lIdx} className="text-base font-semibold text-cyan-300 mt-2.5 mb-1">
+                  {line.replace("### ", "")}
+                </h3>
+              );
+            }
+            if (line.startsWith("## ")) {
+              return (
+                <h2 key={lIdx} className="text-lg font-bold text-white mt-3 mb-1.5">
+                  {line.replace("## ", "")}
+                </h2>
+              );
+            }
+            if (line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")) {
+              return (
+                <div key={lIdx} className="flex items-start space-x-2 pl-2">
+                  <span className="text-cyan-400 mt-1">•</span>
+                  <span>{formatInlineMarkdown(line.slice(2))}</span>
+                </div>
+              );
+            }
+            if (/^\d+\.\s/.test(line)) {
+              return (
+                <div key={lIdx} className="flex items-start space-x-2 pl-2">
+                  <span className="text-emerald-400 font-mono text-xs mt-0.5">{line.match(/^\d+\./)?.[0]}</span>
+                  <span>{formatInlineMarkdown(line.replace(/^\d+\.\s/, ""))}</span>
+                </div>
+              );
+            }
+            if (!line.trim()) {
+              return <div key={lIdx} className="h-1.5" />;
+            }
+            return <p key={lIdx}>{formatInlineMarkdown(line)}</p>;
+          })}
+        </div>
+      );
+    });
+  };
+
+  const formatInlineMarkdown = (text: string) => {
+    const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g);
+    return tokens.map((t, idx) => {
+      if (t.startsWith("`") && t.endsWith("`")) {
+        return (
+          <code key={idx} className="bg-cyber-900 border border-cyber-border text-cyan-300 px-1.5 py-0.5 rounded text-xs font-mono">
+            {t.slice(1, -1)}
+          </code>
+        );
+      }
+      if (t.startsWith("**") && t.endsWith("**")) {
+        return (
+          <strong key={idx} className="font-semibold text-white">
+            {t.slice(2, -2)}
+          </strong>
+        );
+      }
+      const linkMatch = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (linkMatch) {
+        return (
+          <a
+            key={idx}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-cyan-400 hover:text-cyan-300 underline underline-offset-2 transition-colors font-medium"
+          >
+            {linkMatch[1]}
+          </a>
+        );
+      }
+      return t;
+    });
+  };
+
+  const promptChips = [
+    "Run Threat Model Audit",
+    "Review Zero-Trust Architecture",
+    "Analyze Code Vulnerabilities",
+    "Show Steve Camera Feed",
+  ];
+
+  return (
+    <div className="flex flex-col h-full bg-cyber-950 relative">
+      {/* Subheader Toolbar & Avatar Widget */}
+      <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex items-center justify-between flex-shrink-0">
+        <div className="flex items-center space-x-3">
+          <SteveAvatar status={avatarStatus} size="sm" />
+          <div>
+            <div className="flex items-center space-x-2">
+              <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-300">
+                CoT Reasoning Active
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">Gemma-4-12b-it • Autonomous Chain-of-Thought</p>
+          </div>
+        </div>
+
+        <div className="flex items-center space-x-2">
+          {/* Stop generation button during active stream */}
+          {loading && (
+            <button
+              type="button"
+              onClick={handleStopGeneration}
+              className="p-1.5 px-2.5 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
+            >
+              <StopCircle className="w-3.5 h-3.5 text-rose-400" />
+              <span>Halt Stream</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowSettings(!showSettings)}
+            className={`p-2 rounded-lg border text-xs font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
+              showSettings
+                ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
+                : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+            }`}
+            title="Model Tuning & System Directive"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportChat}
+            className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-white transition-colors cursor-pointer"
+            title="Export Session as Markdown"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClearHistory}
+            className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+            title="Clear Chat History"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Settings Drawer */}
+      {showSettings && (
+        <div className="bg-cyber-900/95 border-b border-cyber-border p-4 px-6 animate-fade-in z-20">
+          <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-mono text-slate-400 mb-1 flex items-center justify-between">
+                <span>Model Temperature</span>
+                <span className="text-cyan-400">{temperature.toFixed(2)}</span>
+              </label>
+              <input
+                type="range"
+                min="0.1"
+                max="1.2"
+                step="0.05"
+                value={temperature}
+                onChange={(e) => setTemperature(parseFloat(e.target.value))}
+                className="w-full accent-cyan-400 cursor-pointer"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Lower = analytical, Higher = creative</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-mono text-slate-400 mb-1 flex items-center justify-between">
+                <span>Web Access</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${webAccess ? "text-emerald-400 bg-emerald-950/60 border-emerald-500/30" : "text-slate-400 bg-slate-900 border-slate-700"}`}>
+                  {webAccess ? "ENABLED" : "OFFLINE"}
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !webAccess;
+                  setWebAccess(next);
+                  localStorage.setItem("steve_web_access", String(next));
+                  window.dispatchEvent(new CustomEvent("steve:web-access-changed", { detail: next }));
+                }}
+                className={`w-full py-2 px-3 rounded-lg border text-xs font-mono transition-colors flex items-center justify-between cursor-pointer ${
+                  webAccess
+                    ? "bg-cyan-950/40 border-cyan-500/40 text-cyan-300"
+                    : "bg-slate-900 border-slate-700 text-slate-400"
+                }`}
+              >
+                <span>Live Search & Fetch</span>
+                <span className="font-bold">{webAccess ? "ON" : "OFF"}</span>
+              </button>
+              <p className="text-[11px] text-slate-500 mt-1">Google Custom Search & SSRF-safe reader</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-mono text-slate-400 mb-1">
+                System Directive Override
+              </label>
+              <textarea
+                value={systemPromptOverride}
+                onChange={(e) => onUpdateSystemPrompt(e.target.value)}
+                placeholder="Leave blank to use Steve's master cybersecurity & CoT directive..."
+                rows={2}
+                className="glass-input w-full p-2.5 rounded-lg text-xs font-mono text-slate-200 placeholder-slate-600 resize-none"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Message Stream */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 scanlines">
+        {messages.map((msg) => {
+          const isSteve = msg.role === "assistant";
+          const isThoughtExpanded = expandedThoughts[msg.id] ?? false;
+          const sources = isSteve ? extractSources(msg.finalContent || msg.content, msg.toolActivities) : [];
+          const approvalIds = isSteve ? extractApprovalIds(msg.finalContent || msg.content, msg.toolActivities) : [];
+
+          return (
+            <div
+              key={msg.id}
+              className={`flex items-start space-x-3 max-w-4xl ${
+                isSteve ? "mr-auto" : "ml-auto flex-row-reverse space-x-reverse"
+              }`}
+            >
+              {/* Avatar Icon */}
+              <div className="flex-shrink-0 mt-1">
+                {isSteve ? (
+                  <SteveAvatar
+                    status={msg.isStreaming ? "thinking" : avatarStatus}
+                    size="sm"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 flex items-center justify-center font-mono text-xs">
+                    YOU
+                  </div>
+                )}
+              </div>
+
+              {/* Message Bubble Container */}
+              <div
+                className={`rounded-2xl p-4 sm:p-5 border transition-all ${
+                  isSteve
+                    ? "glass-panel text-slate-100 max-w-2xl sm:max-w-3xl"
+                    : "bg-cyber-800/90 border-emerald-500/30 text-white max-w-xl"
+                }`}
+              >
+                {/* Message Header */}
+                <div className="flex items-center justify-between mb-2 text-xs font-mono text-slate-400 border-b border-cyber-border/40 pb-1.5">
+                  <span className="font-semibold text-slate-300">
+                    {isSteve ? "Steve" : "You (Admin)"}
+                  </span>
+                  <div className="flex items-center space-x-2">
+                    {isSteve && msg.latencyMs !== undefined && (
+                      <span className="inline-flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-500/20">
+                        <Zap className="w-3 h-3 text-emerald-400" />
+                        <span>{msg.latencyMs}ms</span>
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-500">{msg.timestamp}</span>
+                  </div>
+                </div>
+
+                {/* User Attachment Image Preview */}
+                {msg.image && (
+                  <div className="mb-3 rounded-xl overflow-hidden border border-cyber-border max-w-xs">
+                    <img src={msg.image} alt="Vision Attachment" className="w-full object-cover" />
+                  </div>
+                )}
+
+                {/* Chain-of-Thought (CoT) Accordion for Assistant Messages */}
+                {isSteve && msg.thought && (
+                  <div className="mb-3.5 rounded-xl border border-purple-500/30 bg-purple-950/20 overflow-hidden font-mono text-xs">
+                    <button
+                      type="button"
+                      onClick={() => toggleThoughtAccordion(msg.id)}
+                      className="w-full px-3.5 py-2 flex items-center justify-between bg-purple-950/40 hover:bg-purple-950/60 transition-colors text-purple-300 cursor-pointer"
+                    >
+                      <div className="flex items-center space-x-2">
+                        <BrainCircuit className={`w-3.5 h-3.5 ${msg.isStreaming ? "animate-spin text-purple-400" : "text-purple-400"}`} />
+                        <span className="font-semibold tracking-wide">
+                          {msg.isStreaming ? "Steve is Reasoning..." : "Steve's Thought Process"}
+                        </span>
+                      </div>
+                      {isThoughtExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-purple-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-purple-400" />
+                      )}
+                    </button>
+
+                    {isThoughtExpanded && (
+                      <div className="p-3.5 text-purple-200/90 leading-relaxed border-t border-purple-500/20 bg-cyber-950/60 whitespace-pre-wrap">
+                        {msg.thought}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Compact Tool Activity Timeline */}
+                {isSteve && msg.toolActivities && msg.toolActivities.length > 0 && (
+                  <div className="mb-3.5 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-2.5 font-mono text-xs">
+                    <div className="flex items-center space-x-2 text-cyan-300 mb-2 font-semibold tracking-wide">
+                      <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Activity Timeline ({msg.toolActivities.length})</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {msg.toolActivities.map((act) => (
+                        <div
+                          key={act.id}
+                          className="flex items-center justify-between p-2 rounded-lg bg-cyber-900/80 border border-cyber-border text-[11px]"
+                        >
+                          <div className="flex items-center space-x-2 truncate min-w-0 pr-2">
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 flex-shrink-0" />
+                            <span className="text-cyan-300 font-semibold">{act.tool}</span>
+                            {act.args && Object.keys(act.args).length > 0 && (
+                              <span className="text-slate-400 truncate text-[10px]">
+                                {JSON.stringify(act.args)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center space-x-1.5 flex-shrink-0">
+                            {act.status === "calling" ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center space-x-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
+                                <span>calling...</span>
+                              </span>
+                            ) : act.status === "completed" ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 flex items-center space-x-1">
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span>completed</span>
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded text-[10px] bg-rose-500/10 text-rose-300 border border-rose-500/30">
+                                failed
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Draft Critique & Quality Evaluation */}
+                {isSteve && msg.critique && (
+                  <div className="mb-3.5 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-2.5 font-mono text-xs">
+                    <div className="flex items-center justify-between text-indigo-300 mb-1.5 font-semibold tracking-wide">
+                      <div className="flex items-center space-x-2">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Critique Evaluation</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                        Score: {msg.critique.score.toFixed(1)} / 5.0
+                      </span>
+                    </div>
+                    {msg.critique.feedback && (
+                      <p className="text-[11px] text-slate-300 font-sans mb-1.5">{msg.critique.feedback}</p>
+                    )}
+                    {msg.critique.rubric && Object.keys(msg.critique.rubric).length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-indigo-500/20">
+                        {Object.entries(msg.critique.rubric).map(([k, v]) => (
+                          <div key={k} className="flex justify-between items-center text-[10px] bg-cyber-900/60 px-2 py-1 rounded border border-cyber-border/40">
+                            <span className="text-slate-400 capitalize">{k}</span>
+                            <span className="text-indigo-300 font-bold">{v}/5</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Interactive Sources & Citations Drawer */}
+                {isSteve && sources.length > 0 && (
+                  <div className="mb-3.5 rounded-xl border border-cyan-500/30 bg-cyber-900/90 overflow-hidden font-mono text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedSources((prev) => ({
+                          ...prev,
+                          [msg.id]: !prev[msg.id],
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 flex items-center justify-between bg-cyan-950/40 hover:bg-cyan-950/60 transition-colors text-cyan-300 cursor-pointer"
+                    >
+                      <div className="flex items-center space-x-2 truncate min-w-0 pr-2">
+                        <Globe className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+                        <span className="font-semibold tracking-wide">
+                          Verified Sources ({sources.length})
+                        </span>
+                        <div className="hidden sm:flex items-center space-x-1 truncate">
+                          {sources.slice(0, 3).map((s, idx) => (
+                            <span
+                              key={idx}
+                              className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-900/60 text-cyan-200 border border-cyan-500/30 truncate max-w-[100px]"
+                            >
+                              {s.domain}
+                            </span>
+                          ))}
+                          {sources.length > 3 && (
+                            <span className="text-[10px] text-slate-400">+{sources.length - 3}</span>
+                          )}
+                        </div>
+                      </div>
+                      {expandedSources[msg.id] ? (
+                        <ChevronUp className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                      )}
+                    </button>
+
+                    {expandedSources[msg.id] && (
+                      <div className="p-3 border-t border-cyan-500/20 space-y-2 bg-cyber-950/70">
+                        {sources.map((s, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between p-2 rounded-lg bg-cyber-900/80 border border-cyber-border text-xs group hover:border-cyan-500/40 transition-colors"
+                          >
+                            <div className="flex items-center space-x-2 truncate min-w-0 pr-2">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-950/80 text-cyan-300 border border-cyan-500/40 flex-shrink-0">
+                                {s.domain}
+                              </span>
+                              <span className="text-slate-200 truncate text-[11px] font-sans" title={s.title}>
+                                {s.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center space-x-2 flex-shrink-0">
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 hidden md:inline-flex items-center space-x-1">
+                                <span className="w-1 h-1 rounded-full bg-emerald-400" />
+                                <span>SSRF Verified</span>
+                              </span>
+                              <a
+                                href={s.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-1 rounded hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                                title="Open Source in New Tab"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Inline Human-in-the-Loop Approval Action Card */}
+                {isSteve && approvalIds.length > 0 && (
+                  <div className="mb-3.5 space-y-2">
+                    {approvalIds.map((apprId) => {
+                      const state = approvalStates[apprId] || { status: "pending" };
+                      return (
+                        <div
+                          key={apprId}
+                          className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-3 font-mono text-xs shadow-lg"
+                        >
+                          <div className="flex items-center justify-between text-amber-300 mb-2 font-semibold">
+                            <div className="flex items-center space-x-2">
+                              <ShieldAlert className="w-4 h-4 text-amber-400 animate-pulse" />
+                              <span>Privileged Action Authorization</span>
+                            </div>
+                            <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                              {apprId}
+                            </span>
+                          </div>
+
+                          <p className="text-[11px] text-slate-300 font-sans mb-3">
+                            Steve has queued a privileged workspace action that requires human authorization before execution.
+                          </p>
+
+                          {state.error && (
+                            <div className="mb-2 p-2 rounded bg-rose-950/60 border border-rose-500/30 text-rose-300 text-[11px]">
+                              ⚠️ {state.error}
+                            </div>
+                          )}
+
+                          {state.status === "approved" ? (
+                            <div className="p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 flex items-start space-x-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-400 mt-0.5 flex-shrink-0" />
+                              <div>
+                                <span className="font-bold">Authorized & Executed</span>
+                                {state.result && (
+                                  <pre className="mt-1 text-[10px] text-emerald-200/90 whitespace-pre-wrap font-mono">
+                                    {state.result}
+                                  </pre>
+                                )}
+                              </div>
+                            </div>
+                          ) : state.status === "rejected" ? (
+                            <div className="p-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-300 flex items-center space-x-2">
+                              <XCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                              <span className="font-bold">Action Rejected by Operator</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center space-x-2">
+                              <button
+                                type="button"
+                                onClick={() => handleInlineApprove(apprId)}
+                                disabled={state.status === "authorizing" || state.status === "rejecting"}
+                                className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-cyber-950 font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer disabled:opacity-50"
+                              >
+                                {state.status === "authorizing" ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Executing...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Authorize & Execute</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleInlineReject(apprId)}
+                                disabled={state.status === "authorizing" || state.status === "rejecting"}
+                                className="px-3 py-1.5 rounded-lg bg-cyber-900 hover:bg-rose-950/60 border border-cyber-border hover:border-rose-500/50 text-slate-300 hover:text-rose-300 text-xs flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {state.status === "rejecting" ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Rejecting...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <XCircle className="w-3.5 h-3.5 text-rose-400" />
+                                    <span>Reject</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Main Content Body */}
+                <div className="text-sm">
+                  {msg.finalContent ? (
+                    renderMessageContent(msg.finalContent, msg.id)
+                  ) : msg.isStreaming ? (
+                    <div className="flex items-center space-x-2 text-xs font-mono text-purple-300">
+                      <span className="w-2 h-2 rounded-full bg-purple-400 animate-ping" />
+                      <span>Formulating final output...</span>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Suggested Prompt Chips */}
+      <div className="px-6 py-2 bg-cyber-900/60 border-t border-cyber-border/60 flex items-center space-x-2 overflow-x-auto text-xs">
+        <span className="text-slate-500 font-mono text-[11px] whitespace-nowrap flex items-center space-x-1">
+          <Sparkles className="w-3 h-3 text-cyan-400" />
+          <span>Quick:</span>
+        </span>
+        {promptChips.map((chip, idx) => (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => {
+              if (chip === "Show Steve Camera Feed") {
+                toggleCamera();
+              } else {
+                handleSend(chip);
+              }
+            }}
+            disabled={loading}
+            className="px-2.5 py-1 rounded-lg bg-cyber-850 hover:bg-cyber-800 border border-cyber-border text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer text-xs font-mono"
+          >
+            {chip}
+          </button>
+        ))}
+      </div>
+
+      {/* Camera / Vision Tray */}
+      <div className="px-4 sm:px-6">
+        <VisionFeed
+          isActive={isCameraActive}
+          videoRef={videoRef}
+          error={cameraError}
+          lastSnapshot={lastSnapshot}
+          onToggleCamera={toggleCamera}
+          onCaptureSnapshot={captureSnapshot}
+          onClearSnapshot={clearSnapshot}
+        />
+      </div>
+
+      {/* Input Composer with Voice & Camera Controls */}
+      <div className="p-4 sm:p-5 glass-panel border-t border-cyber-border/80">
+        <div className="max-w-4xl mx-auto flex items-end space-x-3">
+          {/* Camera Sensor Trigger Button */}
+          <button
+            type="button"
+            onClick={toggleCamera}
+            className={`p-3 rounded-xl border transition-all cursor-pointer flex-shrink-0 ${
+              isCameraActive
+                ? "bg-cyan-500 text-cyber-950 border-cyan-400 shadow-glow-cyan"
+                : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40"
+            }`}
+            title={isCameraActive ? "Close Optical Sensor" : "Activate Steve Vision Sensor (Camera)"}
+          >
+            <Camera className="w-5 h-5" />
+          </button>
+
+          {/* Textarea Input */}
+          <div className="flex-1 relative">
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={
+                isListening
+                  ? "Listening to voice transcription..."
+                  : "Instruct Steve, ask for code review, or show camera frame (Enter to send, Shift+Enter for newline)..."
+              }
+              rows={2}
+              disabled={loading}
+              className="glass-input w-full p-3 pr-24 rounded-xl text-sm text-white placeholder-slate-500 font-sans resize-none"
+            />
+
+            {/* Voice Controller inside Composer */}
+            <div className="absolute right-2 bottom-2.5">
+              <VoiceController
+                isListening={isListening}
+                isSpeaking={isSpeaking}
+                autoRead={autoRead}
+                hasSTTSupport={hasSTTSupport}
+                hasTTSSupport={hasTTSSupport}
+                transcript={transcript}
+                onToggleListening={toggleListening}
+                onToggleAutoRead={toggleAutoRead}
+                onStopSpeaking={stopSpeaking}
+              />
+            </div>
+          </div>
+
+          {/* Send Button */}
+          <button
+            type="button"
+            onClick={() => handleSend()}
+            disabled={loading || (!input.trim() && !lastSnapshot)}
+            className="h-12 w-12 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-cyber-950 flex items-center justify-center transition-all shadow-glow-cyan disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex-shrink-0"
+            title="Send (Enter)"
+          >
+            <Send className="w-5 h-5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

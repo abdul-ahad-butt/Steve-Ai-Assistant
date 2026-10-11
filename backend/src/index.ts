@@ -1,0 +1,824 @@
+/**
+ * Steve Edge Backend - Cloudflare Worker Entry Point
+ * Powered by Hono with Web Crypto Auth, Local Gemma-4-12b-it Engine Gateway & Telegram Bot Integration.
+ */
+
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { verifyPassword, createJwt, verifyJwt, JWTPayload } from "./auth";
+import { askSteve, askSteveStream, STEVE_CORE_DIRECTIVE } from "./chat";
+import {
+  handleTelegramWebhook,
+  setTelegramWebhook,
+  getTelegramWebhookInfo,
+  TelegramUpdate,
+} from "./telegram";
+import { getSearchProvider } from "./tools/search";
+import { fetchWebPage } from "./tools/fetch";
+import { SSRFError } from "./tools/ssrf";
+import { MemoryService, SensitiveDataError } from "./tools/memory";
+import { checkRateLimit } from "./ratelimit";
+
+export interface Env {
+  ENVIRONMENT: string;
+  ENGINE_API_URL: string;
+  ADMIN_USERNAME: string;
+  ADMIN_PASSWORD_HASH: string;
+  JWT_SECRET: string;
+  TELEGRAM_BOT_TOKEN: string;
+  TELEGRAM_ALLOWED_CHAT_IDS: string;
+  TELEGRAM_SECRET_TOKEN: string;
+  // Phase 2 Search Provider Secrets
+  GOOGLE_API_KEY?: string;
+  GOOGLE_CSE_ID?: string;
+  BRAVE_API_KEY?: string;
+  SERPER_API_KEY?: string;
+  // Phase 3 D1 & KV Memory Bindings
+  DB?: any;
+  KV_MEMORY?: any;
+  // Phase 5 Frontier Model Escalation
+  ALLOW_FRONTIER_ESCALATION?: string | boolean;
+  ANTHROPIC_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+}
+
+export interface AppVariables {
+  user: JWTPayload;
+}
+
+const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+// Hardened Security Headers Middleware (Phase 8 CSP & Zero-Trust)
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+  c.header("X-XSS-Protection", "1; mode=block");
+  c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  c.header(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://api.openai.com https://api.anthropic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+  );
+});
+
+// Edge Rate Limiting Middleware (Phase 8 Sliding Window Protection)
+app.use("/api/*", async (c, next) => {
+  const path = c.req.path;
+  // Exclude health checks and Telegram webhooks from rate limit blocks
+  if (path === "/api/health" || path === "/api/telegram/webhook") {
+    await next();
+    return;
+  }
+
+  const ip =
+    c.req.header("cf-connecting-ip") ||
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "127.0.0.1";
+
+  const rateCheck = checkRateLimit(ip, path);
+
+  c.header("X-RateLimit-Limit", String(rateCheck.limit));
+  c.header("X-RateLimit-Remaining", String(rateCheck.remaining));
+  c.header("X-RateLimit-Reset", String(Math.ceil(rateCheck.resetAt / 1000)));
+
+  if (!rateCheck.allowed) {
+    c.header("Retry-After", String(rateCheck.retryAfterSeconds || 60));
+    return c.json(
+      {
+        error: "Too Many Requests",
+        message: `Rate limit exceeded for ${path}. Please retry after ${rateCheck.retryAfterSeconds}s.`,
+        retry_after_seconds: rateCheck.retryAfterSeconds,
+      },
+      429
+    );
+  }
+
+  await next();
+});
+
+// CORS Configuration
+app.use(
+  "*",
+  cors({
+    origin: "*",
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Telegram-Bot-Api-Secret-Token"],
+    exposeHeaders: ["Content-Length", "X-Steve-Latency"],
+    maxAge: 86400,
+  })
+);
+
+// Auth Verification Middleware
+const requireAuth = async (c: any, next: () => Promise<void>) => {
+  const authHeader = c.req.header("Authorization");
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return c.json({ error: "Missing or malformed Authorization header" }, 401);
+  }
+
+  const token = authHeader.substring(7).trim();
+  const jwtSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
+  const payload = await verifyJwt(token, jwtSecret);
+
+  if (!payload) {
+    return c.json({ error: "Invalid or expired session token" }, 401);
+  }
+
+  c.set("user", payload);
+  await next();
+};
+
+// ----------------------------------------------------
+// Public Routes
+// ----------------------------------------------------
+
+app.get("/api/health", (c) => {
+  return c.json({
+    status: "healthy",
+    service: "Steve Edge Backend (Cloudflare Workers)",
+    environment: c.env.ENVIRONMENT || "development",
+    engineGateway: c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+    model: "Gemma-4-12b-it",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get("/api/test/ratelimit", (c) => {
+  return c.json({ success: true, message: "Rate limit test ping OK" });
+});
+
+app.post("/api/auth/login", async (c) => {
+  try {
+    const body = await c.req.json();
+    const { username, password } = body;
+
+    if (!username || !password) {
+      return c.json({ error: "Username and password are required" }, 400);
+    }
+
+    const expectedUser = c.env.ADMIN_USERNAME || "steve_admin";
+    const passwordRecord =
+      c.env.ADMIN_PASSWORD_HASH ||
+      "73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1";
+
+    // Verify username and PBKDF2 password
+    const userMatches = username.trim().toLowerCase() === expectedUser.trim().toLowerCase();
+    const passwordValid = await verifyPassword(password, passwordRecord);
+
+    if (!userMatches || !passwordValid) {
+      return c.json({ error: "Invalid username or password" }, 401);
+    }
+
+    const jwtSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
+    const token = await createJwt(
+      { sub: username, role: "admin" },
+      jwtSecret,
+      86400 * 7 // 7 days token
+    );
+
+    return c.json({
+      token,
+      user: {
+        username,
+        role: "admin",
+      },
+      expiresIn: 86400 * 7,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Malformed login request", details: errorMsg }, 400);
+  }
+});
+
+// Telegram Webhook receiver (Public, verified via Secret Token)
+app.post("/api/telegram/webhook", async (c) => {
+  // Validate secret token if configured
+  const incomingSecret = c.req.header("X-Telegram-Bot-Api-Secret-Token");
+  const expectedSecret = c.env.TELEGRAM_SECRET_TOKEN;
+
+  if (expectedSecret && incomingSecret && incomingSecret !== expectedSecret) {
+    console.warn("[SECURITY] Invalid Telegram webhook secret token rejected");
+    return c.json({ error: "Forbidden: Invalid webhook secret token" }, 403);
+  }
+
+  try {
+    const update = (await c.req.json()) as TelegramUpdate;
+    return await handleTelegramWebhook(update, {
+      TELEGRAM_BOT_TOKEN: c.env.TELEGRAM_BOT_TOKEN,
+      TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
+      ENGINE_API_URL: c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+    });
+  } catch (e: unknown) {
+    const errorMsg = e instanceof Error ? e.message : String(e);
+    return c.json({ error: "Invalid update payload", details: errorMsg }, 400);
+  }
+});
+
+// ----------------------------------------------------
+// Authenticated Routes
+// ----------------------------------------------------
+
+app.get("/api/auth/me", requireAuth, (c) => {
+  const user = c.get("user");
+  return c.json({ user });
+});
+
+app.post("/api/chat", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { messages, systemOverride, temperature, maxTokens, image, escalationConfig } = body;
+
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      return c.json({ error: "Invalid messages array provided" }, 400);
+    }
+
+    // Retrieve active prompt version from D1 and top 5 relevant memories
+    let effectiveSystemOverride = systemOverride;
+    try {
+      let baseDirective = STEVE_CORE_DIRECTIVE;
+      if (!effectiveSystemOverride && c.env.DB) {
+        const selfService = new SelfImprovementService(c.env.DB);
+        const activePrompt = await selfService.getActivePrompt();
+        if (activePrompt?.prompt_text) {
+          baseDirective = activePrompt.prompt_text;
+        }
+      }
+
+      const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+      const latestMsg = messages[messages.length - 1]?.content || "";
+      const { formattedContext } = await memService.recall(latestMsg, 5);
+      if (formattedContext) {
+        effectiveSystemOverride = effectiveSystemOverride
+          ? `${effectiveSystemOverride}\n\n${formattedContext}`
+          : `${baseDirective}\n\n${formattedContext}`;
+      } else if (!effectiveSystemOverride) {
+        effectiveSystemOverride = baseDirective;
+      }
+    } catch (e) {
+      console.warn("[MEMORY] Recall context retrieval notice:", e);
+    }
+
+    const effectiveEscalationConfig = {
+      allowEscalation:
+        escalationConfig?.allowEscalation ??
+        (c.env.ALLOW_FRONTIER_ESCALATION === "true" || c.env.ALLOW_FRONTIER_ESCALATION === true),
+      anthropicApiKey: escalationConfig?.anthropicApiKey || c.env.ANTHROPIC_API_KEY || "",
+      openaiApiKey: escalationConfig?.openaiApiKey || c.env.OPENAI_API_KEY || "",
+    };
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const result = await askSteve(engineUrl, {
+      messages,
+      systemOverride: effectiveSystemOverride,
+      temperature,
+      maxTokens,
+      image,
+      escalationConfig: effectiveEscalationConfig,
+    });
+
+    c.header("X-Steve-Latency", `${result.latencyMs}ms`);
+
+    return c.json({
+      reply: result.text,
+      latencyMs: result.latencyMs,
+      usage: result.usage,
+      model: "Gemma-4-12b-it",
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Error communicating with Steve engine", details: errorMsg }, 500);
+  }
+});
+
+// SSE Streaming Route for Real-Time Chain-of-Thought & Token Delivery
+app.post("/api/chat/stream", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { messages, systemOverride, temperature, maxTokens, image, escalationConfig } = body;
+
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      return c.json({ error: "Invalid messages array provided" }, 400);
+    }
+
+    // Retrieve active prompt version from D1 and top 5 relevant memories
+    let effectiveSystemOverride = systemOverride;
+    try {
+      let baseDirective = STEVE_CORE_DIRECTIVE;
+      if (!effectiveSystemOverride && c.env.DB) {
+        const selfService = new SelfImprovementService(c.env.DB);
+        const activePrompt = await selfService.getActivePrompt();
+        if (activePrompt?.prompt_text) {
+          baseDirective = activePrompt.prompt_text;
+        }
+      }
+
+      const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+      const latestMsg = messages[messages.length - 1]?.content || "";
+      const { formattedContext } = await memService.recall(latestMsg, 5);
+      if (formattedContext) {
+        effectiveSystemOverride = effectiveSystemOverride
+          ? `${effectiveSystemOverride}\n\n${formattedContext}`
+          : `${baseDirective}\n\n${formattedContext}`;
+      } else if (!effectiveSystemOverride) {
+        effectiveSystemOverride = baseDirective;
+      }
+    } catch (e) {
+      console.warn("[MEMORY] Recall context retrieval notice:", e);
+    }
+
+    const effectiveEscalationConfig = {
+      allowEscalation:
+        escalationConfig?.allowEscalation ??
+        (c.env.ALLOW_FRONTIER_ESCALATION === "true" || c.env.ALLOW_FRONTIER_ESCALATION === true),
+      anthropicApiKey: escalationConfig?.anthropicApiKey || c.env.ANTHROPIC_API_KEY || "",
+      openaiApiKey: escalationConfig?.openaiApiKey || c.env.OPENAI_API_KEY || "",
+    };
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    return await askSteveStream(engineUrl, {
+      messages,
+      systemOverride: effectiveSystemOverride,
+      temperature,
+      maxTokens,
+      image,
+      escalationConfig: effectiveEscalationConfig,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to initialize stream", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/telegram/setup", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const botToken = body.botToken?.trim() || c.env.TELEGRAM_BOT_TOKEN;
+    const webhookUrl = body.webhookUrl?.trim();
+    const secretToken = body.secretToken?.trim() || c.env.TELEGRAM_SECRET_TOKEN;
+
+    if (!botToken) {
+      return c.json({ error: "Telegram Bot Token is required" }, 400);
+    }
+    if (!webhookUrl) {
+      return c.json({ error: "Webhook URL is required" }, 400);
+    }
+
+    const setupResult = await setTelegramWebhook(botToken, webhookUrl, secretToken);
+
+    return c.json({
+      success: setupResult.success,
+      webhookUrl,
+      result: setupResult.data,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to configure Telegram webhook", details: errorMsg }, 500);
+  }
+});
+
+app.get("/api/telegram/status", requireAuth, async (c) => {
+  const queryToken = c.req.query("botToken");
+  const botToken = queryToken?.trim() || c.env.TELEGRAM_BOT_TOKEN;
+
+  if (!botToken) {
+    return c.json({
+      configured: false,
+      message: "No Telegram Bot Token configured yet in environment or request.",
+    });
+  }
+
+  try {
+    const webhookInfo = await getTelegramWebhookInfo(botToken);
+    return c.json({
+      configured: true,
+      webhookInfo,
+      allowedChatIds: c.env.TELEGRAM_ALLOWED_CHAT_IDS || "",
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to query Telegram webhook status", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/telegram/webhook", async (c) => {
+  const secretHeader = c.req.header("X-Telegram-Bot-Api-Secret-Token");
+  if (c.env.TELEGRAM_SECRET_TOKEN && secretHeader !== c.env.TELEGRAM_SECRET_TOKEN) {
+    return c.json({ error: "Unauthorized webhook secret token" }, 401);
+  }
+  try {
+    const update = await c.req.json();
+    return await handleTelegramWebhook(update, {
+      TELEGRAM_BOT_TOKEN: c.env.TELEGRAM_BOT_TOKEN,
+      TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
+      ENGINE_API_URL: c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+      DB: c.env.DB,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to handle webhook", details: errorMsg }, 500);
+  }
+});
+
+// ----------------------------------------------------
+// Tool Routes (Phase 2: Internet Access & SSRF Protected Fetch)
+// ----------------------------------------------------
+
+app.post("/api/tools/search", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const query = body.query?.trim();
+    const count = body.count ? parseInt(body.count, 10) : 5;
+
+    if (!query) {
+      return c.json({ error: "Missing required parameter: query" }, 400);
+    }
+
+    const provider = getSearchProvider({
+      GOOGLE_API_KEY: c.env.GOOGLE_API_KEY,
+      GOOGLE_CSE_ID: c.env.GOOGLE_CSE_ID,
+      BRAVE_API_KEY: c.env.BRAVE_API_KEY,
+      SERPER_API_KEY: c.env.SERPER_API_KEY,
+    });
+
+    const results = await provider.search(query, count);
+    return c.json({
+      success: true,
+      provider: provider.name,
+      query,
+      results,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Search failed", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/tools/fetch", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const url = body.url?.trim();
+
+    if (!url) {
+      return c.json({ error: "Missing required parameter: url" }, 400);
+    }
+
+    const result = await fetchWebPage(url);
+    return c.json({
+      success: true,
+      ...result,
+    });
+  } catch (err: unknown) {
+    if (err instanceof SSRFError) {
+      return c.json({ error: "SSRF Protection violation", details: err.message }, 403);
+    }
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Fetch failed", details: errorMsg }, 500);
+  }
+});
+
+// ----------------------------------------------------
+// Memory Routes (Phase 3: Persistent Recall & Management)
+// ----------------------------------------------------
+
+app.get("/api/memory", requireAuth, async (c) => {
+  try {
+    const search = c.req.query("search") || "";
+    const limit = c.req.query("limit") ? parseInt(c.req.query("limit")!, 10) : 50;
+    const offset = c.req.query("offset") ? parseInt(c.req.query("offset")!, 10) : 0;
+
+    const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+    const data = await memService.list(search, limit, offset);
+    return c.json({ success: true, ...data });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to list memories", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/memory", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { fact, category, source } = body;
+
+    if (!fact || typeof fact !== "string" || !fact.trim()) {
+      return c.json({ error: "Fact is required" }, 400);
+    }
+
+    const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+    const record = await memService.remember({ fact, category, source });
+    return c.json({ success: true, memory: record }, 201);
+  } catch (err: unknown) {
+    if (err instanceof SensitiveDataError) {
+      return c.json({ error: "Sensitive Data Filter Rejection", details: err.message }, 400);
+    }
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to store memory", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/memory/recall", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { query, limit } = body;
+
+    const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+    const result = await memService.recall(query || "", limit ? parseInt(limit, 10) : 5);
+    return c.json({ success: true, ...result });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Recall failed", details: errorMsg }, 500);
+  }
+});
+
+app.put("/api/memory/:id", requireAuth, async (c) => {
+  try {
+    const id = c.req.param("id");
+    const body = await c.req.json();
+    const { fact, category } = body;
+
+    if (!fact || typeof fact !== "string" || !fact.trim()) {
+      return c.json({ error: "Fact is required" }, 400);
+    }
+
+    const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+    const record = await memService.update(id, fact, category);
+    return c.json({ success: true, memory: record });
+  } catch (err: unknown) {
+    if (err instanceof SensitiveDataError) {
+      return c.json({ error: "Sensitive Data Filter Rejection", details: err.message }, 400);
+    }
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to update memory", details: errorMsg }, 500);
+  }
+});
+
+app.delete("/api/memory/:id", requireAuth, async (c) => {
+  try {
+    const id = c.req.param("id");
+    const memService = new MemoryService(c.env.DB, c.env.KV_MEMORY);
+    const success = await memService.forget(id);
+    return c.json({ success, id });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to delete memory", details: errorMsg }, 500);
+  }
+});
+
+// ----------------------------------------------------
+// Self-Improvement Routes (Phase 4: Lessons & Prompt Versions)
+// ----------------------------------------------------
+import { SelfImprovementService } from "./tools/self_improve";
+
+app.get("/api/lessons", requireAuth, async (c) => {
+  try {
+    const limit = c.req.query("limit") ? parseInt(c.req.query("limit")!, 10) : 50;
+    const service = new SelfImprovementService(c.env.DB);
+    const lessons = await service.listLessons(limit);
+    return c.json({ success: true, lessons });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to list lessons", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/lessons", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { taskQuery, whatWorked, whatFailed, whatToDoDifferently } = body;
+    if (!taskQuery || !whatWorked) {
+      return c.json({ error: "taskQuery and whatWorked are required" }, 400);
+    }
+    const service = new SelfImprovementService(c.env.DB);
+    const lesson = await service.logLesson({ taskQuery, whatWorked, whatFailed, whatToDoDifferently });
+    return c.json({ success: true, lesson }, 201);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to log lesson", details: errorMsg }, 500);
+  }
+});
+
+app.get("/api/prompts/versions", requireAuth, async (c) => {
+  try {
+    const service = new SelfImprovementService(c.env.DB);
+    const versions = await service.listPromptVersions();
+    const active = await service.getActivePrompt();
+    return c.json({ success: true, versions, active });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to list prompt versions", details: errorMsg }, 500);
+  }
+});
+
+app.get("/api/prompts/active", requireAuth, async (c) => {
+  try {
+    const service = new SelfImprovementService(c.env.DB);
+    const active = await service.getActivePrompt();
+    return c.json({ success: true, active });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to retrieve active prompt", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/prompts/propose", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { promptText, reason, evalScoreBefore, evalScoreAfter } = body;
+    const service = new SelfImprovementService(c.env.DB);
+    const proposal = await service.proposePrompt({ promptText, reason, evalScoreBefore, evalScoreAfter });
+    return c.json({ success: true, proposal }, 201);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to propose prompt update", details: errorMsg }, 400);
+  }
+});
+
+app.post("/api/prompts/:id/approve", requireAuth, async (c) => {
+  try {
+    const id = c.req.param("id");
+    const service = new SelfImprovementService(c.env.DB);
+    const updated = await service.approvePrompt(id);
+    return c.json({ success: true, approved: updated });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Prompt approval rejected", details: errorMsg }, 400);
+  }
+});
+
+app.post("/api/prompts/:id/rollback", requireAuth, async (c) => {
+  try {
+    const id = c.req.param("id");
+    const targetId = id === "latest" ? undefined : id;
+    const service = new SelfImprovementService(c.env.DB);
+    const restored = await service.rollbackPrompt(targetId);
+    return c.json({ success: true, restored });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Rollback failed", details: errorMsg }, 500);
+  }
+});
+
+// ----------------------------------------------------
+// Workspace Tools & Approvals (Phase 6)
+// ----------------------------------------------------
+import { WorkspaceService } from "./tools/workspace";
+import { sendTelegramMessage } from "./telegram";
+
+app.get("/api/workspace/files", requireAuth, async (c) => {
+  const path = c.req.query("path") || ".";
+  const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const service = new WorkspaceService(c.env.DB, engineUrl);
+  const user = (c.get("user") as any)?.username || "admin";
+  const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+  const res = await service.listFiles(path, user, ip);
+  return c.json(res, res.success ? 200 : 400);
+});
+
+app.get("/api/workspace/file", requireAuth, async (c) => {
+  const path = c.req.query("path");
+  if (!path) return c.json({ error: "Query param 'path' is required" }, 400);
+
+  const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const service = new WorkspaceService(c.env.DB, engineUrl);
+  const user = (c.get("user") as any)?.username || "admin";
+  const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+  const res = await service.readFile(path, user, ip);
+  return c.json(res, res.success ? 200 : 400);
+});
+
+app.post("/api/workspace/write", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { path, content } = body;
+    if (!path || content === undefined) {
+      return c.json({ error: "Both 'path' and 'content' are required" }, 400);
+    }
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const service = new WorkspaceService(c.env.DB, engineUrl);
+    const user = (c.get("user") as any)?.username || "admin";
+    const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+    const approval = await service.createApproval("write_workspace_file", path, { path, content }, user, ip);
+
+    // Notify Telegram if configured
+    if (c.env.TELEGRAM_BOT_TOKEN && c.env.TELEGRAM_ALLOWED_CHAT_IDS) {
+      const firstChatId = c.env.TELEGRAM_ALLOWED_CHAT_IDS.split(/[\s,]+/)[0];
+      if (firstChatId) {
+        const msg = `⚠️ <b>Steve Action Requires Approval</b>\n\n• <b>Tool</b>: <code>write_workspace_file</code>\n• <b>File</b>: <code>${path}</code>\n• <b>Approval ID</b>: <code>${approval.id}</code>\n\nReply with <code>/approve ${approval.id}</code> or <code>/reject ${approval.id}</code>`;
+        sendTelegramMessage(c.env.TELEGRAM_BOT_TOKEN, firstChatId, msg, "HTML").catch(() => {});
+      }
+    }
+
+    return c.json({ success: true, requires_approval: true, approval }, 202);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to create write request", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/workspace/execute", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { command } = body;
+    if (!command || typeof command !== "string" || !command.trim()) {
+      return c.json({ error: "Field 'command' is required" }, 400);
+    }
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const service = new WorkspaceService(c.env.DB, engineUrl);
+    const user = (c.get("user") as any)?.username || "admin";
+    const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+    const approval = await service.createApproval("execute_command", command, { command }, user, ip);
+
+    // Notify Telegram if configured
+    if (c.env.TELEGRAM_BOT_TOKEN && c.env.TELEGRAM_ALLOWED_CHAT_IDS) {
+      const firstChatId = c.env.TELEGRAM_ALLOWED_CHAT_IDS.split(/[\s,]+/)[0];
+      if (firstChatId) {
+        const msg = `⚠️ <b>Steve Command Execution Approval</b>\n\n• <b>Command</b>: <code>${command}</code>\n• <b>Approval ID</b>: <code>${approval.id}</code>\n\nReply with <code>/approve ${approval.id}</code> or <code>/reject ${approval.id}</code>`;
+        sendTelegramMessage(c.env.TELEGRAM_BOT_TOKEN, firstChatId, msg, "HTML").catch(() => {});
+      }
+    }
+
+    return c.json({ success: true, requires_approval: true, approval }, 202);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to create execute request", details: errorMsg }, 500);
+  }
+});
+
+app.get("/api/workspace/approvals", requireAuth, async (c) => {
+  const status = c.req.query("status");
+  const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const service = new WorkspaceService(c.env.DB, engineUrl);
+  const approvals = await service.getApprovals(status);
+  return c.json({ success: true, approvals });
+});
+
+app.post("/api/workspace/approve", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { approvalId } = body;
+    if (!approvalId) return c.json({ error: "approvalId is required" }, 400);
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const service = new WorkspaceService(c.env.DB, engineUrl);
+    const user = (c.get("user") as any)?.username || "web_admin";
+    const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+    const res = await service.approve(approvalId, user, ip);
+    return c.json(res, res.success ? 200 : 400);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Approval failed", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/workspace/reject", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const { approvalId, reason } = body;
+    if (!approvalId) return c.json({ error: "approvalId is required" }, 400);
+
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const service = new WorkspaceService(c.env.DB, engineUrl);
+    const user = (c.get("user") as any)?.username || "web_admin";
+    const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
+
+    const res = await service.reject(approvalId, user, reason, ip);
+    return c.json(res);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Rejection failed", details: errorMsg }, 500);
+  }
+});
+
+app.get("/api/workspace/audit", requireAuth, async (c) => {
+  const limit = c.req.query("limit") ? parseInt(c.req.query("limit")!, 10) : 50;
+  const action = c.req.query("action");
+  const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const service = new WorkspaceService(c.env.DB, engineUrl);
+  const logs = await service.getAuditLogs(limit, action);
+  return c.json({ success: true, logs });
+});
+
+// ----------------------------------------------------
+// Evaluation Benchmark Suite (Phase 7)
+// ----------------------------------------------------
+app.get("/api/evals/results", requireAuth, async (c) => {
+  try {
+    const engineUrl = c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const res = await fetch(`${engineUrl.replace(/\/+$/, "")}/v1/evals/results`);
+    const data = await res.json();
+    return c.json(data, res.ok ? 200 : res.status as any);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: "Failed to fetch evaluation results", details: errorMsg }, 500);
+  }
+});
+
+export default app;

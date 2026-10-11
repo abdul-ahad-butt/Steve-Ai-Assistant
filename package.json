@@ -1,0 +1,12 @@
+{
+  "name": "steve-agent-platform",
+  "version": "2.0.0",
+  "description": "Steve: Autonomous, tool-using, memory-backed, self-evaluating edge agent",
+  "private": true,
+  "scripts": {
+    "eval": ".\\engine\\.venv\\Scripts\\python.exe evals/runner.py",
+    "test:phase4": ".\\engine\\.venv\\Scripts\\python.exe backend/test_phase4.py",
+    "typecheck:backend": "npm --prefix backend run typecheck",
+    "build:frontend": "npm --prefix frontend run build"
+  }
+}

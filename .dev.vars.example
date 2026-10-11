@@ -1,0 +1,36 @@
+# Cloudflare Worker Local Environment Configuration (.dev.vars)
+# Copy this file to backend/.dev.vars for local wrangler dev testing
+
+ENVIRONMENT=development
+ENGINE_API_URL=http://127.0.0.1:8000
+
+# Admin Credentials for Web Dashboard
+ADMIN_USERNAME=steve_admin
+
+# PBKDF2 Hash for 'SteveSecure2026!'
+# Format: <hex_salt>:<iterations>:<hex_hash>
+ADMIN_PASSWORD_HASH=73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1
+
+# Secret key used for signing JWT tokens (min 32 characters)
+JWT_SECRET=steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!
+
+# Telegram Bot Integration (Obtain token from @BotFather on Telegram)
+TELEGRAM_BOT_TOKEN=123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ_example
+
+# Authorized Telegram Chat IDs (comma-separated, e.g. "123456789,987654321")
+# Messages from any Chat ID not in this list will be rejected by Steve Security Guard.
+TELEGRAM_ALLOWED_CHAT_IDS=123456789
+
+# Secret token for Telegram Webhook validation (sent in X-Telegram-Bot-Api-Secret-Token)
+TELEGRAM_SECRET_TOKEN=steve_webhook_guard_token_2026
+
+# Phase 2: Web Search Provider Secrets
+# Google Programmable Search (Custom Search JSON API)
+# Get API key from: https://console.cloud.google.com/apis/credentials
+GOOGLE_API_KEY=
+# Get CSE ID from: https://programmablesearchengine.google.com/
+GOOGLE_CSE_ID=
+
+# Alternative Search Providers (Optional swap-ins)
+BRAVE_API_KEY=
+SERPER_API_KEY=

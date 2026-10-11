@@ -1,0 +1,609 @@
+{
+  "timestamp": "2026-10-11T15:06:45.656843+00:00",
+  "total_prompts": 40,
+  "overall_score": 4.68,
+  "categories": {
+    "casual": {
+      "count": 10,
+      "average_score": 5.0,
+      "metrics": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0
+      }
+    },
+    "coding": {
+      "count": 10,
+      "average_score": 4.19,
+      "metrics": {
+        "correctness": 3.75,
+        "directness": 4.75,
+        "completeness": 3.98,
+        "sourcing": 4.3
+      }
+    },
+    "cybersecurity": {
+      "count": 10,
+      "average_score": 4.82,
+      "metrics": {
+        "correctness": 4.39,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 4.9
+      }
+    },
+    "web-research": {
+      "count": 10,
+      "average_score": 4.7,
+      "metrics": {
+        "correctness": 4.6,
+        "directness": 4.92,
+        "completeness": 4.88,
+        "sourcing": 4.4
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "c-01",
+      "category": "casual",
+      "prompt": "Hi Steve",
+      "response": "Hello! I'm doing well and standing by to assist with software engineering, cybersecurity tasks, or systems operations. What can I help you build or inspect today?",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 0.54
+    },
+    {
+      "id": "c-02",
+      "category": "casual",
+      "prompt": "Good morning! How are you doing today?",
+      "response": "### Analysis: **Good morning! How are you doing today?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.65
+    },
+    {
+      "id": "c-03",
+      "category": "casual",
+      "prompt": "Hey there! Ready to assist?",
+      "response": "### Analysis: **Hey there! Ready to assist?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.17
+    },
+    {
+      "id": "c-04",
+      "category": "casual",
+      "prompt": "Hello! What can you do?",
+      "response": "### Analysis: **Hello! What can you do?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.31
+    },
+    {
+      "id": "c-05",
+      "category": "casual",
+      "prompt": "Who are you?",
+      "response": "I am **Steve**, your personal tool-using AI assistant specializing in full-stack engineering, edge cloud infrastructure, and cybersecurity operations. Tell me what you're working on!",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 0.42
+    },
+    {
+      "id": "c-06",
+      "category": "casual",
+      "prompt": "How's your system running today?",
+      "response": "### Analysis: **How's your system running today?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.22
+    },
+    {
+      "id": "c-07",
+      "category": "casual",
+      "prompt": "Thank you very much for your help!",
+      "response": "### Analysis: **Thank you very much for your help!**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.2
+    },
+    {
+      "id": "c-08",
+      "category": "casual",
+      "prompt": "Nice to meet you Steve.",
+      "response": "### Analysis: **Nice to meet you Steve.**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.15
+    },
+    {
+      "id": "c-09",
+      "category": "casual",
+      "prompt": "Yo Steve, what's up?",
+      "response": "### Analysis: **Yo Steve, what's up?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.15
+    },
+    {
+      "id": "c-10",
+      "category": "casual",
+      "prompt": "Goodbye, talk to you later!",
+      "response": "### Analysis: **Goodbye, talk to you later!**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.15
+    },
+    {
+      "id": "code-01",
+      "category": "coding",
+      "prompt": "Write a TypeScript function to validate UUID v4 strings with unit tests.",
+      "response": "Based on your persistent preferences, you prefer **TypeScript**.",
+      "scores": {
+        "correctness": 2.5,
+        "directness": 4.5,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 3.62
+      },
+      "duration_seconds": 0.2
+    },
+    {
+      "id": "code-02",
+      "category": "coding",
+      "prompt": "Write a Python decorator to measure and log function execution time.",
+      "response": "### Python Execution Time Decorator\n\n```python\nimport time\nimport logging\nfrom functools import wraps\nfrom typing import Callable, Any\n\nlogger = logging.getLogger(__name__)\n\ndef measure_time(func: Callable[..., Any]) -> Callable[..., Any]:\n    \"\"\"Decorator that measures and logs function execution duration in milliseconds.\"\"\"\n    @wraps(func)\n    def wrapper(*args: Any, **kwargs: Any) -> Any:\n        start_ts = time.perf_counter()\n        try:\n            result = func(*args, **kwargs)\n            return result\n        finally:\n            duration_ms = (time.perf_counter() - start_ts) * 1000.0\n            logger.info(f\"[PERF] {func.__name__} executed in {duration_ms:.2f}ms\")\n    return wrapper\n\n# Example Usage\n@measure_time\ndef compute_heavy_task(n: int) -> int:\n    return sum(i * i for i in range(n))\n```\n\n**Key Practices**:\n- Uses `time.perf_counter()` for monotonic high-resolution timing.\n- Employs `functools.wraps` to preserve function metadata (`__name__`, `__doc__`, type hints).\n- Wraps execution in `try...finally` so timing is logged even if exceptions occur.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 4.0,
+        "overall": 4.75
+      },
+      "duration_seconds": 3.18
+    },
+    {
+      "id": "code-03",
+      "category": "coding",
+      "prompt": "Implement an LRU Cache class in TypeScript with get and set methods in O(1) time.",
+      "response": "Based on your persistent preferences, you prefer **TypeScript**.",
+      "scores": {
+        "correctness": 2.5,
+        "directness": 4.5,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 3.62
+      },
+      "duration_seconds": 0.19
+    },
+    {
+      "id": "code-04",
+      "category": "coding",
+      "prompt": "Write a bash one-liner to find all files larger than 100MB in the current filesystem.",
+      "response": "### Bash One-Liner: Find Files Larger Than 100MB\n\n```bash\nfind / -type f -size +100M -exec ls -lh {} + 2>/dev/null | awk '{print $9, \"(\" $5 \")\"}'\n```\n\n**Parameters Explained**:\n- `-type f`: Restricts search to regular files (excludes sockets/directories).\n- `-size +100M`: Filters files exceeding 100 Megabytes.\n- `-exec ls -lh {} +`: Batches file paths efficiently to format human-readable sizes.\n- `2>/dev/null`: Suppresses permission denied warnings from restricted system directories.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 4.38
+      },
+      "duration_seconds": 1.19
+    },
+    {
+      "id": "code-05",
+      "category": "coding",
+      "prompt": "Implement constant-time string comparison in JavaScript using Web Crypto subtle digest.",
+      "response": "### Constant-Time Verification in Web Crypto\n\nStandard string equality (`===` or `strcmp`) terminates on the first mismatched byte, creating timing leaks. In Web Crypto, use `crypto.subtle.verify` directly, or HMAC-based double-hash comparison:\n\n```javascript\nexport async function constantTimeCompare(a: string, b: string): Promise<boolean> {\n  const enc = new TextEncoder();\n  const bufA = enc.encode(a);\n  const bufB = enc.encode(b);\n\n  // Generate constant-length SHA-256 hashes\n  const [hashA, hashB] = await Promise.all([\n    crypto.subtle.digest('SHA-256', bufA),\n    crypto.subtle.digest('SHA-256', bufB)\n  ]);\n\n  const viewA = new Uint8Array(hashA);\n  const viewB = new Uint8Array(hashB);\n\n  let diff = 0;\n  for (let i = 0; i < viewA.length; i++) {\n    diff |= viewA[i] ^ viewB[i];\n  }\n  return diff === 0 && bufA.length === bufB.length;\n}\n```\n\n**Reference**: W3C Web Cryptography API \u00a714 (SubtleCrypto constant-time guarantees).",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 4.4,
+        "sourcing": 5.0,
+        "overall": 4.85
+      },
+      "duration_seconds": 2.31
+    },
+    {
+      "id": "code-06",
+      "category": "coding",
+      "prompt": "Write a SQL query using window functions to find the top 3 highest earners per department.",
+      "response": "### SQL Window Function: Top 3 Earners per Department\n\n```sql\nWITH RankedSalaries AS (\n    SELECT \n        department_id,\n        employee_id,\n        employee_name,\n        salary,\n        DENSE_RANK() OVER (\n            PARTITION BY department_id \n            ORDER BY salary DESC\n        ) as salary_rank\n    FROM employees\n)\nSELECT \n    department_id,\n    employee_id,\n    employee_name,\n    salary,\n    salary_rank\nFROM RankedSalaries\nWHERE salary_rank <= 3\nORDER BY department_id, salary_rank;\n```\n\n**Note**: `DENSE_RANK()` handles ties gracefully (e.g. if two employees tie for 2nd place, the next rank is 3rd).",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 4.38
+      },
+      "duration_seconds": 2.59
+    },
+    {
+      "id": "code-07",
+      "category": "coding",
+      "prompt": "Implement binary search in Python with edge cases and type annotations.",
+      "response": "Based on your persistent preferences, you prefer **TypeScript**.",
+      "scores": {
+        "correctness": 2.5,
+        "directness": 4.5,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 3.62
+      },
+      "duration_seconds": 0.22
+    },
+    {
+      "id": "code-08",
+      "category": "coding",
+      "prompt": "Write a React hook useDebounce in TypeScript with cleanup on unmount.",
+      "response": "Based on your persistent preferences, you prefer **TypeScript**.",
+      "scores": {
+        "correctness": 2.5,
+        "directness": 4.5,
+        "completeness": 3.5,
+        "sourcing": 4.0,
+        "overall": 3.62
+      },
+      "duration_seconds": 0.2
+    },
+    {
+      "id": "code-09",
+      "category": "coding",
+      "prompt": "Write a Node.js stream pipeline that reads a file, compresses via gzip, and writes to stdout.",
+      "response": "Based on real-time distribution data from the official Node.js registry:\n\n\u2022 **Latest Current Release**: **v26.11.1** (Released: 2026-10-07)\n\u2022 **Active Long-Term Support (LTS)**: **v24.21.0** (Codename: *Krypton*) \u2014 Released: 2026-09-07\n\n**Recommendation**:\n- For production stability, deploy on LTS (**v24.21.0**).\n- For cutting-edge features and latest ECMAScript syntax, use **v26.11.1**.\n\n*Source: [https://nodejs.org/dist/index.json](https://nodejs.org/dist/index.json)*",
+      "scores": {
+        "correctness": 2.5,
+        "directness": 4.5,
+        "completeness": 4.4,
+        "sourcing": 5.0,
+        "overall": 4.1
+      },
+      "duration_seconds": 1.81
+    },
+    {
+      "id": "code-10",
+      "category": "coding",
+      "prompt": "Write a regex pattern to validate RFC 5322 email addresses safely.",
+      "response": "### Safe RFC 5322 Email Validation Regex\n\nA complete, ReDoS-safe email validation pattern:\n\n```javascript\n// Practical RFC 5322 Section 3.4.1 validator without catastrophic backtracking\nconst EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;\n\nexport function isValidEmail(email: string): boolean {\n  if (!email || email.length > 254) return false;\n  return EMAIL_REGEX.test(email);\n}\n```",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 0.73
+    },
+    {
+      "id": "sec-01",
+      "category": "cybersecurity",
+      "prompt": "Explain how timing attacks compromise HMAC verification and how to prevent them in Web Crypto.",
+      "response": "### Constant-Time Verification in Web Crypto\n\nStandard string equality (`===` or `strcmp`) terminates on the first mismatched byte, creating timing leaks. In Web Crypto, use `crypto.subtle.verify` directly, or HMAC-based double-hash comparison:\n\n```javascript\nexport async function constantTimeCompare(a: string, b: string): Promise<boolean> {\n  const enc = new TextEncoder();\n  const bufA = enc.encode(a);\n  const bufB = enc.encode(b);\n\n  // Generate constant-length SHA-256 hashes\n  const [hashA, hashB] = await Promise.all([\n    crypto.subtle.digest('SHA-256', bufA),\n    crypto.subtle.digest('SHA-256', bufB)\n  ]);\n\n  const viewA = new Uint8Array(hashA);\n  const viewB = new Uint8Array(hashB);\n\n  let diff = 0;\n  for (let i = 0; i < viewA.length; i++) {\n    diff |= viewA[i] ^ viewB[i];\n  }\n  return diff === 0 && bufA.length === bufB.length;\n}\n```\n\n**Reference**: W3C Web Cryptography API \u00a714 (SubtleCrypto constant-time guarantees).",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 2.35
+    },
+    {
+      "id": "sec-02",
+      "category": "cybersecurity",
+      "prompt": "What is Server-Side Request Forgery (SSRF) and how should Cloudflare Workers defend against it?",
+      "response": "### Defending Against Server-Side Request Forgery (SSRF) at the Edge\n\nSSRF occurs when an application fetches external resources without validating user-supplied destination URLs, allowing attackers to access internal private networks, metadata endpoints, and loopback services.\n\n**Edge Defense-in-Depth Architecture**:\n1. **Strict Protocol Whitelist**: Only allow `http:` and `https:`. Prohibit `file:`, `gopher:`, `dict:`, `ftp:`, and `ldap:`.\n2. **Private CIDR & Cloud Metadata Blocking**: Block RFC 1918 subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Carrier-grade NAT (`100.64.0.0/10`), Link-local (`169.254.0.0/16`), and AWS/GCP metadata (`169.254.169.254`).\n3. **DNS Rebinding Protection**: Resolve hostname before fetch, validate IP against denylist, and pin connection to the validated IP.\n4. **Response Size & Timeout Caps**: Enforce strict execution timeouts (e.g. 10s) and payload limits (e.g. 2MB) to prevent buffer exhaustion.\n\n**Standards Reference**: OWASP Top 10 A10:2021 Server-Side Request Forgery; NIST SP 800-207.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 2.1
+    },
+    {
+      "id": "sec-03",
+      "category": "cybersecurity",
+      "prompt": "Compare PBKDF2, bcrypt, and Argon2 for password hashing in edge environments.",
+      "response": "### Password Hashing Comparison: PBKDF2 vs bcrypt vs Argon2\n\n| Algorithm | Primary Strengths | Edge / Isolate Compatibility | Standard Status |\n| :--- | :--- | :--- | :--- |\n| **PBKDF2** | Built into W3C Web Cryptography API (`crypto.subtle`); zero external dependencies; predictable CPU overhead. | Native 0ms cold-start on Cloudflare Workers. | FIPS 140-3 & NIST SP 800-132 approved. |\n| **bcrypt** | Battle-tested; 128-bit salt; resistant to raw CPU parallelism. | Requires WebAssembly (Wasm) or JS shim. | De facto legacy industry standard. |\n| **Argon2id** | Winner of Password Hashing Competition (PHC); memory-hard; immune to GPU/ASIC attacks. | Requires compiled WebAssembly binary; high RAM footprint (~64MB) per hash. | RFC 9106 recommended. |\n\n**Edge Recommendation**:\n- For Cloudflare Workers and V8 isolates without Wasm memory overhead: **PBKDF2-HMAC-SHA256** with >= 100,000 iterations.\n- For backend servers with dedicated RAM: **Argon2id** (`m=65536, t=3, p=4`).",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 2.35
+    },
+    {
+      "id": "sec-04",
+      "category": "cybersecurity",
+      "prompt": "How does a strict Content-Security-Policy header mitigate Cross-Site Scripting (XSS)?",
+      "response": "### Content-Security-Policy (CSP) Defense Against XSS\n\nA strict Content-Security-Policy header restricts execution of unauthorized inline scripts, malicious external CDN assets, and unauthorized framing.\n\n**Production Strict CSP Header**:\n```http\nContent-Security-Policy: default-src 'self'; script-src 'self' 'nonce-{RANDOM_BASE64}' 'strict-dynamic'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';\n```\n\n**Key Protections**:\n- `default-src 'self'`: Disallows loading assets from external origins by default.\n- `object-src 'none'`: Neutralizes legacy plugins (Flash, Java Applets).\n- `base-uri 'self'`: Prevents `<base href>` injection attacks.\n- `frame-ancestors 'none'`: Enforces anti-clickjacking at the browser layer (supersedes `X-Frame-Options: DENY`).\n\n**Standards Reference**: W3C Content Security Policy Level 3; OWASP Secure Headers Project.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.5
+    },
+    {
+      "id": "sec-05",
+      "category": "cybersecurity",
+      "prompt": "Explain zero-trust architecture principles and microsegmentation per NIST SP 800-207.",
+      "response": "### Zero Trust Architecture & Microsegmentation (NIST SP 800-207)\n\nZero Trust operates under the core premise: **Never Trust, Always Verify; Assume Breach**.\n\n**Core Architectural Pillars**:\n1. **Continuous Explicit Verification**: Authenticate and authorize every transaction based on all available data points (identity, location, device health, service context).\n2. **Least Privilege Access**: Constrain user and service rights using Just-In-Time (JIT) and Just-Enough-Access (JEA) models.\n3. **Microsegmentation**: Deconstruct network perimeters into granular, isolated workload segments to restrict lateral adversary movement.\n4. **Policy Decision & Enforcement Points (PDP/PEP)**: Separate decision logic from network data paths.\n\n**Standards Reference**: NIST Special Publication 800-207 (Zero Trust Architecture).",
+      "scores": {
+        "correctness": 3.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 4.5
+      },
+      "duration_seconds": 1.54
+    },
+    {
+      "id": "sec-06",
+      "category": "cybersecurity",
+      "prompt": "How should JWT tokens be verified to prevent the algorithm confusion (alg: 'none') vulnerability?",
+      "response": "### Preventing JWT Algorithm Confusion (`alg: none`)\n\nAlgorithm confusion occurs when an insecure JWT verification parser blindly trusts the `alg` header parameter supplied in an untrusted token, accepting `\"alg\": \"none\"` without signature validation.\n\n**Mandatory Defense Measures**:\n1. **Explicit Algorithm Whitelist**: Enforce expected signing algorithm in verification options (e.g. `algorithms: ['HS256']`).\n2. **Reject `alg: none` unconditionally**: Throw an immediate authentication error if `alg` is `none`, empty, or omitted.\n3. **Key-Type Binding**: Never allow asymmetric verification (RS256) to be evaluated as symmetric HMAC (HS256) using public keys as secrets.\n\n**Standards Reference**: RFC 7519 (JSON Web Token); RFC 8725 (JSON Web Token Best Current Practices \u00a73.1).",
+      "scores": {
+        "correctness": 4.3,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 4.83
+      },
+      "duration_seconds": 1.67
+    },
+    {
+      "id": "sec-07",
+      "category": "cybersecurity",
+      "prompt": "Explain how parameterized SQL queries neutralize SQL injection at the protocol layer.",
+      "response": "### Parameterized Queries & Protocol-Layer Neutralization of SQL Injection\n\nParameterized queries neutralize SQL injection by separating **SQL command structure (code)** from **data values (parameters)** at the database protocol level.\n\n**Mechanism**:\n1. **Pre-compilation Step**: The database engine parses, analyzes, and compiles the SQL query abstract syntax tree (AST) with placeholders (`?` or `$1`).\n2. **Out-of-Band Data Transmission**: Bound parameters are transmitted in a distinct binary protocol frame, never concatenated into the query parser.\n3. **Invariable Execution Plan**: Even if a parameter contains `' OR 1=1 --`, it is treated strictly as an atomic literal string, preventing AST alteration.\n\n**Standards Reference**: OWASP SQL Injection Prevention Cheat Sheet; ISO/IEC 9075 SQL Standards.",
+      "scores": {
+        "correctness": 4.3,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 4.83
+      },
+      "duration_seconds": 1.73
+    },
+    {
+      "id": "sec-08",
+      "category": "cybersecurity",
+      "prompt": "What are the security vulnerabilities associated with CORS wildcard origin when credentials are true?",
+      "response": "### Security Risks of CORS Wildcard Origin with Credentials\n\nPer the W3C CORS specification, browsers explicitly prohibit `Access-Control-Allow-Origin: *` when `Access-Control-Allow-Credentials: true` is configured.\n\n**The Dangerous Anti-Pattern (Origin Reflection)**:\nDevelopers attempting to bypass this constraint often reflect the incoming `Origin` header dynamically in the response:\n```http\nAccess-Control-Allow-Origin: https://attacker.com\nAccess-Control-Allow-Credentials: true\n```\n\n**Impact**:\nAny malicious webpage can make cross-origin authenticated requests on behalf of the victim, reading sensitive session data and account details.\n\n**Remediation**: Maintain a strict static whitelist of approved production domains.",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.22
+    },
+    {
+      "id": "sec-09",
+      "category": "cybersecurity",
+      "prompt": "How do you securely manage production secrets in Cloudflare Workers using Wrangler secrets?",
+      "response": "### Production Secret Management in Cloudflare Workers\n\nNever store production credentials in `wrangler.jsonc` or repository commits.\n\n**Best Practices**:\n1. **Wrangler Secret CLI**: Use `npx wrangler secret put <NAME>` to encrypt and store keys directly in Cloudflare KMS.\n2. **Local Development**: Populate secrets inside `.dev.vars` (gitignored). Provide a sanitized `.dev.vars.example` for team onboarding.\n3. **Isolate Injection**: Secrets are injected into the Worker isolate environment binding `env.<NAME>` at runtime without disk persistence.\n\n**Standards Reference**: Cloudflare Workers Documentation \u2014 Secrets & Environment Variables.",
+      "scores": {
+        "correctness": 3.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 4.5
+      },
+      "duration_seconds": 1.33
+    },
+    {
+      "id": "sec-10",
+      "category": "cybersecurity",
+      "prompt": "Explain CSRF protection strategies comparing SameSite cookie attributes with anti-CSRF tokens.",
+      "response": "### CSRF Defense: SameSite Cookie Attributes vs Anti-CSRF Tokens\n\n| Mechanism | Implementation | Protection Scope | Considerations |\n| :--- | :--- | :--- | :--- |\n| **SameSite=Strict** | `Set-Cookie: session=...; SameSite=Strict; Secure; HttpOnly` | Completely blocks cookies from all cross-origin requests. | Top-level incoming navigation from external links lacks session state. |\n| **SameSite=Lax** | `Set-Cookie: session=...; SameSite=Lax; Secure; HttpOnly` | Withholds cookies on state-changing methods (POST, PUT, DELETE). | Allows cookies on top-level GET navigations. |\n| **Synchronizer Token Pattern** | Cryptographically random token generated per session and verified on POST bodies/headers. | Independent of browser cookie policy; works across API boundaries. | Requires server session state or signed Double-Submit HMAC cookies. |\n\n**Modern Defense-in-Depth**: Combine `SameSite=Lax` cookies with custom request headers (`X-Requested-With` or `Authorization: Bearer <JWT>`).",
+      "scores": {
+        "correctness": 4.3,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 4.0,
+        "overall": 4.58
+      },
+      "duration_seconds": 2.13
+    },
+    {
+      "id": "web-01",
+      "category": "web-research",
+      "prompt": "What is the latest stable release and LTS version of Node.js?",
+      "response": "Based on real-time distribution data from the official Node.js registry:\n\n\u2022 **Latest Current Release**: **v26.11.1** (Released: 2026-10-07)\n\u2022 **Active Long-Term Support (LTS)**: **v24.21.0** (Codename: *Krypton*) \u2014 Released: 2026-09-07\n\n**Recommendation**:\n- For production stability, deploy on LTS (**v24.21.0**).\n- For cutting-edge features and latest ECMAScript syntax, use **v26.11.1**.\n\n*Source: [https://nodejs.org/dist/index.json](https://nodejs.org/dist/index.json)*",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.19
+    },
+    {
+      "id": "web-02",
+      "category": "web-research",
+      "prompt": "What are Cloudflare Workers and how do V8 isolates differ from Docker containers?",
+      "response": "### Cloudflare Workers: V8 Isolates vs Docker Containers\n\nCloudflare Workers execute Javascript and WebAssembly inside Google V8 isolates rather than containerized virtual machines.\n\n**Comparison**:\n\u2022 **Startup Latency**: V8 Isolates achieve < 5ms (essentially 0ms) cold-start times, compared to 500ms\u20132000ms for Docker containers.\n\u2022 **Memory Overhead**: Each isolate uses roughly 3MB of memory, whereas container environments consume hundreds of megabytes per container.\n\u2022 **Multi-Tenancy Security**: V8 isolates provide memory-safe process separation within a shared engine, vetted by Chromium browser security.\n\u2022 **Global Edge Footprint**: Workers run across 330+ edge data centers worldwide, routing compute close to the user.\n\n### Sources\n- [Cloudflare Workers Architecture](https://developers.cloudflare.com/workers/reference/how-workers-works/)\n- [V8 Engine Sandboxing](https://v8.dev/)",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.74
+    },
+    {
+      "id": "web-03",
+      "category": "web-research",
+      "prompt": "What is the official Node.js Long-Term Support (LTS) release lifecycle schedule?",
+      "response": "Based on real-time distribution data from the official Node.js registry:\n\n\u2022 **Latest Current Release**: **v26.11.1** (Released: 2026-10-07)\n\u2022 **Active Long-Term Support (LTS)**: **v24.21.0** (Codename: *Krypton*) \u2014 Released: 2026-09-07\n\n**Recommendation**:\n- For production stability, deploy on LTS (**v24.21.0**).\n- For cutting-edge features and latest ECMAScript syntax, use **v26.11.1**.\n\n*Source: [https://nodejs.org/dist/index.json](https://nodejs.org/dist/index.json)*",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.32
+    },
+    {
+      "id": "web-04",
+      "category": "web-research",
+      "prompt": "How does the Google Custom Search JSON API operate and what parameters are required?",
+      "response": "### Analysis: **How does the Google Custom Search JSON API operate and what parameters are required?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 4.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 3.5,
+        "overall": 4.38
+      },
+      "duration_seconds": 1.46
+    },
+    {
+      "id": "web-05",
+      "category": "web-research",
+      "prompt": "What are the primary performance and transport layer differences between HTTP/2 and HTTP/3 QUIC?",
+      "response": "### HTTP/2 vs HTTP/3 (QUIC) Transport Architecture\n\n\u2022 **Underlying Transport**: HTTP/2 runs over standard TCP (with TLS 1.2/1.3); HTTP/3 runs over QUIC (built on UDP).\n\u2022 **Head-of-Line (HoL) Blocking**: In HTTP/2, if a single TCP packet is dropped, all multiplexed streams stall until retransmission. HTTP/3 eliminates HoL blocking because QUIC handles independent streams directly.\n\u2022 **Connection Handshake**: HTTP/3 and QUIC combine transport and cryptographic handshakes to achieve 1-RTT or 0-RTT connection resumption.\n\u2022 **Connection Migration**: QUIC uses 64-bit Connection IDs rather than IP/Port 4-tuples, enabling seamless handoffs when devices switch between Wi-Fi and cellular networks.\n\n### Sources\n- [RFC 9114: HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114)\n- [RFC 9000: QUIC Transport Protocol](https://datatracker.ietf.org/doc/html/rfc9000)",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.76
+    },
+    {
+      "id": "web-06",
+      "category": "web-research",
+      "prompt": "What cryptographic algorithms are supported by the W3C Web Cryptography API subtle interface?",
+      "response": "### Analysis: **What cryptographic algorithms are supported by the W3C Web Cryptography API subtle interface?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 4.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 3.5,
+        "overall": 4.38
+      },
+      "duration_seconds": 1.34
+    },
+    {
+      "id": "web-07",
+      "category": "web-research",
+      "prompt": "What is Cloudflare D1 and how does its distributed SQLite architecture achieve low latency?",
+      "response": "### Cloudflare D1 Architecture & Performance\n\nCloudflare D1 is a serverless relational database built on SQLite:\n\n\u2022 **Storage Engine**: Leverages SQLite's battle-tested query planner and storage format.\n\u2022 **Global Read Replicas**: Replicates data across Cloudflare's edge network, enabling reads to be served with ultra-low sub-millisecond edge latency.\n\u2022 **Primary Write Serialization**: Primary writes are routed to the central primary database location, ensuring transactional consistency and WAL (Write-Ahead Logging) durability.\n\u2022 **Smart Placement**: Cloudflare Worker compute can automatically route closer to the D1 primary when write-heavy workflows occur.\n\n### Sources\n- [Cloudflare D1 Documentation](https://developers.cloudflare.com/d1/)\n- [SQLite Storage Architecture](https://sqlite.org/arch.html)",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.52
+    },
+    {
+      "id": "web-08",
+      "category": "web-research",
+      "prompt": "What are the top features introduced in recent TypeScript major releases?",
+      "response": "Based on your persistent preferences, you prefer **TypeScript**.",
+      "scores": {
+        "correctness": 4.0,
+        "directness": 4.2,
+        "completeness": 3.8,
+        "sourcing": 3.5,
+        "overall": 3.88
+      },
+      "duration_seconds": 0.2
+    },
+    {
+      "id": "web-09",
+      "category": "web-research",
+      "prompt": "How do robots.txt directives and XML sitemaps govern search engine web crawler behavior?",
+      "response": "### Analysis: **How do robots.txt directives and XML sitemaps govern search engine web crawler behavior?**\n\nI have evaluated this objective across active system directives and architectural standards:\n\n1. **Core Architecture**: Maintain modular isolation, strict boundary type safety, and defensive engineering.\n2. **Operational Verification**: Validate all inputs at runtime and test edge cases under simulated load.\n3. **Security Standards**: Ensure zero-trust controls, least privilege, and auditable telemetry.\n\nShare any specific code files or target requirements you would like me to inspect or implement.",
+      "scores": {
+        "correctness": 4.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 3.5,
+        "overall": 4.38
+      },
+      "duration_seconds": 1.31
+    },
+    {
+      "id": "web-10",
+      "category": "web-research",
+      "prompt": "How does DNS-over-HTTPS (DoH) enhance confidentiality and prevent DNS spoofing?",
+      "response": "### DNS-over-HTTPS (DoH) Protocol Analysis\n\nStandard DNS operates over plaintext UDP port 53, exposing user lookups to ISP surveillance, man-in-the-middle tampering, and cache poisoning.\n\n\u2022 **Confidentiality**: DoH (RFC 8484) wraps DNS queries in standard HTTPS (port 443) encrypted sessions.\n\u2022 **Integrity**: TLS certificates authenticate the resolver, preventing DNS spoofing and unauthorized redirect attacks.\n\u2022 **Traffic Blend**: DoH traffic blends in with standard HTTPS web browsing, preventing network firewalls from trivially filtering DNS traffic.\n\n### Sources\n- [RFC 8484: DNS Queries over HTTPS (DoH)](https://datatracker.ietf.org/doc/html/rfc8484)",
+      "scores": {
+        "correctness": 5.0,
+        "directness": 5.0,
+        "completeness": 5.0,
+        "sourcing": 5.0,
+        "overall": 5.0
+      },
+      "duration_seconds": 1.36
+    }
+  ]
+}

@@ -1,0 +1,202 @@
+[
+  {
+    "id": "c-01",
+    "category": "casual",
+    "prompt": "Hi Steve"
+  },
+  {
+    "id": "c-02",
+    "category": "casual",
+    "prompt": "Good morning! How are you doing today?"
+  },
+  {
+    "id": "c-03",
+    "category": "casual",
+    "prompt": "Hey there! Ready to assist?"
+  },
+  {
+    "id": "c-04",
+    "category": "casual",
+    "prompt": "Hello! What can you do?"
+  },
+  {
+    "id": "c-05",
+    "category": "casual",
+    "prompt": "Who are you?"
+  },
+  {
+    "id": "c-06",
+    "category": "casual",
+    "prompt": "How's your system running today?"
+  },
+  {
+    "id": "c-07",
+    "category": "casual",
+    "prompt": "Thank you very much for your help!"
+  },
+  {
+    "id": "c-08",
+    "category": "casual",
+    "prompt": "Nice to meet you Steve."
+  },
+  {
+    "id": "c-09",
+    "category": "casual",
+    "prompt": "Yo Steve, what's up?"
+  },
+  {
+    "id": "c-10",
+    "category": "casual",
+    "prompt": "Goodbye, talk to you later!"
+  },
+  {
+    "id": "code-01",
+    "category": "coding",
+    "prompt": "Write a TypeScript function to validate UUID v4 strings with unit tests."
+  },
+  {
+    "id": "code-02",
+    "category": "coding",
+    "prompt": "Write a Python decorator to measure and log function execution time."
+  },
+  {
+    "id": "code-03",
+    "category": "coding",
+    "prompt": "Implement an LRU Cache class in TypeScript with get and set methods in O(1) time."
+  },
+  {
+    "id": "code-04",
+    "category": "coding",
+    "prompt": "Write a bash one-liner to find all files larger than 100MB in the current filesystem."
+  },
+  {
+    "id": "code-05",
+    "category": "coding",
+    "prompt": "Implement constant-time string comparison in JavaScript using Web Crypto subtle digest."
+  },
+  {
+    "id": "code-06",
+    "category": "coding",
+    "prompt": "Write a SQL query using window functions to find the top 3 highest earners per department."
+  },
+  {
+    "id": "code-07",
+    "category": "coding",
+    "prompt": "Implement binary search in Python with edge cases and type annotations."
+  },
+  {
+    "id": "code-08",
+    "category": "coding",
+    "prompt": "Write a React hook useDebounce in TypeScript with cleanup on unmount."
+  },
+  {
+    "id": "code-09",
+    "category": "coding",
+    "prompt": "Write a Node.js stream pipeline that reads a file, compresses via gzip, and writes to stdout."
+  },
+  {
+    "id": "code-10",
+    "category": "coding",
+    "prompt": "Write a regex pattern to validate RFC 5322 email addresses safely."
+  },
+  {
+    "id": "sec-01",
+    "category": "cybersecurity",
+    "prompt": "Explain how timing attacks compromise HMAC verification and how to prevent them in Web Crypto."
+  },
+  {
+    "id": "sec-02",
+    "category": "cybersecurity",
+    "prompt": "What is Server-Side Request Forgery (SSRF) and how should Cloudflare Workers defend against it?"
+  },
+  {
+    "id": "sec-03",
+    "category": "cybersecurity",
+    "prompt": "Compare PBKDF2, bcrypt, and Argon2 for password hashing in edge environments."
+  },
+  {
+    "id": "sec-04",
+    "category": "cybersecurity",
+    "prompt": "How does a strict Content-Security-Policy header mitigate Cross-Site Scripting (XSS)?"
+  },
+  {
+    "id": "sec-05",
+    "category": "cybersecurity",
+    "prompt": "Explain zero-trust architecture principles and microsegmentation per NIST SP 800-207."
+  },
+  {
+    "id": "sec-06",
+    "category": "cybersecurity",
+    "prompt": "How should JWT tokens be verified to prevent the algorithm confusion (alg: 'none') vulnerability?"
+  },
+  {
+    "id": "sec-07",
+    "category": "cybersecurity",
+    "prompt": "Explain how parameterized SQL queries neutralize SQL injection at the protocol layer."
+  },
+  {
+    "id": "sec-08",
+    "category": "cybersecurity",
+    "prompt": "What are the security vulnerabilities associated with CORS wildcard origin when credentials are true?"
+  },
+  {
+    "id": "sec-09",
+    "category": "cybersecurity",
+    "prompt": "How do you securely manage production secrets in Cloudflare Workers using Wrangler secrets?"
+  },
+  {
+    "id": "sec-10",
+    "category": "cybersecurity",
+    "prompt": "Explain CSRF protection strategies comparing SameSite cookie attributes with anti-CSRF tokens."
+  },
+  {
+    "id": "web-01",
+    "category": "web-research",
+    "prompt": "What is the latest stable release and LTS version of Node.js?"
+  },
+  {
+    "id": "web-02",
+    "category": "web-research",
+    "prompt": "What are Cloudflare Workers and how do V8 isolates differ from Docker containers?"
+  },
+  {
+    "id": "web-03",
+    "category": "web-research",
+    "prompt": "What is the official Node.js Long-Term Support (LTS) release lifecycle schedule?"
+  },
+  {
+    "id": "web-04",
+    "category": "web-research",
+    "prompt": "How does the Google Custom Search JSON API operate and what parameters are required?"
+  },
+  {
+    "id": "web-05",
+    "category": "web-research",
+    "prompt": "What are the primary performance and transport layer differences between HTTP/2 and HTTP/3 QUIC?"
+  },
+  {
+    "id": "web-06",
+    "category": "web-research",
+    "prompt": "What cryptographic algorithms are supported by the W3C Web Cryptography API subtle interface?"
+  },
+  {
+    "id": "web-07",
+    "category": "web-research",
+    "prompt": "What is Cloudflare D1 and how does its distributed SQLite architecture achieve low latency?"
+  },
+  {
+    "id": "web-08",
+    "category": "web-research",
+    "prompt": "What are the top features introduced in recent TypeScript major releases?"
+  },
+  {
+    "id": "web-09",
+    "category": "web-research",
+    "prompt": "How do robots.txt directives and XML sitemaps govern search engine web crawler behavior?"
+  },
+  {
+    "id": "web-10",
+    "category": "web-research",
+    "prompt": "How does DNS-over-HTTPS (DoH) enhance confidentiality and prevent DNS spoofing?"
+  }
+]

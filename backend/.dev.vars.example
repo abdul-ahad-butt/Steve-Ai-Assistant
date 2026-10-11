@@ -1,0 +1,34 @@
+# Cloudflare Worker Environment Variables Example (.dev.vars.example)
+# Copy this file to .dev.vars for local development or set via:
+#   npx wrangler secret put <KEY>
+
+ENVIRONMENT=development
+ENGINE_API_URL=http://127.0.0.1:8000
+
+# Web Dashboard Authentication
+ADMIN_USERNAME=steve_admin
+ADMIN_PASSWORD_HASH=73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1
+JWT_SECRET=steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!
+
+# Telegram Bot Integration
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_ALLOWED_CHAT_IDS=
+TELEGRAM_SECRET_TOKEN=steve_webhook_guard_token_2026
+
+# Phase 2: Web Search Provider Secrets
+# Google Programmable Search (Custom Search JSON API)
+# Get API key from: https://console.cloud.google.com/apis/credentials
+GOOGLE_API_KEY=
+# Get CSE ID from: https://programmablesearchengine.google.com/
+GOOGLE_CSE_ID=
+
+# Alternative Search Providers (Optional swap-ins)
+BRAVE_API_KEY=
+SERPER_API_KEY=
+
+# Phase 5: Frontier Model Escalation Keys (Optional)
+# If a task fails twice (tool error or critique score < 3/5), Steve can escalate to frontier models if enabled.
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+ALLOW_FRONTIER_ESCALATION=false
+
