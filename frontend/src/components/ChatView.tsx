@@ -22,7 +22,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
+import type { ChatMessage, ToolActivityItem, EscalationConfig, EngineHealthResponse } from "../lib/api";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus } from "./SteveAvatar";
 import { VoiceController } from "./VoiceController";
@@ -33,6 +33,8 @@ import { useCamera } from "../hooks/useCamera";
 interface ChatViewProps {
   systemPromptOverride: string;
   onUpdateSystemPrompt: (prompt: string) => void;
+  engineHealth?: EngineHealthResponse | null;
+  onOpenTunnelGuide?: () => void;
 }
 
 interface DisplayMessage extends ChatMessage {
@@ -151,6 +153,8 @@ function extractApprovalIds(content: string, toolActivities?: ToolActivityItem[]
 export const ChatView: React.FC<ChatViewProps> = ({
   systemPromptOverride,
   onUpdateSystemPrompt,
+  engineHealth,
+  onOpenTunnelGuide,
 }) => {
   const [messages, setMessages] = useState<DisplayMessage[]>([
     {
@@ -537,13 +541,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
         );
       } else {
         const errMsg = err instanceof Error ? err.message : "Stream error occurred.";
+        const isConnectionError =
+          errMsg.toLowerCase().includes("unreachable") ||
+          errMsg.toLowerCase().includes("failed") ||
+          errMsg.toLowerCase().includes("cannot reach") ||
+          errMsg.toLowerCase().includes("offline") ||
+          errMsg.toLowerCase().includes("503");
+
+        const diagnosticText = isConnectionError
+          ? `⚠️ **Steve Engine Connection Alert**\n\n` +
+            `Unable to connect to your local Gemma model.\n\n` +
+            `**Root Cause:** Cloudflare's edge servers cannot reach \`127.0.0.1:8000\` on your home PC without an active Cloudflare Tunnel.\n\n` +
+            `**Resolution Steps:**\n` +
+            `1. Start local engine: \`python engine/app.py\`\n` +
+            `2. Start Cloudflare Tunnel in a separate terminal:\n` +
+            `   \`npx cloudflared tunnel --url http://127.0.0.1:8000\`\n` +
+            `3. Register tunnel URL in Worker secrets:\n` +
+            `   \`cd backend && npx wrangler secret put ENGINE_URL\`\n` +
+            `   *(Paste the \`https://xxxx.trycloudflare.com\` URL)*\n\n` +
+            `*(Click the 'Local Engine Offline' badge in the top bar to test connection)*`
+          : `### ❌ Request Error\n\n${errMsg}`;
+
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === asstMessageId
               ? {
                   ...msg,
-                  content: `### ❌ Request Error\n\n${errMsg}`,
-                  finalContent: `### ❌ Request Error\n\n${errMsg}`,
+                  content: diagnosticText,
+                  finalContent: diagnosticText,
                   isStreaming: false,
                 }
               : msg
@@ -858,6 +883,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
               />
             </div>
           </div>
+        </div>
+      )}
+      {/* Engine Disconnected Alert Banner */}
+      {engineHealth?.status === "offline" && (
+        <div className="mx-4 sm:mx-6 mt-3 p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg animate-fade-in">
+          <div className="flex items-center space-x-2.5">
+            <ShieldAlert className="w-4 h-4 text-amber-400 flex-shrink-0 animate-pulse" />
+            <div>
+              <span className="font-bold text-amber-300">Local Gemma Engine Offline:</span> Cloudflare Worker cannot reach 127.0.0.1 on your computer without a tunnel.
+            </div>
+          </div>
+          {onOpenTunnelGuide && (
+            <button
+              type="button"
+              onClick={onOpenTunnelGuide}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-bold text-amber-300 transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              Setup Cloudflare Tunnel →
+            </button>
+          )}
         </div>
       )}
 

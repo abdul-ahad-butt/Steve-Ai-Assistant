@@ -3,7 +3,7 @@
  * Routes requests to the local Gemma-4-12b-it engine with SSE streaming and multimodal support.
  */
 
-import { ChatMessage, SteveChatOptions, ChatResponse } from "./types";
+import { ChatMessage, SteveChatOptions } from "./types";
 
 export const STEVE_CORE_DIRECTIVE =
   "You are Steve, an intelligent personal assistant specializing in cybersecurity and software engineering.\n\n" +
@@ -24,6 +24,11 @@ export const STEVE_CORE_DIRECTIVE =
   "     ### Sources\n" +
   "     - [Page Title](URL)";
 
+const CONNECTION_TIMEOUT_MS = 8000;
+
+export const ENGINE_UNREACHABLE_MSG =
+  "Local Gemma engine unreachable. Verify that 'python engine/app.py' and your Cloudflare Tunnel are running.";
+
 export async function askSteve(
   engineUrl: string,
   options: SteveChatOptions
@@ -40,13 +45,12 @@ export async function askSteve(
     }
   }
 
-  const endpoint = `${engineUrl.replace(/\/+$/, "")}/v1/chat/completions`;
+  const cleanUrl = (engineUrl || "http://127.0.0.1:8000").replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CONNECTION_TIMEOUT_MS);
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-    const res = await fetch(endpoint, {
+    const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -59,13 +63,6 @@ export async function askSteve(
         max_tokens: options.maxTokens ?? 1024,
         stream: false,
         image: options.image,
-        escalation_config: options.escalationConfig
-          ? {
-              allow_escalation: options.escalationConfig.allowEscalation,
-              anthropic_api_key: options.escalationConfig.anthropicApiKey,
-              openai_api_key: options.escalationConfig.openaiApiKey,
-            }
-          : undefined,
       }),
       signal: controller.signal,
     });
@@ -91,18 +88,17 @@ export async function askSteve(
       usage: data.usage,
     };
   } catch (error: unknown) {
+    clearTimeout(timeoutId);
     const latencyMs = Date.now() - startTime;
-    const errorMsg = error instanceof Error ? error.message : String(error);
-
     return {
-      text: `<thought>\nEngine connection failure at ${endpoint}.\nFormulating clear diagnostic instructions for administrator.\n</thought>\n\n⚠️ **Steve Engine Connection Alert**\n\nUnable to reach local engine endpoint at \`${endpoint}\` (${latencyMs}ms).\n\n**Error:** \`${errorMsg}\`\n\nEnsure \`python engine/app.py\` is running locally on port 8000.`,
+      text: `<thought>\nEngine connection failure at ${cleanUrl}.\n</thought>\n\n⚠️ **Steve Engine Connection Alert**\n\n${ENGINE_UNREACHABLE_MSG} (Endpoint: \`${cleanUrl}\`)`,
       latencyMs,
     };
   }
 }
 
 /**
- * Proxy SSE stream from local engine to Cloudflare Worker client
+ * Proxy SSE stream from local engine to Cloudflare Worker client with strict 8s connection timeout.
  */
 export async function askSteveStream(
   engineUrl: string,
@@ -119,35 +115,64 @@ export async function askSteveStream(
     }
   }
 
-  const endpoint = `${engineUrl.replace(/\/+$/, "")}/v1/chat/completions`;
+  const cleanUrl = (engineUrl || "http://127.0.0.1:8000").replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CONNECTION_TIMEOUT_MS);
 
   try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": "Steve-Edge-Backend/2.0",
-      },
-      body: JSON.stringify({
-        model: "Gemma-4-12b-it",
-        messages: finalMessages,
-        temperature: options.temperature ?? 0.7,
-        max_tokens: options.maxTokens ?? 1024,
-        stream: true,
-        image: options.image,
-        escalation_config: options.escalationConfig
-          ? {
-              allow_escalation: options.escalationConfig.allowEscalation,
-              anthropic_api_key: options.escalationConfig.anthropicApiKey,
-              openai_api_key: options.escalationConfig.openaiApiKey,
-            }
-          : undefined,
-      }),
-    });
+    let res: Response;
+    // Attempt /api/chat/stream first, with quick fallback to /v1/chat/completions
+    try {
+      res = await fetch(`${cleanUrl}/api/chat/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Steve-Edge-Backend/2.0",
+        },
+        body: JSON.stringify({
+          messages: finalMessages,
+          stream: true,
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens ?? 1024,
+          image: options.image,
+        }),
+        signal: controller.signal,
+      });
+
+      if (res.status === 404) {
+        throw new Error("404 fallback");
+      }
+    } catch {
+      res = await fetch(`${cleanUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Steve-Edge-Backend/2.0",
+        },
+        body: JSON.stringify({
+          model: "Gemma-4-12b-it",
+          messages: finalMessages,
+          stream: true,
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens ?? 1024,
+          image: options.image,
+        }),
+        signal: controller.signal,
+      });
+    }
+
+    clearTimeout(timeoutId);
 
     if (!res.ok || !res.body) {
-      const errText = await res.text();
-      throw new Error(`Engine returned ${res.status}: ${errText}`);
+      return new Response(
+        JSON.stringify({
+          error: `${ENGINE_UNREACHABLE_MSG} (Engine returned HTTP ${res.status})`,
+        }),
+        {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
     }
 
     // Return the SSE stream directly with proper streaming headers
@@ -160,16 +185,60 @@ export async function askSteveStream(
       },
     });
   } catch (error: unknown) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
+    clearTimeout(timeoutId);
 
-    // Fallback SSE error payload
-    const sseError = `data: {"choices":[{"delta":{"content":"<thought>\\nConnection error to engine.\\n</thought>\\n\\n⚠️ **Steve Engine Offline**: Could not connect to local engine at ${endpoint}. Error: ${errorMsg}"}}]}\n\ndata: [DONE]\n\n`;
-
-    return new Response(sseError, {
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache",
-      },
-    });
+    // Return distinct 503 JSON response immediately
+    return new Response(
+      JSON.stringify({
+        error: `${ENGINE_UNREACHABLE_MSG} (Target: ${cleanUrl})`,
+      }),
+      {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
   }
+}
+
+/**
+ * Direct forward helper conforming to Master Prompt specification
+ */
+export async function forwardToLocalEngine(
+  c: { env: { ENGINE_URL?: string; STEVE_DB?: any; DB?: any } },
+  messages: any[]
+): Promise<Response> {
+  const engineUrl = c.env.ENGINE_URL || "http://127.0.0.1:8000";
+
+  let augmentedContext = "";
+  const db = c.env.STEVE_DB || c.env.DB;
+  if (db) {
+    try {
+      const { results } = await db.prepare(
+        "SELECT directive, insight, success_pattern, task_query, what_worked FROM lessons ORDER BY created_at DESC LIMIT 5"
+      ).all();
+      if (results && results.length > 0) {
+        augmentedContext =
+          "\n\nDISTILLED MASTER KNOWLEDGE:\n" +
+          results
+            .map(
+              (r: any) =>
+                `[Topic: ${r.directive || r.task_query}]\nInsight: ${r.insight || r.what_worked}\nPattern: ${r.success_pattern || ""}`
+            )
+            .join("\n\n");
+      }
+    } catch {
+      // D1 optional fallback
+    }
+  }
+
+  const systemMessage = {
+    role: "system",
+    content:
+      "You are Steve, an elite personal assistant specializing in cybersecurity and software engineering. Answer directly, naturally, and contextually using your own knowledge and the distilled insights provided." +
+      augmentedContext,
+  };
+
+  return askSteveStream(engineUrl, {
+    messages: [systemMessage, ...messages],
+  });
 }

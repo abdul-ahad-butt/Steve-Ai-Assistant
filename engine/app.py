@@ -360,6 +360,18 @@ def list_models():
         ]
     }
 
+@app.get("/api/engine/health")
+def api_engine_health():
+    uptime = time.time() - START_TIME
+    return {
+        "status": "online",
+        "service": "Steve Model Engine (Gemma-4-12b-it)",
+        "model": "Gemma-4-12b-it",
+        "backend": LOADED_BACKEND,
+        "uptime_seconds": round(uptime, 2),
+        "timestamp": time.time(),
+    }
+
 # Endpoint 1: Direct /api/chat (matches curl test in master prompt)
 @app.post("/api/chat")
 async def direct_chat(req: Request):
@@ -375,6 +387,26 @@ async def direct_chat(req: Request):
         "model": "Gemma-4-12b-it",
         "status": "success"
     }
+
+# Endpoint 1b: Direct SSE stream /api/chat/stream
+@app.post("/api/chat/stream")
+async def direct_chat_stream(req: Request):
+    data = await req.json()
+    messages_data = data.get("messages", [])
+    messages_dicts = [
+        {"role": m.get("role", "user") if isinstance(m, dict) else m.role,
+         "content": m.get("content", "") if isinstance(m, dict) else m.content}
+        for m in messages_data
+    ]
+    return StreamingResponse(
+        agent_loop.run(messages_dicts),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
 
 # Endpoint 2: OpenAI-compatible /v1/chat/completions (supports SSE streaming and JSON)
 @app.post("/v1/chat/completions")
@@ -527,7 +559,32 @@ async def api_evals_results():
             return {"success": True, "data": data}
         except Exception as e:
             return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
-    return JSONResponse(status_code=404, content={"success": False, "error": "No evaluation benchmark results found."})
+# -------------------------------------------------------------
+# PHASE 9: KNOWLEDGE DISTILLATION & TRAINING APIS
+# -------------------------------------------------------------
+from distill_pipeline import append_training_pairs, get_dataset_statistics
+
+class DatasetAppendRequest(BaseModel):
+    pairs: List[Dict[str, Any]] = Field(..., description="List of instruction-tuning pairs")
+    topic: Optional[str] = Field("general", description="Domain topic label")
+
+@app.post("/v1/train/dataset/append")
+async def api_dataset_append(req: DatasetAppendRequest):
+    try:
+        count = append_training_pairs(req.pairs, req.topic or "general")
+        return {"success": True, "added_count": count, "topic": req.topic}
+    except Exception as e:
+        logger.error(f"[DISTILL] Failed to append pairs: {e}")
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+
+@app.get("/v1/train/dataset/stats")
+async def api_dataset_stats():
+    try:
+        stats = get_dataset_statistics()
+        return {"success": True, "data": stats}
+    except Exception as e:
+        logger.error(f"[DISTILL] Failed to retrieve stats: {e}")
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 if __name__ == "__main__":
     import uvicorn

@@ -63,6 +63,17 @@ export interface HealthResponse {
   timestamp: string;
 }
 
+export interface EngineHealthResponse {
+  status: "online" | "offline";
+  connected: boolean;
+  engineUrl: string;
+  latencyMs?: number;
+  model?: string;
+  details?: any;
+  error?: string;
+  instructions?: string;
+}
+
 export interface TelegramStatusResponse {
   configured: boolean;
   message?: string;
@@ -182,6 +193,35 @@ export const api = {
     return this.request<HealthResponse>("/api/health", { method: "GET" });
   },
 
+  async getEngineHealth(): Promise<EngineHealthResponse> {
+    try {
+      const response = await fetch(resolveUrl("/api/engine/health"), {
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data) {
+        return data as EngineHealthResponse;
+      }
+      return {
+        status: "offline",
+        connected: false,
+        engineUrl: data?.engineUrl || "http://127.0.0.1:8000",
+        latencyMs: data?.latencyMs,
+        error: data?.error || `Engine returned HTTP ${response.status}`,
+        instructions: data?.instructions || "Start local engine and tunnel.",
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        status: "offline",
+        connected: false,
+        engineUrl: "http://127.0.0.1:8000",
+        error: `Cannot reach engine health: ${msg}`,
+        instructions: "Verify Cloudflare tunnel and python engine are active.",
+      };
+    }
+  },
+
   async sendChatMessage(
     messages: ChatMessage[],
     systemOverride?: string,
@@ -248,8 +288,17 @@ export const api = {
     }
 
     if (!response.ok || !response.body) {
-      const errorText = await response.text();
-      throw new Error(`Streaming failed (${response.status}): ${errorText}`);
+      let errorMsg = `Streaming failed (${response.status})`;
+      try {
+        const errorJson = await response.json();
+        if (errorJson?.error) {
+          errorMsg = errorJson.error;
+        }
+      } catch {
+        const errorText = await response.text().catch(() => "");
+        if (errorText) errorMsg = errorText;
+      }
+      throw new Error(errorMsg);
     }
 
     const reader = response.body.getReader();
@@ -458,7 +507,78 @@ export const api = {
   async getEvalResults(): Promise<{ success: boolean; data: EvalResultsResponse }> {
     return this.request<{ success: boolean; data: EvalResultsResponse }>(`/api/evals/results`);
   },
+
+  // Knowledge Distillation & AI Mentor Training (Phase 9)
+  getMentorKeys(): MentorKeys {
+    return {
+      geminiApiKey: localStorage.getItem("steve_gemini_api_key") || "",
+      claudeApiKey: localStorage.getItem("steve_claude_api_key") || localStorage.getItem("steve_anthropic_api_key") || "",
+      openAiApiKey: localStorage.getItem("steve_openai_api_key") || "",
+      deepseekApiKey: localStorage.getItem("steve_deepseek_api_key") || "",
+    };
+  },
+
+  setMentorKeys(keys: MentorKeys): void {
+    if (keys.geminiApiKey !== undefined) localStorage.setItem("steve_gemini_api_key", keys.geminiApiKey.trim());
+    if (keys.claudeApiKey !== undefined) {
+      localStorage.setItem("steve_claude_api_key", keys.claudeApiKey.trim());
+      localStorage.setItem("steve_anthropic_api_key", keys.claudeApiKey.trim());
+    }
+    if (keys.openAiApiKey !== undefined) localStorage.setItem("steve_openai_api_key", keys.openAiApiKey.trim());
+    if (keys.deepseekApiKey !== undefined) localStorage.setItem("steve_deepseek_api_key", keys.deepseekApiKey.trim());
+  },
+
+  async distillLesson(
+    topic: string,
+    provider: string | string[] = "consensus",
+    mentorKeys?: MentorKeys
+  ): Promise<DistillResponse> {
+    const keys = mentorKeys || this.getMentorKeys();
+    const providerParam = Array.isArray(provider) ? provider.join(",") : provider;
+    return this.request<DistillResponse>("/api/train/distill", {
+      method: "POST",
+      headers: {
+        "X-Mentor-Keys": JSON.stringify(keys),
+      },
+      body: JSON.stringify({
+        topic,
+        provider: providerParam,
+        mentorKeys: keys,
+      }),
+    });
+  },
+
+  async getTrainingDataset(): Promise<{ success: boolean; data: TrainingDatasetStats }> {
+    return this.request<{ success: boolean; data: TrainingDatasetStats }>("/api/train/dataset", {
+      method: "GET",
+    });
+  },
 };
+
+export interface MentorKeys {
+  geminiApiKey?: string;
+  claudeApiKey?: string;
+  openAiApiKey?: string;
+  deepseekApiKey?: string;
+}
+
+export interface DistillResponse {
+  success: boolean;
+  topic: string;
+  provider: string;
+  lesson: LessonItem;
+  axioms: string[];
+  pitfalls: string[];
+  training_pairs_count: number;
+  memory_id?: string;
+}
+
+export interface TrainingDatasetStats {
+  total_pairs: number;
+  topics_count: number;
+  topic_distribution?: Record<string, number>;
+  status?: string;
+}
 
 export interface EvalResultsResponse {
   timestamp: string;
@@ -503,6 +623,9 @@ export interface LessonItem {
   what_failed: string;
   what_to_do_differently: string;
   created_at: string;
+  directive?: string;
+  insight?: string;
+  success_pattern?: string;
 }
 
 export interface PromptVersionItem {

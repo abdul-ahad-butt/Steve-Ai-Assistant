@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { X, Shield, Cpu, Key, LogOut, CheckCircle, Server, Activity, Globe, Sparkles } from "lucide-react";
+import { X, Shield, Cpu, Key, LogOut, CheckCircle, Server, Activity, Globe, GraduationCap } from "lucide-react";
 import { api } from "../lib/api";
 import type { HealthResponse, User } from "../lib/api";
 
@@ -27,14 +27,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const stored = localStorage.getItem("steve_web_access");
     return stored !== null ? stored === "true" : true; // Default ON
   });
-  const [allowEscalation, setAllowEscalation] = useState<boolean>(() => {
-    return localStorage.getItem("steve_escalation_enabled") === "true"; // Default OFF
+
+  // AI Mentor & Knowledge Distillation Network
+  const [mentorDistillEnabled, setMentorDistillEnabled] = useState<boolean>(() => {
+    const stored = localStorage.getItem("steve_mentor_distill_enabled");
+    return stored !== null ? stored === "true" : true; // Default ON
   });
-  const [anthropicKey, setAnthropicKey] = useState<string>(() => {
-    return localStorage.getItem("steve_anthropic_api_key") || "";
+  const [distillOnlyLocal, setDistillOnlyLocal] = useState<boolean>(() => {
+    return localStorage.getItem("steve_distill_only_local") !== "false"; // Default ON (Never proxy user chats)
+  });
+  const [geminiKey, setGeminiKey] = useState<string>(() => {
+    return localStorage.getItem("steve_gemini_api_key") || "";
+  });
+  const [claudeKey, setClaudeKey] = useState<string>(() => {
+    return localStorage.getItem("steve_claude_api_key") || localStorage.getItem("steve_anthropic_api_key") || "";
   });
   const [openAiKey, setOpenAiKey] = useState<string>(() => {
     return localStorage.getItem("steve_openai_api_key") || "";
+  });
+  const [deepseekKey, setDeepseekKey] = useState<string>(() => {
+    return localStorage.getItem("steve_deepseek_api_key") || "";
   });
   const [apiUrl, setApiUrlState] = useState<string>(() => api.getApiUrl());
 
@@ -55,15 +67,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSave = () => {
     onSaveSystemPrompt(localPrompt);
     api.setApiUrl(apiUrl.trim());
-    localStorage.setItem("steve_escalation_enabled", String(allowEscalation));
-    localStorage.setItem("steve_anthropic_api_key", anthropicKey.trim());
-    localStorage.setItem("steve_openai_api_key", openAiKey.trim());
+
+    // Save Mentor Keys
+    api.setMentorKeys({
+      geminiApiKey: geminiKey,
+      claudeApiKey: claudeKey,
+      openAiApiKey: openAiKey,
+      deepseekApiKey: deepseekKey,
+    });
+    localStorage.setItem("steve_mentor_distill_enabled", String(mentorDistillEnabled));
+    localStorage.setItem("steve_distill_only_local", String(distillOnlyLocal));
+
     window.dispatchEvent(
-      new CustomEvent("steve:escalation-changed", {
+      new CustomEvent("steve:mentor-keys-changed", {
         detail: {
-          allowEscalation,
-          anthropicApiKey: anthropicKey.trim(),
-          openaiApiKey: openAiKey.trim(),
+          geminiApiKey: geminiKey.trim(),
+          claudeApiKey: claudeKey.trim(),
+          openAiApiKey: openAiKey.trim(),
+          deepseekApiKey: deepseekKey.trim(),
+          distillOnlyLocal,
         },
       })
     );
@@ -164,84 +186,141 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          {/* Frontier Model Escalation (Phase 5) */}
+          {/* AI Mentor & Knowledge Distillation Network */}
           <div className="p-4 rounded-xl bg-cyber-900 border border-cyber-border space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-3">
                 <div
                   className={`w-10 h-10 rounded-xl border flex items-center justify-center ${
-                    allowEscalation
+                    mentorDistillEnabled
                       ? "bg-purple-950/80 border-purple-500/40 text-purple-400"
                       : "bg-slate-900 border-slate-700 text-slate-500"
                   }`}
                 >
-                  <Sparkles className="w-5 h-5" />
+                  <GraduationCap className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-sm font-semibold text-white flex items-center space-x-2">
-                    <span>Frontier Model Escalation</span>
+                    <span>AI Teacher & Knowledge Ingestion Network</span>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
-                        allowEscalation
+                        mentorDistillEnabled
                           ? "bg-purple-500/10 text-purple-300 border-purple-500/30"
                           : "bg-slate-800 text-slate-400 border-slate-700"
                       }`}
                     >
-                      {allowEscalation ? "ENABLED" : "OFF (DEFAULT)"}
+                      {mentorDistillEnabled ? "TEACHER APIS ACTIVE" : "OFFLINE"}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-400">
-                    Allow escalation to frontier models for hard tasks
+                  <div className="text-xs text-purple-300/90 mt-0.5">
+                    These models are used solely as mentors to research, synthesize, and train Steve. Steve answers all your chats using his own local engine.
                   </div>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() => setAllowEscalation(!allowEscalation)}
+                onClick={() => setMentorDistillEnabled(!mentorDistillEnabled)}
                 className={`w-12 h-6 flex items-center rounded-full p-1 cursor-pointer transition-colors ${
-                  allowEscalation ? "bg-purple-500" : "bg-slate-700"
+                  mentorDistillEnabled ? "bg-purple-500" : "bg-slate-700"
                 }`}
               >
                 <div
                   className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                    allowEscalation ? "translate-x-6" : "translate-x-0"
+                    mentorDistillEnabled ? "translate-x-6" : "translate-x-0"
                   }`}
                 />
               </button>
             </div>
 
-            {allowEscalation && (
-              <div className="space-y-3 pt-2 border-t border-cyber-border/60 font-mono text-xs">
-                <div>
-                  <label className="block text-slate-300 mb-1">
-                    Anthropic Claude API Key:
-                  </label>
+            {mentorDistillEnabled && (
+              <div className="space-y-4 pt-2 border-t border-cyber-border/60 font-mono text-xs">
+                {/* Local Distillation Shield Toggle */}
+                <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-500/30 flex items-center justify-between">
+                  <div className="flex items-center space-x-2.5">
+                    <Shield className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                    <div>
+                      <div className="text-[11px] font-bold text-emerald-300">
+                        Store and Distill to Local Memory (Do not proxy user chats)
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-sans mt-0.5">
+                        Guarantees your direct chats are answered 100% locally by Gemma-4-12b-it. Teacher APIs are only invoked when you trigger autonomous study sessions.
+                      </div>
+                    </div>
+                  </div>
                   <input
-                    type="password"
-                    value={anthropicKey}
-                    onChange={(e) => setAnthropicKey(e.target.value)}
-                    placeholder="sk-ant-api03-..."
-                    className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
+                    type="checkbox"
+                    checked={distillOnlyLocal}
+                    onChange={(e) => setDistillOnlyLocal(e.target.checked)}
+                    className="w-4 h-4 rounded border-emerald-500/40 text-emerald-500 focus:ring-0 cursor-pointer"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-slate-300 mb-1">
-                    OpenAI API Key:
-                  </label>
-                  <input
-                    type="password"
-                    value={openAiKey}
-                    onChange={(e) => setOpenAiKey(e.target.value)}
-                    placeholder="sk-proj-..."
-                    className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
-                  />
+                {/* Teacher Models Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                      <span>Google Gemini API Key:</span>
+                      <span className="text-[10px] text-slate-500 font-sans">gemini-2.0-flash</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={geminiKey}
+                      onChange={(e) => setGeminiKey(e.target.value)}
+                      placeholder="AIzaSy..."
+                      className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                      <span>Anthropic Claude API Key:</span>
+                      <span className="text-[10px] text-slate-500 font-sans">claude-3-5-sonnet</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={claudeKey}
+                      onChange={(e) => setClaudeKey(e.target.value)}
+                      placeholder="sk-ant-api03-..."
+                      className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                      <span>OpenAI API Key:</span>
+                      <span className="text-[10px] text-slate-500 font-sans">gpt-4o / 4o-mini</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={openAiKey}
+                      onChange={(e) => setOpenAiKey(e.target.value)}
+                      placeholder="sk-proj-..."
+                      className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                      <span>DeepSeek API Key:</span>
+                      <span className="text-[10px] text-slate-500 font-sans">deepseek-chat / reasoner</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={deepseekKey}
+                      onChange={(e) => setDeepseekKey(e.target.value)}
+                      placeholder="sk-..."
+                      className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-400/60"
+                    />
+                  </div>
                 </div>
 
-                <p className="text-[11px] text-slate-500">
-                  Keys are saved in local storage and never committed. Used only when escalating hard tasks (tool errors or critique score &lt; 3/5).
-                </p>
+                <div className="text-[11px] text-cyan-300 font-mono bg-cyan-950/40 p-2.5 rounded-lg border border-cyan-500/30 leading-relaxed flex items-start space-x-2">
+                  <Shield className="w-3.5 h-3.5 text-cyan-400 mt-0.5 flex-shrink-0" />
+                  <span>
+                    <strong>Teacher Distillation Policy:</strong> These models are used solely as mentors to research, synthesize, and train Steve. Steve answers all your chats using his own local engine.
+                  </span>
+                </div>
               </div>
             )}
           </div>
