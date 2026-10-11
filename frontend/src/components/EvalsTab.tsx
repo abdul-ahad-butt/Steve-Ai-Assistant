@@ -92,8 +92,15 @@ export const EvalsTab: React.FC = () => {
       </div>
 
       {error ? (
-        <div className="glass-card p-6 rounded-2xl border border-rose-500/30 text-rose-300 text-xs font-mono">
-          ⚠️ {error}
+        <div className="glass-card p-6 rounded-2xl border border-rose-500/30 text-rose-300 text-xs font-mono space-y-2">
+          <div className="font-semibold flex items-center gap-2">
+            <span>⚠️ Engine Disconnected</span>
+            <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px]">LOCAL BRIDGE REQUIRED</span>
+          </div>
+          <p className="text-slate-300">{error}</p>
+          <div className="p-3 bg-cyber-900/80 rounded-xl border border-cyber-border mt-2 text-[11px] text-slate-400">
+            Tip: Run <code className="text-cyan-300">npx cloudflared tunnel --url http://127.0.0.1:8000</code> on your computer to bridge the local Gemma engine to Cloudflare.
+          </div>
         </div>
       ) : !data ? (
         <div className="text-slate-500 font-mono text-xs py-8 text-center">
@@ -101,6 +108,18 @@ export const EvalsTab: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-6">
+          {(data as any).offline && (
+            <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs font-mono flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <span>⚡ Local Engine Offline</span>
+                <span className="text-slate-400">|</span>
+                <span className="text-slate-300">Connect Gemma via Cloudflare Tunnel to execute live evaluations.</span>
+              </div>
+              <code className="text-cyan-300 text-[11px] bg-cyber-900 px-2 py-1 rounded border border-cyber-border">
+                cloudflared tunnel --url http://127.0.0.1:8000
+              </code>
+            </div>
+          )}
           {/* Top Score Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             {/* Overall Aggregate */}

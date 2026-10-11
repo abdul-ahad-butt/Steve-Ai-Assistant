@@ -36,6 +36,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [openAiKey, setOpenAiKey] = useState<string>(() => {
     return localStorage.getItem("steve_openai_api_key") || "";
   });
+  const [apiUrl, setApiUrlState] = useState<string>(() => api.getApiUrl());
 
   useEffect(() => {
     setLocalPrompt(systemPrompt);
@@ -53,6 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSave = () => {
     onSaveSystemPrompt(localPrompt);
+    api.setApiUrl(apiUrl.trim());
     localStorage.setItem("steve_escalation_enabled", String(allowEscalation));
     localStorage.setItem("steve_anthropic_api_key", anthropicKey.trim());
     localStorage.setItem("steve_openai_api_key", openAiKey.trim());
@@ -242,6 +244,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
               </div>
             )}
+          </div>
+
+          {/* Cloudflare Worker / API Endpoint Configuration */}
+          <div className="p-4 rounded-xl bg-cyber-900 border border-cyber-border space-y-3">
+            <div className="flex items-center space-x-2.5">
+              <Server className="w-4 h-4 text-cyan-400" />
+              <div className="text-xs font-mono text-slate-300 uppercase tracking-wider font-bold">
+                Cloudflare Worker / Edge API Route
+              </div>
+            </div>
+            <div>
+              <input
+                type="text"
+                value={apiUrl}
+                onChange={(e) => setApiUrlState(e.target.value)}
+                placeholder="Leave blank for relative /api or enter https://your-worker.workers.dev"
+                className="glass-input w-full p-2.5 rounded-xl text-xs font-mono text-slate-200 placeholder-slate-600"
+              />
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Leave empty to use automatic Cloudflare Pages proxy (/api), or specify your deployed Cloudflare Worker URL.
+              </p>
+            </div>
           </div>
 
           {/* Engine Telemetry */}

@@ -10,6 +10,7 @@
   "vars": {
     "ENVIRONMENT": "development",
     "ENGINE_API_URL": "http://127.0.0.1:8000",
+    "ENGINE_URL": "http://127.0.0.1:8000",
     "ADMIN_USERNAME": "steve_admin",
     // Default PBKDF2 hash for password 'SteveSecure2026!' with salt 'steve_salt_edge_auth_v1'
     // Format: hex_salt:iterations:hex_hash

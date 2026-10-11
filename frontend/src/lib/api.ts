@@ -58,6 +58,8 @@ export interface HealthResponse {
   environment: string;
   engineGateway: string;
   model: string;
+  d1_connected?: boolean;
+  kv_connected?: boolean;
   timestamp: string;
 }
 
@@ -79,14 +81,29 @@ export interface TelegramStatusResponse {
 }
 
 const TOKEN_KEY = "steve_auth_token";
-const API_BASE = ((import.meta.env.VITE_API_URL as string) || "").replace(/\/+$/, "");
+const CUSTOM_API_URL_KEY = "steve_custom_api_url";
+
+export function getEffectiveApiBase(): string {
+  if (typeof window !== "undefined") {
+    const custom = localStorage.getItem(CUSTOM_API_URL_KEY);
+    if (custom && custom.trim()) {
+      return custom.trim().replace(/\/+$/, "");
+    }
+  }
+  const envUrl =
+    (import.meta.env.VITE_API_URL as string) ||
+    (import.meta.env.VITE_API_BASE_URL as string) ||
+    "";
+  return envUrl.trim().replace(/\/+$/, "");
+}
 
 function resolveUrl(endpoint: string): string {
   if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) {
     return endpoint;
   }
   const clean = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  return `${API_BASE}${clean}`;
+  const base = getEffectiveApiBase();
+  return base ? `${base}${clean}` : clean;
 }
 
 export const api = {
@@ -100,6 +117,18 @@ export const api = {
 
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
+  },
+
+  getApiUrl(): string {
+    return getEffectiveApiBase();
+  },
+
+  setApiUrl(url: string): void {
+    if (!url.trim()) {
+      localStorage.removeItem(CUSTOM_API_URL_KEY);
+    } else {
+      localStorage.setItem(CUSTOM_API_URL_KEY, url.trim().replace(/\/+$/, ""));
+    }
   },
 
   isAuthenticated(): boolean {

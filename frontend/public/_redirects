@@ -1,0 +1,2 @@
+/api/*  https://steve-ai-assistant.ahad35738.workers.dev/api/:splat  200
+/*      /index.html                                                  200
