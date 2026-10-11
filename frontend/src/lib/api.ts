@@ -79,6 +79,15 @@ export interface TelegramStatusResponse {
 }
 
 const TOKEN_KEY = "steve_auth_token";
+const API_BASE = ((import.meta.env.VITE_API_URL as string) || "").replace(/\/+$/, "");
+
+function resolveUrl(endpoint: string): string {
+  if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) {
+    return endpoint;
+  }
+  const clean = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  return `${API_BASE}${clean}`;
+}
 
 export const api = {
   getToken(): string | null {
@@ -106,7 +115,7 @@ export const api = {
       headers.set("Authorization", `Bearer ${token}`);
     }
 
-    const response = await fetch(endpoint, {
+    const response = await fetch(resolveUrl(endpoint), {
       ...options,
       headers,
     });
@@ -189,7 +198,7 @@ export const api = {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const response = await fetch("/api/chat/stream", {
+    const response = await fetch(resolveUrl("/api/chat/stream"), {
       method: "POST",
       headers,
       body: JSON.stringify({
