@@ -19,7 +19,18 @@
     "TELEGRAM_ALLOWED_CHAT_IDS": "",
     "TELEGRAM_SECRET_TOKEN": "steve_webhook_guard_token_2026"
   },
-  // The local D1 and KV placeholders can be enabled once created in Cloudflare Dashboard:
-  // "d1_databases": [{ "binding": "DB", "database_name": "steve-db", "database_id": "steve-db-local-id" }],
-  // "kv_namespaces": [{ "binding": "KV_MEMORY", "id": "steve-kv-memory-local-id" }]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "steve-ai-assistant",
+      "database_id": "c9bc46f8-3b3b-48a0-873a-14ae1f5faa56",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV_MEMORY",
+      "id": "ec4f120342ec4987b640d9b66d49f916"
+    }
+  ]
 }

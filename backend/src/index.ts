@@ -48,6 +48,18 @@ export interface AppVariables {
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+// Normalize Cloudflare Dashboard D1 and KV aliases
+app.use("*", async (c, next) => {
+  const envAny = c.env as any;
+  if (!c.env.DB && envAny["Steve-D1"]) {
+    c.env.DB = envAny["Steve-D1"];
+  }
+  if (!c.env.KV_MEMORY && envAny["Steve-KV"]) {
+    c.env.KV_MEMORY = envAny["Steve-KV"];
+  }
+  await next();
+});
+
 // Hardened Security Headers Middleware (Phase 8 CSP & Zero-Trust)
 app.use("*", async (c, next) => {
   await next();
