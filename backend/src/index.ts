@@ -726,7 +726,7 @@ app.get("/api/workspace/files", requireAuth, async (c) => {
   const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
   const res = await service.listFiles(path, user, ip);
-  return c.json(res, res.success ? 200 : 200);
+  return c.json(res, res.success ? 200 : 400);
 });
 
 app.get("/api/workspace/file", requireAuth, async (c) => {
@@ -740,7 +740,7 @@ app.get("/api/workspace/file", requireAuth, async (c) => {
   const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
   const res = await service.readFile(path, user, ip);
-  return c.json(res, res.success ? 200 : 200);
+  return c.json(res, res.success ? 200 : 400);
 });
 
 app.post("/api/workspace/write", requireAuth, async (c) => {
