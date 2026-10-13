@@ -11,12 +11,6 @@ import {
   GitBranch,
   ShieldCheck,
   Award,
-  RefreshCw,
-  Terminal,
-  Check,
-  Copy,
-  X,
-  Wifi,
 } from "lucide-react";
 import { api } from "./lib/api";
 import type { User, EngineHealthResponse } from "./lib/api";
@@ -29,6 +23,7 @@ import { LessonsTab } from "./components/LessonsTab";
 import { PromptVersionsTab } from "./components/PromptVersionsTab";
 import { ApprovalsTab } from "./components/ApprovalsTab";
 import { EvalsTab } from "./components/EvalsTab";
+import { TunnelModal } from "./components/TunnelModal";
 
 export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -40,11 +35,8 @@ export function App() {
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0);
   const [engineHealth, setEngineHealth] = useState<EngineHealthResponse | null>(null);
   const [tunnelModalOpen, setTunnelModalOpen] = useState(false);
-  const [checkingEngine, setCheckingEngine] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const checkEngineHealth = async () => {
-    setCheckingEngine(true);
     try {
       const res = await api.getEngineHealth();
       setEngineHealth(res);
@@ -55,22 +47,16 @@ export function App() {
         engineUrl: "http://127.0.0.1:8000",
         error: "Local engine unreachable",
       });
-    } finally {
-      setCheckingEngine(false);
     }
   };
 
   useEffect(() => {
     checkEngineHealth();
-    const interval = setInterval(checkEngineHealth, 20000);
+    // Live ping: every 5s when offline for rapid detection, 15s when online
+    const pollInterval = engineHealth?.status === "online" ? 15000 : 5000;
+    const interval = setInterval(checkEngineHealth, pollInterval);
     return () => clearInterval(interval);
-  }, []);
-
-  const handleCopyCommand = (cmd: string, id: string) => {
-    navigator.clipboard.writeText(cmd);
-    setCopiedCmd(id);
-    setTimeout(() => setCopiedCmd(null), 2000);
-  };
+  }, [engineHealth?.status]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -340,6 +326,7 @@ export function App() {
             onUpdateSystemPrompt={setSystemPrompt}
             engineHealth={engineHealth}
             onOpenTunnelGuide={() => setTunnelModalOpen(true)}
+            onEngineHealthChange={setEngineHealth}
           />
         ) : activeTab === "memory" ? (
           <MemoryTab />
@@ -369,150 +356,12 @@ export function App() {
       />
 
       {/* Cloudflare Tunnel Setup & Engine Diagnostics Modal */}
-      {tunnelModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
-          <div className="glass-panel w-full max-w-2xl rounded-2xl border border-cyber-border shadow-2xl overflow-hidden">
-            {/* Header */}
-            <div className="bg-cyber-900/90 px-6 py-4 border-b border-cyber-border flex items-center justify-between">
-              <div className="flex items-center space-x-2.5">
-                <Terminal className="w-5 h-5 text-cyan-400" />
-                <h2 className="text-base font-bold text-white">Bridge Cloudflare to Local Gemma Engine</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTunnelModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-cyber-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto font-mono text-xs">
-              {/* Status Banner */}
-              <div
-                className={`p-4 rounded-xl border flex items-center justify-between ${
-                  engineHealth?.status === "online"
-                    ? "bg-emerald-950/40 border-emerald-500/40 text-emerald-300"
-                    : "bg-rose-950/40 border-rose-500/40 text-rose-300"
-                }`}
-              >
-                <div className="flex items-center space-x-3">
-                  <div
-                    className={`w-3 h-3 rounded-full ${
-                      engineHealth?.status === "online" ? "bg-emerald-400 animate-pulse" : "bg-rose-500"
-                    }`}
-                  />
-                  <div>
-                    <div className="font-bold">
-                      {engineHealth?.status === "online"
-                        ? "Local Engine Connected"
-                        : "Cloud-to-Local Network Barrier Active"}
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Target Gateway: <span className="text-cyan-300">{engineHealth?.engineUrl || "http://127.0.0.1:8000"}</span>
-                      {engineHealth?.latencyMs ? ` (${engineHealth.latencyMs}ms)` : ""}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={checkEngineHealth}
-                  disabled={checkingEngine}
-                  className="px-3 py-1.5 rounded-lg bg-cyber-900 border border-cyber-border text-slate-300 hover:text-white flex items-center space-x-1.5 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingEngine ? "animate-spin text-cyan-400" : ""}`} />
-                  <span>Test Connection</span>
-                </button>
-              </div>
-
-              {/* Network Barrier Explanation */}
-              <div className="p-4 rounded-xl bg-cyber-900/80 border border-cyber-border space-y-2">
-                <div className="text-cyan-300 font-bold flex items-center space-x-2">
-                  <Wifi className="w-4 h-4" />
-                  <span>Why Steve is Not Responding Without a Tunnel</span>
-                </div>
-                <p className="text-slate-300 leading-relaxed font-sans text-xs">
-                  Your site is live on Cloudflare Pages (<code>steve-ai-assistant.pages.dev</code>), but your Gemma-4-12b-it model is running locally on your computer (<code>127.0.0.1:8000</code>). Cloudflare's edge servers cannot reach <code>127.0.0.1</code> on your home PC directly. A free Cloudflare Tunnel establishes an encrypted, outward tunnel from your machine to Cloudflare.
-                </p>
-              </div>
-
-              {/* 3 Step Instructions */}
-              <div className="space-y-3">
-                <div className="text-slate-300 font-bold uppercase tracking-wider text-[11px]">
-                  3 Commands to Establish the Bridge:
-                </div>
-
-                {/* Step 1 */}
-                <div className="p-3.5 rounded-xl bg-cyber-950 border border-cyber-border space-y-1.5">
-                  <div className="text-[11px] text-slate-400 font-bold">1. Start your local Gemma engine:</div>
-                  <div className="flex items-center justify-between bg-cyber-900 p-2.5 rounded-lg border border-cyber-border/80 text-cyan-300">
-                    <code>python engine/app.py</code>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyCommand("python engine/app.py", "cmd1")}
-                      className="text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedCmd === "cmd1" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Step 2 */}
-                <div className="p-3.5 rounded-xl bg-cyber-950 border border-cyber-border space-y-1.5">
-                  <div className="text-[11px] text-slate-400 font-bold">2. Start Cloudflare Tunnel in a separate terminal:</div>
-                  <div className="flex items-center justify-between bg-cyber-900 p-2.5 rounded-lg border border-cyber-border/80 text-cyan-300">
-                    <code>npx cloudflared tunnel --url http://127.0.0.1:8000</code>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyCommand("npx cloudflared tunnel --url http://127.0.0.1:8000", "cmd2")}
-                      className="text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedCmd === "cmd2" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <div className="text-[10px] text-slate-500 font-sans">
-                    Copy the <code>https://xxxx.trycloudflare.com</code> URL it outputs.
-                  </div>
-                </div>
-
-                {/* Step 3 */}
-                <div className="p-3.5 rounded-xl bg-cyber-950 border border-cyber-border space-y-1.5">
-                  <div className="text-[11px] text-slate-400 font-bold">3. Set Worker ENGINE_URL secret:</div>
-                  <div className="flex items-center justify-between bg-cyber-900 p-2.5 rounded-lg border border-cyber-border/80 text-cyan-300">
-                    <code>cd backend && npx wrangler secret put ENGINE_URL</code>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyCommand("cd backend && npx wrangler secret put ENGINE_URL", "cmd3")}
-                      className="text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedCmd === "cmd3" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <div className="text-[10px] text-slate-500 font-sans">
-                    Paste the <code>https://xxxx.trycloudflare.com</code> link when prompted. Steve will connect instantly!
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="bg-cyber-900 px-6 py-3.5 border-t border-cyber-border flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 font-mono">
-                Port: 8000 • Gemma-4-12b-it • Zero-Trust Bridge
-              </span>
-              <button
-                type="button"
-                onClick={() => setTunnelModalOpen(false)}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-purple-500 text-cyber-950 font-bold text-xs font-mono shadow-glow-cyan cursor-pointer"
-              >
-                Close & Return
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TunnelModal
+        isOpen={tunnelModalOpen}
+        onClose={() => setTunnelModalOpen(false)}
+        engineHealth={engineHealth}
+        onHealthUpdate={(health) => setEngineHealth(health)}
+      />
     </div>
   );
 }

@@ -29,12 +29,14 @@ import { VoiceController } from "./VoiceController";
 import { VisionFeed } from "./VisionFeed";
 import { useVoice } from "../hooks/useVoice";
 import { useCamera } from "../hooks/useCamera";
+import { TunnelModal } from "./TunnelModal";
 
 interface ChatViewProps {
   systemPromptOverride: string;
   onUpdateSystemPrompt: (prompt: string) => void;
   engineHealth?: EngineHealthResponse | null;
   onOpenTunnelGuide?: () => void;
+  onEngineHealthChange?: (health: EngineHealthResponse) => void;
 }
 
 interface DisplayMessage extends ChatMessage {
@@ -155,7 +157,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onUpdateSystemPrompt,
   engineHealth,
   onOpenTunnelGuide,
+  onEngineHealthChange,
 }) => {
+  const [internalModalOpen, setInternalModalOpen] = useState(false);
+  const [showConnectedBanner, setShowConnectedBanner] = useState(false);
+  const prevEngineStatus = useRef(engineHealth?.status);
+
+  useEffect(() => {
+    if (prevEngineStatus.current === "offline" && engineHealth?.status === "online") {
+      setShowConnectedBanner(true);
+      const timer = setTimeout(() => setShowConnectedBanner(false), 8000);
+      return () => clearTimeout(timer);
+    }
+    prevEngineStatus.current = engineHealth?.status;
+  }, [engineHealth?.status]);
+
+  const handleOpenTunnel = () => {
+    if (onOpenTunnelGuide) {
+      onOpenTunnelGuide();
+    } else {
+      setInternalModalOpen(true);
+    }
+  };
   const [messages, setMessages] = useState<DisplayMessage[]>([
     {
       id: "initial-steve",
@@ -885,8 +908,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
-      {/* Engine Disconnected Alert Banner */}
-      {engineHealth?.status === "offline" && (
+      {/* Engine Disconnected Alert Banner / Live Engine Status */}
+      {engineHealth?.status === "offline" ? (
         <div className="mx-4 sm:mx-6 mt-3 p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg animate-fade-in">
           <div className="flex items-center space-x-2.5">
             <ShieldAlert className="w-4 h-4 text-amber-400 flex-shrink-0 animate-pulse" />
@@ -894,17 +917,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span className="font-bold text-amber-300">Local Gemma Engine Offline:</span> Cloudflare Worker cannot reach 127.0.0.1 on your computer without a tunnel.
             </div>
           </div>
-          {onOpenTunnelGuide && (
-            <button
-              type="button"
-              onClick={onOpenTunnelGuide}
-              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-bold text-amber-300 transition-colors cursor-pointer self-start sm:self-auto"
-            >
-              Setup Cloudflare Tunnel →
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleOpenTunnel}
+            className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-bold text-amber-300 transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            Setup Cloudflare Tunnel →
+          </button>
         </div>
-      )}
+      ) : showConnectedBanner && engineHealth?.status === "online" ? (
+        <div className="mx-4 sm:mx-6 mt-3 p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-xs font-mono flex items-center justify-between shadow-lg animate-fade-in">
+          <div className="flex items-center space-x-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 animate-pulse" />
+            <div>
+              <span className="font-bold text-emerald-200">Local Engine Connected:</span> Gemma-4-12b-it bridge active ({engineHealth.latencyMs || 0}ms latency).
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowConnectedBanner(false)}
+            className="text-slate-400 hover:text-white text-[11px] px-2 py-0.5 rounded hover:bg-cyber-900 transition-colors cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {/* Message Stream */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 scanlines">
@@ -1356,6 +1393,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Internal Tunnel Modal Fallback */}
+      <TunnelModal
+        isOpen={internalModalOpen}
+        onClose={() => setInternalModalOpen(false)}
+        engineHealth={engineHealth || null}
+        onHealthUpdate={(h) => onEngineHealthChange?.(h)}
+      />
     </div>
   );
 };

@@ -51,7 +51,10 @@ export interface AppVariables {
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-// Normalize Cloudflare Dashboard D1, KV, and Engine aliases
+// In-memory module cache for dynamic Cloudflare Tunnel URL
+let activeTunnelUrl: string | null = null;
+
+// Normalize Cloudflare Dashboard D1, KV, and Engine aliases + resolve dynamic tunnel URL
 app.use("*", async (c, next) => {
   const envAny = c.env as any;
   if (!c.env.DB && envAny["STEVE_DB"]) {
@@ -66,6 +69,37 @@ app.use("*", async (c, next) => {
   if (!c.env.ENGINE_URL && c.env.ENGINE_API_URL) {
     c.env.ENGINE_URL = c.env.ENGINE_API_URL;
   }
+
+  // Check dynamic tunnel URL: memory cache -> KV -> D1
+  if (activeTunnelUrl) {
+    c.env.ENGINE_URL = activeTunnelUrl;
+    c.env.ENGINE_API_URL = activeTunnelUrl;
+  } else if (c.env.KV_MEMORY) {
+    try {
+      const stored = await c.env.KV_MEMORY.get("STEVE_TUNNEL_URL");
+      if (stored && typeof stored === "string" && stored.trim()) {
+        activeTunnelUrl = stored.trim();
+        c.env.ENGINE_URL = activeTunnelUrl;
+        c.env.ENGINE_API_URL = activeTunnelUrl;
+      }
+    } catch {
+      // KV lookup non-fatal
+    }
+  } else if (c.env.DB) {
+    try {
+      const row: any = await c.env.DB.prepare(
+        "SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1"
+      ).first();
+      if (row?.value) {
+        activeTunnelUrl = String(row.value).trim();
+        c.env.ENGINE_URL = activeTunnelUrl;
+        c.env.ENGINE_API_URL = activeTunnelUrl;
+      }
+    } catch {
+      // D1 lookup non-fatal if table not initialized
+    }
+  }
+
   await next();
 });
 
@@ -80,15 +114,15 @@ app.use("*", async (c, next) => {
   c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   c.header(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://api.openai.com https://api.anthropic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.trycloudflare.com https://*.pages.dev https://api.openai.com https://api.anthropic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
   );
 });
 
 // Edge Rate Limiting Middleware (Phase 8 Sliding Window Protection)
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  // Exclude health checks and Telegram webhooks from rate limit blocks
-  if (path === "/api/health" || path === "/api/engine/health" || path === "/api/telegram/webhook") {
+  // Exclude health checks, tunnel config, and Telegram webhooks from rate limit blocks
+  if (path === "/api/health" || path === "/api/engine/health" || path === "/api/engine/config" || path === "/api/telegram/webhook") {
     await next();
     return;
   }
@@ -187,6 +221,7 @@ app.get("/api/engine/health", async (c) => {
       const data = await res.json().catch(() => ({}));
       return c.json({
         status: "online",
+        online: true,
         connected: true,
         engineUrl,
         latencyMs,
@@ -198,12 +233,13 @@ app.get("/api/engine/health", async (c) => {
     return c.json(
       {
         status: "offline",
+        online: false,
         connected: false,
         engineUrl,
         latencyMs,
         error: `Engine returned HTTP ${res.status}`,
         instructions:
-          "Start your local engine ('python engine/app.py') and Cloudflare Tunnel: 'npx cloudflared tunnel --url http://127.0.0.1:8000'.",
+          "Start your local engine ('start_steve.bat' or 'python engine/app.py') and establish a Cloudflare Tunnel: 'npx cloudflared tunnel --url http://127.0.0.1:8000'. Then enter the URL in the dashboard.",
       },
       503
     );
@@ -213,15 +249,115 @@ app.get("/api/engine/health", async (c) => {
     return c.json(
       {
         status: "offline",
+        online: false,
         connected: false,
         engineUrl,
         latencyMs,
         error: "Local Gemma engine unreachable.",
         instructions:
-          "Start your local engine ('python engine/app.py') and establish a Cloudflare Tunnel: 'npx cloudflared tunnel --url http://127.0.0.1:8000'. Then update ENGINE_URL in Worker secrets.",
+          "Start your local engine ('start_steve.bat' or 'python engine/app.py') and establish a Cloudflare Tunnel: 'npx cloudflared tunnel --url http://127.0.0.1:8000'. Then enter the URL in the dashboard.",
       },
       503
     );
+  }
+});
+
+// Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
+app.get("/api/engine/config", (c) => {
+  const currentUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  return c.json({
+    tunnelUrl: currentUrl,
+    isCustomTunnel: Boolean(activeTunnelUrl),
+  });
+});
+
+app.post("/api/engine/config", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    let rawUrl = String(body.tunnelUrl || body.engineUrl || "").trim();
+
+    if (!rawUrl) {
+      return c.json({ error: "tunnelUrl is required" }, 400);
+    }
+
+    // Auto prepend https:// if missing protocol
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      rawUrl = `https://${rawUrl}`;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return c.json({ error: "Invalid tunnel URL format" }, 400);
+    }
+
+    const cleanUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`.replace(/\/+$/, "");
+
+    // Update in-memory worker isolate cache
+    activeTunnelUrl = cleanUrl;
+    c.env.ENGINE_URL = cleanUrl;
+    c.env.ENGINE_API_URL = cleanUrl;
+
+    // Persist in KV if available
+    if (c.env.KV_MEMORY) {
+      try {
+        await c.env.KV_MEMORY.put("STEVE_TUNNEL_URL", cleanUrl);
+      } catch (kvErr) {
+        console.warn("[CONFIG] KV persistence note:", kvErr);
+      }
+    }
+
+    // Persist in D1 if available
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (db) {
+      try {
+        await db.prepare(
+          "CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        ).run();
+        await db.prepare(
+          "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_TUNNEL_URL', ?, CURRENT_TIMESTAMP)"
+        ).bind(cleanUrl).run();
+      } catch (dbErr) {
+        console.warn("[CONFIG] D1 persistence note:", dbErr);
+      }
+    }
+
+    // Immediately test connectivity to configured tunnel
+    const startTime = Date.now();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    let pingResult: { online: boolean; latencyMs?: number; error?: string } = { online: false };
+
+    try {
+      const res = await fetch(`${cleanUrl}/health`, {
+        method: "GET",
+        headers: { "User-Agent": "Steve-Edge-Backend/2.0" },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      const latencyMs = Date.now() - startTime;
+      if (res.ok) {
+        pingResult = { online: true, latencyMs };
+      } else {
+        pingResult = { online: false, latencyMs, error: `Engine returned HTTP ${res.status}` };
+      }
+    } catch (testErr: any) {
+      clearTimeout(timeoutId);
+      pingResult = { online: false, latencyMs: Date.now() - startTime, error: testErr?.message || "Unreachable" };
+    }
+
+    return c.json({
+      success: true,
+      message: pingResult.online
+        ? `Local engine connected successfully via Cloudflare Tunnel (${pingResult.latencyMs}ms)`
+        : "Tunnel URL configured, waiting for local engine to respond",
+      tunnelUrl: cleanUrl,
+      health: pingResult,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Failed to update tunnel configuration", details: errorMsg }, 500);
   }
 });
 

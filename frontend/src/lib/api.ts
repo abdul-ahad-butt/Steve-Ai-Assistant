@@ -66,12 +66,25 @@ export interface HealthResponse {
 export interface EngineHealthResponse {
   status: "online" | "offline";
   connected: boolean;
+  online?: boolean;
   engineUrl: string;
   latencyMs?: number;
   model?: string;
   details?: any;
   error?: string;
   instructions?: string;
+}
+
+export interface EngineConfigResponse {
+  success?: boolean;
+  message?: string;
+  tunnelUrl: string;
+  isCustomTunnel?: boolean;
+  health?: {
+    online: boolean;
+    latencyMs?: number;
+    error?: string;
+  };
 }
 
 export interface TelegramStatusResponse {
@@ -220,6 +233,19 @@ export const api = {
         instructions: "Verify Cloudflare tunnel and python engine are active.",
       };
     }
+  },
+
+  async getEngineConfig(): Promise<{ tunnelUrl: string; isCustomTunnel?: boolean }> {
+    return this.request<{ tunnelUrl: string; isCustomTunnel?: boolean }>("/api/engine/config", {
+      method: "GET",
+    });
+  },
+
+  async updateEngineConfig(tunnelUrl: string): Promise<EngineConfigResponse> {
+    return this.request<EngineConfigResponse>("/api/engine/config", {
+      method: "POST",
+      body: JSON.stringify({ tunnelUrl }),
+    });
   },
 
   async sendChatMessage(
