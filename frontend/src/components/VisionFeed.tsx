@@ -109,7 +109,7 @@ export const VisionFeed: React.FC<VisionFeedProps> = ({
               className="w-10 h-10 object-cover rounded-lg border border-cyber-border flex-shrink-0"
             />
             <div className="truncate text-xs font-mono">
-              <span className="text-cyan-400 block font-semibold flex items-center space-x-1">
+              <span className="text-cyan-400 font-semibold flex items-center space-x-1">
                 <Sparkles className="w-3 h-3" />
                 <span>Vision Snapshot Ready</span>
               </span>

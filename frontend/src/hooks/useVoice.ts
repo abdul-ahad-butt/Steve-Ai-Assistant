@@ -47,7 +47,6 @@ function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
 }
 
 /**
-/**
  * Cache voices across component lifecycles to prevent empty arrays on initial load.
  */
 let cachedVoices: SpeechSynthesisVoice[] = [];
