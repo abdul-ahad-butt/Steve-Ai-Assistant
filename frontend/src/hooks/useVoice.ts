@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
 // SpeechRecognition type polyfill for Web Speech API
-interface SpeechRecognitionInstance extends EventTarget {
+export interface SpeechRecognitionInstance extends EventTarget {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
@@ -14,15 +14,222 @@ interface SpeechRecognitionInstance extends EventTarget {
   onresult: (event: any) => void;
 }
 
+export type VoiceProfile = "natural_male" | "deep_male" | "british_male" | "system_male";
+
+/**
+ * Filter out female voices to prevent Steve from defaulting to a female voice.
+ */
+function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
+  const name = voice.name.toLowerCase();
+  return (
+    name.includes("female") ||
+    name.includes("jenny") ||
+    name.includes("aria") ||
+    name.includes("zira") ||
+    name.includes("samantha") ||
+    name.includes("victoria") ||
+    name.includes("karen") ||
+    name.includes("susan") ||
+    name.includes("linda") ||
+    name.includes("hazel") ||
+    name.includes("catherine") ||
+    name.includes("heera") ||
+    name.includes("kalpana") ||
+    name.includes("ava") ||
+    name.includes("emma") ||
+    name.includes("sonia") ||
+    (!name.includes("steffan") && name.includes("stephanie")) ||
+    (name.includes("google us english") &&
+      !name.includes("male") &&
+      !name.includes("standard-b") &&
+      !name.includes("standard-d"))
+  );
+}
+
+/**
+ * Prioritize and lock natural English male voices (Edge Neural, Chrome, Safari)
+ * Matching the reference audio profile (English Male, crisp, calm, confident, professional).
+ */
+export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male"): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices || voices.length === 0) return null;
+
+  // Filter out all known female voices first
+  const nonFemaleVoices = voices.filter((v) => !isFemaleVoice(v));
+  const candidatePool = nonFemaleVoices.length > 0 ? nonFemaleVoices : voices;
+
+  let keywords: string[] = [];
+
+  if (profile === "british_male") {
+    keywords = [
+      "Daniel",
+      "Oliver",
+      "Google UK English Male",
+      "Microsoft George",
+      "en-GB",
+    ];
+  } else if (profile === "deep_male") {
+    keywords = [
+      "Microsoft Guy Online (Natural)",
+      "Microsoft Ryan Online (Natural)",
+      "Google US English (en-US-Standard-D)",
+      "Microsoft David Desktop",
+      "David",
+      "Alex",
+      "Male",
+    ];
+  } else if (profile === "system_male") {
+    keywords = [
+      "Microsoft David Desktop",
+      "Alex",
+      "Fred",
+      "David",
+      "Male",
+    ];
+  } else {
+    // Default: natural_male (Edge Neural, Google Natural Male, Daniel, Alex)
+    keywords = [
+      "Microsoft Guy Online (Natural)",
+      "Microsoft Ryan Online (Natural)",
+      "Microsoft Christopher Online (Natural)",
+      "Google US English (en-US-Standard-B)",
+      "Google US English (en-US-Standard-D)",
+      "Google UK English Male",
+      "Daniel",
+      "Alex",
+      "Fred",
+      "Guy",
+      "Ryan",
+      "Christopher",
+      "Male",
+    ];
+  }
+
+  // 1. Search candidate pool with prioritized male keywords
+  for (const kw of keywords) {
+    const match = candidatePool.find((v) => v.name.toLowerCase().includes(kw.toLowerCase()));
+    if (match) return match;
+  }
+
+  // 2. Fallback: Any English voice containing 'male'
+  const englishMale = candidatePool.find(
+    (v) => v.lang.startsWith("en") && v.name.toLowerCase().includes("male")
+  );
+  if (englishMale) return englishMale;
+
+  // 3. Fallback: Any non-female English voice
+  const englishAny = candidatePool.find((v) => v.lang.startsWith("en"));
+  if (englishAny) return englishAny;
+
+  // 4. Fallback to candidatePool first item
+  return candidatePool[0] || voices[0];
+}
+
+/**
+ * Vocalize text as Steve with male voice tuning, pitch adjustment, and Markdown cleanup.
+ */
+export function speakAsSteve(
+  text: string,
+  onStart?: () => void,
+  onEnd?: () => void,
+  profile?: VoiceProfile | string
+) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+
+  // Clean out markdown symbols, code blocks, and <thought> tags before vocalizing
+  const cleanText = text
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    .replace(/```[\s\S]*?```/gi, "Code snippet provided on screen.")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[*#_~>]/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // clean links [text](url) -> text
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleanText) return;
+
+  try {
+    window.speechSynthesis.cancel(); // Cancel any ongoing speech
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    const activeProfile =
+      profile ||
+      (typeof window !== "undefined"
+        ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
+        : "natural_male");
+
+    const maleVoice = getSteveMaleVoice(activeProfile);
+    if (maleVoice) {
+      utterance.voice = maleVoice;
+    }
+
+    // Voice acoustic parameters matching crisp, professional reference
+    if (activeProfile === "deep_male") {
+      utterance.pitch = 0.82; // Lower, deeper male resonance
+      utterance.rate = 1.0;
+    } else {
+      utterance.pitch = 0.95; // Calm, authoritative male tone
+      utterance.rate = 1.02;  // Natural conversational tempo
+    }
+
+    utterance.onstart = () => onStart?.();
+    utterance.onend = () => onEnd?.();
+    utterance.onerror = (e) => {
+      console.warn("[VOICE] Speech synthesis error/interrupted:", e);
+      onEnd?.();
+    };
+
+    window.speechSynthesis.speak(utterance);
+  } catch (err) {
+    console.error("[VOICE] Failed to speak as Steve:", err);
+    onEnd?.();
+  }
+}
+
 export function useVoice(onTranscriptReceived?: (text: string) => void) {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [autoRead, setAutoRead] = useState(true);
+  const [autoRead, setAutoRead] = useState(() => {
+    if (typeof window !== "undefined") {
+      const stored = localStorage.getItem("steve_auto_read");
+      return stored !== null ? stored === "true" : true;
+    }
+    return true;
+  });
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile>(() => {
+    if (typeof window !== "undefined") {
+      return (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male";
+    }
+    return "natural_male";
+  });
   const [hasSTTSupport, setHasSTTSupport] = useState(false);
   const [hasTTSSupport, setHasTTSSupport] = useState(false);
   const [transcript, setTranscript] = useState("");
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  // Warm up voices and listen for profile changes
+  useEffect(() => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      setHasTTSSupport(true);
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+
+    const handleProfileChange = (e: Event) => {
+      const custom = e as CustomEvent<VoiceProfile>;
+      if (custom.detail) {
+        setVoiceProfile(custom.detail);
+      }
+    };
+    window.addEventListener("steve:voice-profile-changed", handleProfileChange);
+    return () => {
+      window.removeEventListener("steve:voice-profile-changed", handleProfileChange);
+    };
+  }, []);
 
   // Initialize SpeechRecognition
   useEffect(() => {
@@ -68,10 +275,6 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
 
         recognitionRef.current = recognition;
       }
-
-      if ("speechSynthesis" in window) {
-        setHasTTSSupport(true);
-      }
     }
 
     return () => {
@@ -115,55 +318,20 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
   }, [isListening, startListening, stopListening]);
 
   /**
-   * Speak response using Web Speech Synthesis.
-   * Strips out <thought>...</thought> tags, code blocks, and markdown.
+   * Speak response using Web Speech Synthesis locked to Steve's male voice profile.
    */
   const speak = useCallback(
     (rawText: string) => {
       if (!hasTTSSupport || typeof window === "undefined" || !autoRead) return;
 
-      window.speechSynthesis.cancel();
-
-      // Strip <thought> blocks completely
-      let cleanText = rawText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
-
-      // Strip code blocks
-      cleanText = cleanText.replace(/```[\s\S]*?```/g, "Code block provided on screen.");
-
-      // Strip markdown symbols (#, *, _, `, >)
-      cleanText = cleanText
-        .replace(/[#*_`~>-]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      if (!cleanText) return;
-
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.lang = "en-US";
-      utterance.rate = 1.05; // Natural crisp cadence
-      utterance.pitch = 0.95; // Slightly deeper, authoritative voice tone
-
-      // Pick preferred English voice if available
-      const voices = window.speechSynthesis.getVoices();
-      const preferred = voices.find(
-        (v) =>
-          v.lang.startsWith("en") &&
-          (v.name.includes("Natural") ||
-            v.name.includes("Google") ||
-            v.name.includes("Daniel") ||
-            v.name.includes("Alex"))
+      speakAsSteve(
+        rawText,
+        () => setIsSpeaking(true),
+        () => setIsSpeaking(false),
+        voiceProfile
       );
-      if (preferred) {
-        utterance.voice = preferred;
-      }
-
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      utterance.onerror = () => setIsSpeaking(false);
-
-      window.speechSynthesis.speak(utterance);
     },
-    [hasTTSSupport, autoRead]
+    [hasTTSSupport, autoRead, voiceProfile]
   );
 
   const stopSpeaking = useCallback(() => {
@@ -175,12 +343,24 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
 
   const toggleAutoRead = useCallback(() => {
     setAutoRead((prev) => {
-      if (prev) {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        localStorage.setItem("steve_auto_read", String(next));
+      }
+      if (!next) {
         stopSpeaking();
       }
-      return !prev;
+      return next;
     });
   }, [stopSpeaking]);
+
+  const updateVoiceProfile = useCallback((profile: VoiceProfile) => {
+    setVoiceProfile(profile);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("steve_voice_profile", profile);
+      window.dispatchEvent(new CustomEvent("steve:voice-profile-changed", { detail: profile }));
+    }
+  }, []);
 
   return {
     isListening,
@@ -189,6 +369,8 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     hasSTTSupport,
     hasTTSSupport,
     transcript,
+    voiceProfile,
+    updateVoiceProfile,
     startListening,
     stopListening,
     toggleListening,
