@@ -324,7 +324,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
 
     recognition.onerror = (event: any) => {
-      if (event.error !== "no-speech") {
+      if (event.error !== "no-speech" && event.error !== "aborted") {
         console.warn("[VOICE ROOM] Recognition error:", event.error);
       }
     };

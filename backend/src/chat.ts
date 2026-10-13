@@ -132,7 +132,7 @@ export async function askSteve(
   }
 
   // 5. Built-in Edge Synthesis (Never 503)
-  let replyText = generateEdgeFallbackReply(options.messages);
+  let replyText = generateEdgeFallbackReply(options.messages, effectiveSystemPrompt);
   if (!replyText || replyText.trim() === "") {
     replyText = "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
   }
@@ -254,7 +254,7 @@ export async function askSteveStream(
   }
 
   // 5. Intelligent Standalone Edge Synthesizer (Instant <50ms token stream, NEVER 503)
-  return createSyntheticEdgeStream(options.messages);
+  return createSyntheticEdgeStream(options.messages, effectiveSystemPrompt);
 }
 
 /**
@@ -405,8 +405,8 @@ async function generateOpenAI(apiKey: string, messages: ChatMessage[], options: 
  * Standalone Edge Stream Synthesizer.
  * Guarantees a conversational, lightning-fast response (<50ms) with ZERO 503s.
  */
-function createSyntheticEdgeStream(messages: ChatMessage[]): Response {
-  let reply = generateEdgeFallbackReply(messages);
+function createSyntheticEdgeStream(messages: ChatMessage[], systemPrompt?: string): Response {
+  let reply = generateEdgeFallbackReply(messages, systemPrompt);
   if (!reply || reply.trim() === "") {
     reply = "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
   }
@@ -436,18 +436,40 @@ function createSyntheticEdgeStream(messages: ChatMessage[]): Response {
   });
 }
 
-function generateEdgeFallbackReply(messages: ChatMessage[]): string {
+function generateEdgeFallbackReply(messages: ChatMessage[], systemPrompt?: string): string {
   const lastUserMsg = (messages.filter((m) => m.role === "user").pop()?.content || "").trim().toLowerCase();
 
+  // Extract memory / lesson snippets if present in the active prompt
+  let memorySnippet = "";
+  if (systemPrompt && systemPrompt.includes("DISTILLED MASTER LESSONS")) {
+    const lsnMatch = systemPrompt.match(/DISTILLED MASTER LESSONS[^\n]*:\n([\s\S]*?)(?=\n\n\[|\n\nRECENT|\n\nRECALLED|$)/i);
+    if (lsnMatch && lsnMatch[1]) {
+      memorySnippet += `\n\n**Active D1 Distilled Lessons:**\n${lsnMatch[1].trim()}`;
+    }
+  }
+  if (systemPrompt && systemPrompt.includes("RECALLED D1 CONTEXTUAL MEMORIES")) {
+    const memMatch = systemPrompt.match(/RECALLED D1 CONTEXTUAL MEMORIES[^\n]*:\n([\s\S]*?)(?=\n\n\[|$)/i);
+    if (memMatch && memMatch[1]) {
+      memorySnippet += `\n\n**Recalled D1 Persistent Context:**\n${memMatch[1].trim()}`;
+    }
+  }
+
   if (!lastUserMsg || lastUserMsg.includes("hi") || lastUserMsg.includes("hello") || lastUserMsg.includes("hey")) {
-    return "Greetings. I am Steve, your personal AI systems engineer and cybersecurity strategist operating natively on Cloudflare Edge. All security telemetry and operational intelligence systems are active. How may I assist you today?";
+    return `Greetings. I am Steve, your personal AI systems engineer and cybersecurity strategist operating natively on Cloudflare Edge. All security telemetry and operational intelligence systems are active.${memorySnippet ? " D1 Persistent Memory & Lessons are actively linked." : ""} How may I assist you today?`;
   }
 
   if (lastUserMsg.includes("who are you") || lastUserMsg.includes("your directive") || lastUserMsg.includes("primary directive")) {
-    return "My primary directive is to serve as your autonomous AI systems engineer and cybersecurity strategist. I specialize in zero-trust architecture, automated threat modeling, reverse engineering, full-stack Cloudflare edge orchestration, and software verification.";
+    return `My primary directive is to serve as your autonomous AI systems engineer and cybersecurity strategist. I specialize in zero-trust architecture, automated threat modeling, reverse engineering, full-stack Cloudflare edge orchestration, and software verification.${memorySnippet}`;
   }
 
-  return `Acknowledged. I am analyzing your directive: "${lastUserMsg}". Operating directly on Cloudflare Edge intelligence with persistent memory and zero-trust protocol integrity. Let me know what specific architecture or code review you would like to initiate.`;
+  if (lastUserMsg.includes("lesson") || lastUserMsg.includes("memory") || lastUserMsg.includes("memories") || lastUserMsg.includes("remember")) {
+    if (memorySnippet) {
+      return `Accessing Steve's D1 persistent knowledge base:${memorySnippet}`;
+    }
+    return `My persistent memory engine is synchronized with Cloudflare D1 and KV. All distilled lessons from autonomous training sessions are actively indexed in my operational reasoning context.`;
+  }
+
+  return `Acknowledged. I am analyzing your directive: "${lastUserMsg}". Operating directly on Cloudflare Edge intelligence with persistent memory and zero-trust protocol integrity.${memorySnippet ? ` Linked with active D1 knowledge base.` : ""} Let me know what specific architecture or code review you would like to initiate.`;
 }
 
 /**

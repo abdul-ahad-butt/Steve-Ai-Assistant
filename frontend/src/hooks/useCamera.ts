@@ -37,17 +37,31 @@ export function useCamera() {
       });
 
       streamRef.current = stream;
+      setIsActive(true);
+
+      // Bind immediately if element is already present
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => null);
       }
-      setIsActive(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to access camera.";
       setError(msg);
       setIsActive(false);
     }
   }, []);
+
+  // Synchronize stream with videoRef whenever isActive changes and video element mounts
+  useEffect(() => {
+    if (isActive && streamRef.current && videoRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+      videoRef.current.play().catch((err) => {
+        console.warn("[CAMERA] Auto-play stream notice:", err);
+      });
+    }
+  }, [isActive]);
 
   const toggleCamera = useCallback(() => {
     if (isActive) {

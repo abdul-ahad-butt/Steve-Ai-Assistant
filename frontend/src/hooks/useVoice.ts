@@ -47,12 +47,34 @@ function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
 }
 
 /**
+/**
+ * Cache voices across component lifecycles to prevent empty arrays on initial load.
+ */
+let cachedVoices: SpeechSynthesisVoice[] = [];
+
+function loadVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
+  const voices = window.speechSynthesis.getVoices();
+  if (voices && voices.length > 0) {
+    cachedVoices = voices;
+  }
+  return cachedVoices;
+}
+
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  loadVoices();
+  window.speechSynthesis.onvoiceschanged = () => {
+    loadVoices();
+  };
+}
+
+/**
  * Prioritize and lock natural English male voices (Edge Neural, Chrome, Safari)
  * Matching the reference audio profile (English Male, crisp, calm, confident, professional).
  */
 export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male"): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
+  const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
 
   // Filter out all known female voices first
@@ -127,9 +149,14 @@ export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male
 }
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
+let speechKeepaliveInterval: any = null;
 
 export function stopSpeaking() {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    if (speechKeepaliveInterval) {
+      clearInterval(speechKeepaliveInterval);
+      speechKeepaliveInterval = null;
+    }
     if (currentUtterance || window.speechSynthesis.speaking) {
       window.speechSynthesis.cancel();
     }
@@ -150,6 +177,13 @@ export function speakAsSteve(
   onEnd?: () => void,
   profile?: VoiceProfile | string
 ) {
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    // Always wake up speech synthesis if Chrome suspended the audio pipeline
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+  }
+
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     onEnd?.();
     return;
@@ -170,12 +204,20 @@ export function speakAsSteve(
     return;
   }
 
-  // Safely reset without triggering race conditions
+  // Clear previous timers & cancel prior utterances
+  if (speechKeepaliveInterval) {
+    clearInterval(speechKeepaliveInterval);
+    speechKeepaliveInterval = null;
+  }
   window.speechSynthesis.cancel();
 
-  // Short 60ms delay to let the browser audio pipeline clear
+  // Short delay to let the browser audio pipeline flush
   setTimeout(() => {
     try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+
       const utterance = new SpeechSynthesisUtterance(cleanText);
       currentUtterance = utterance;
 
@@ -204,16 +246,35 @@ export function speakAsSteve(
       };
 
       utterance.onend = () => {
+        if (speechKeepaliveInterval) {
+          clearInterval(speechKeepaliveInterval);
+          speechKeepaliveInterval = null;
+        }
         currentUtterance = null;
         onEnd?.();
       };
 
       utterance.onerror = (e) => {
+        if (speechKeepaliveInterval) {
+          clearInterval(speechKeepaliveInterval);
+          speechKeepaliveInterval = null;
+        }
+        currentUtterance = null;
         // Ignore user-initiated cancels or pipeline flush interruptions
         if (e.error === "interrupted" || e.error === "canceled") return;
         console.warn("Speech synthesis error:", e);
         onEnd?.();
       };
+
+      // Chrome keeps long utterances alive by toggling pause/resume periodically
+      speechKeepaliveInterval = setInterval(() => {
+        if (!window.speechSynthesis.speaking) {
+          clearInterval(speechKeepaliveInterval);
+          speechKeepaliveInterval = null;
+        } else if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      }, 5000);
 
       window.speechSynthesis.speak(utterance);
     } catch (err) {
@@ -301,7 +362,9 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         };
 
         recognition.onerror = (event: any) => {
-          console.warn("[VOICE] Speech recognition error:", event.error);
+          if (event.error !== "no-speech" && event.error !== "aborted") {
+            console.warn("[VOICE] Speech recognition error:", event.error);
+          }
           setIsListening(false);
         };
 

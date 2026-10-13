@@ -232,40 +232,48 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
           {/* Mouth / Voice Synthesizer Aperture */}
           {status === "speaking" ? (
             // Audio-reactive equalizer mouth
-            <g transform="translate(48, 64)">
-              <rect
-                x="0"
-                y={3 - Math.sin(pulsePhase * 0.25) * 3}
-                width="3"
-                height={4 + Math.sin(pulsePhase * 0.25) * 6}
-                rx="1"
-                fill="#00f0ff"
-              />
-              <rect
-                x="7"
-                y={1 - Math.cos(pulsePhase * 0.35) * 4}
-                width="3"
-                height={6 + Math.cos(pulsePhase * 0.35) * 8}
-                rx="1"
-                fill="#38bdf8"
-              />
-              <rect
-                x="14"
-                y={2 - Math.sin(pulsePhase * 0.3) * 3.5}
-                width="3"
-                height={5 + Math.sin(pulsePhase * 0.3) * 7}
-                rx="1"
-                fill="#00f0ff"
-              />
-              <rect
-                x="21"
-                y={4 - Math.cos(pulsePhase * 0.2) * 2}
-                width="3"
-                height={3 + Math.cos(pulsePhase * 0.2) * 4}
-                rx="1"
-                fill="#38bdf8"
-              />
-            </g>
+            (() => {
+              const h0 = Math.max(2, 3 + Math.abs(Math.sin(pulsePhase * 0.25)) * 8);
+              const h1 = Math.max(2, 4 + Math.abs(Math.cos(pulsePhase * 0.35)) * 10);
+              const h2 = Math.max(2, 3 + Math.abs(Math.sin(pulsePhase * 0.3)) * 9);
+              const h3 = Math.max(2, 2 + Math.abs(Math.cos(pulsePhase * 0.2)) * 6);
+              return (
+                <g transform="translate(48, 62)">
+                  <rect
+                    x="0"
+                    y={Math.max(0, 7 - h0 / 2)}
+                    width="3"
+                    height={h0}
+                    rx="1"
+                    fill="#00f0ff"
+                  />
+                  <rect
+                    x="7"
+                    y={Math.max(0, 7 - h1 / 2)}
+                    width="3"
+                    height={h1}
+                    rx="1"
+                    fill="#38bdf8"
+                  />
+                  <rect
+                    x="14"
+                    y={Math.max(0, 7 - h2 / 2)}
+                    width="3"
+                    height={h2}
+                    rx="1"
+                    fill="#00f0ff"
+                  />
+                  <rect
+                    x="21"
+                    y={Math.max(0, 7 - h3 / 2)}
+                    width="3"
+                    height={h3}
+                    rx="1"
+                    fill="#38bdf8"
+                  />
+                </g>
+              );
+            })()
           ) : status === "thinking" ? (
             // Concentrated subtle mouth line
             <line

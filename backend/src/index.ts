@@ -17,6 +17,7 @@ import { getSearchProvider } from "./tools/search";
 import { fetchWebPage } from "./tools/fetch";
 import { SSRFError } from "./tools/ssrf";
 import { MemoryService, SensitiveDataError } from "./tools/memory";
+import { SelfImprovementService } from "./tools/self_improve";
 import { checkRateLimit } from "./ratelimit";
 
 export interface Env {
@@ -467,6 +468,80 @@ app.get("/api/auth/me", requireAuth, (c) => {
   return c.json({ user });
 });
 
+/**
+ * Real-Time D1 Knowledge & Persistent Memory Synthesizer
+ * Seamlessly integrates distilled master lessons, autonomous study sessions,
+ * and contextual memories into Steve's active reasoning directive.
+ */
+async function buildEnhancedSteveDirective(
+  db: any,
+  kv: any,
+  userMessage: string,
+  userSystemOverride?: string
+): Promise<{ systemPrompt: string; recalledMemories: any[]; lessonCount: number }> {
+  let basePrompt = userSystemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  let recalledMemories: any[] = [];
+  let lessonCount = 0;
+
+  if (db) {
+    try {
+      // 1. Check active self-improvement prompt if no manual override
+      if (!userSystemOverride?.trim()) {
+        const selfService = new SelfImprovementService(db);
+        const activePrompt = await selfService.getActivePrompt();
+        if (activePrompt?.prompt_text) {
+          basePrompt = activePrompt.prompt_text;
+        }
+      }
+
+      // 2. Fetch latest distilled lessons from D1
+      const lsnRes = await db
+        .prepare(
+          "SELECT directive, insight, success_pattern, task_query, what_worked, what_to_do_differently FROM lessons ORDER BY created_at DESC LIMIT 5"
+        )
+        .all();
+      if (lsnRes?.results && lsnRes.results.length > 0) {
+        lessonCount = lsnRes.results.length;
+        const lessonsSummary = lsnRes.results
+          .map(
+            (l: any) =>
+              `• [Topic: ${l.directive || l.task_query}]\n  Insight: ${l.insight || l.what_worked}\n  Pattern: ${l.success_pattern || l.what_to_do_differently || "Standard execution"}`
+          )
+          .join("\n\n");
+        basePrompt += `\n\n[STEVE'S ACTIVE D1 PERSISTENT KNOWLEDGE BASE]\nDISTILLED MASTER LESSONS (${lsnRes.results.length} active):\n${lessonsSummary}`;
+      }
+
+      // 3. Fetch latest autonomous mentor training sessions from D1
+      const trainRes = await db
+        .prepare(
+          "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
+        )
+        .all();
+      if (trainRes?.results && trainRes.results.length > 0) {
+        const trainSummary = trainRes.results
+          .map(
+            (t: any) =>
+              `• [Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\n  Key Axioms: ${t.key_axioms}\n  Synthesis: ${t.dialogue_summary}`
+          )
+          .join("\n\n");
+        basePrompt += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
+      }
+
+      // 4. Recall contextual semantic/keyword memories from D1
+      const memService = new MemoryService(db, kv);
+      const recallRes = await memService.recall(userMessage, 5);
+      recalledMemories = recallRes.memories || [];
+      if (recallRes.formattedContext) {
+        basePrompt += `\n\nRECALLED D1 CONTEXTUAL MEMORIES (${recalledMemories.length} active):\n${recallRes.formattedContext}`;
+      }
+    } catch (err) {
+      console.warn("[D1-ENHANCEMENT] Error attaching D1 persistent memory:", err);
+    }
+  }
+
+  return { systemPrompt: basePrompt, recalledMemories, lessonCount };
+}
+
 app.post("/api/chat", requireAuth, async (c) => {
   try {
     const body = await c.req.json();
@@ -476,65 +551,14 @@ app.post("/api/chat", requireAuth, async (c) => {
       return c.json({ error: "Invalid messages array provided" }, 400);
     }
 
-    // Retrieve active prompt version from D1 and top 5 relevant memories
-    let effectiveSystemOverride = systemOverride;
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    try {
-      let baseDirective = STEVE_CORE_DIRECTIVE;
-      if (!effectiveSystemOverride && db) {
-        const selfService = new SelfImprovementService(db);
-        const activePrompt = await selfService.getActivePrompt();
-        if (activePrompt?.prompt_text) {
-          baseDirective = activePrompt.prompt_text;
-        }
-
-        // Inject latest distilled mentor lessons & autonomous training sessions from D1 into local reasoning context
-        try {
-          const lsnRes = await db
-            .prepare(
-              "SELECT directive, insight, success_pattern, task_query, what_worked, what_to_do_differently FROM lessons ORDER BY created_at DESC LIMIT 5"
-            )
-            .all();
-          if (lsnRes?.results && lsnRes.results.length > 0) {
-            const lessonsSummary = lsnRes.results
-              .map(
-                (l: any) =>
-                  `[Topic: ${l.directive || l.task_query}]\nInsight: ${l.insight || l.what_worked}\nPattern: ${l.success_pattern || l.what_to_do_differently || ""}`
-              )
-              .join("\n\n");
-            baseDirective += `\n\nDISTILLED MASTER KNOWLEDGE:\n${lessonsSummary}`;
-          }
-
-          const trainRes = await db
-            .prepare(
-              "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
-            )
-            .all();
-          if (trainRes?.results && trainRes.results.length > 0) {
-            const trainSummary = trainRes.results
-              .map(
-                (t: any) =>
-                  `[Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\nKey Axioms: ${t.key_axioms}\nSynthesis: ${t.dialogue_summary}`
-              )
-              .join("\n\n");
-            baseDirective += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
-          }
-        } catch {}
-      }
-
-      const memService = new MemoryService(db, c.env.KV_MEMORY);
-      const latestMsg = messages[messages.length - 1]?.content || "";
-      const { formattedContext } = await memService.recall(latestMsg, 5);
-      if (formattedContext) {
-        effectiveSystemOverride = effectiveSystemOverride
-          ? `${effectiveSystemOverride}\n\n${formattedContext}`
-          : `${baseDirective}\n\n${formattedContext}`;
-      } else if (!effectiveSystemOverride) {
-        effectiveSystemOverride = baseDirective;
-      }
-    } catch (e) {
-      console.warn("[MEMORY] Recall context retrieval notice:", e);
-    }
+    const latestMsg = messages[messages.length - 1]?.content || "";
+    const { systemPrompt, recalledMemories, lessonCount } = await buildEnhancedSteveDirective(
+      db,
+      c.env.KV_MEMORY,
+      latestMsg,
+      systemOverride
+    );
 
     const effectiveEscalationConfig = {
       allowEscalation:
@@ -549,7 +573,7 @@ app.post("/api/chat", requireAuth, async (c) => {
       engineUrl,
       {
         messages,
-        systemOverride: effectiveSystemOverride,
+        systemOverride: systemPrompt,
         temperature,
         maxTokens,
         image,
@@ -565,6 +589,13 @@ app.post("/api/chat", requireAuth, async (c) => {
       latencyMs: result.latencyMs,
       usage: result.usage,
       model: "Steve Edge AI (Gemma/Llama)",
+      recalledMemories: recalledMemories.length,
+      lessonCount,
+      memories: recalledMemories.map((m: any) => ({
+        id: m.id,
+        category: m.category,
+        fact: m.fact,
+      })),
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -582,65 +613,14 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       return c.json({ error: "Invalid messages array provided" }, 400);
     }
 
-    // Retrieve active prompt version from D1 and top 5 relevant memories
-    let effectiveSystemOverride = systemOverride;
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    try {
-      let baseDirective = STEVE_CORE_DIRECTIVE;
-      if (!effectiveSystemOverride && db) {
-        const selfService = new SelfImprovementService(db);
-        const activePrompt = await selfService.getActivePrompt();
-        if (activePrompt?.prompt_text) {
-          baseDirective = activePrompt.prompt_text;
-        }
-
-        // Inject latest distilled mentor lessons & autonomous training sessions from D1 into local reasoning context
-        try {
-          const lsnRes = await db
-            .prepare(
-              "SELECT directive, insight, success_pattern, task_query, what_worked, what_to_do_differently FROM lessons ORDER BY created_at DESC LIMIT 5"
-            )
-            .all();
-          if (lsnRes?.results && lsnRes.results.length > 0) {
-            const lessonsSummary = lsnRes.results
-              .map(
-                (l: any) =>
-                  `[Topic: ${l.directive || l.task_query}]\nInsight: ${l.insight || l.what_worked}\nPattern: ${l.success_pattern || l.what_to_do_differently || ""}`
-              )
-              .join("\n\n");
-            baseDirective += `\n\nDISTILLED MASTER KNOWLEDGE:\n${lessonsSummary}`;
-          }
-
-          const trainRes = await db
-            .prepare(
-              "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
-            )
-            .all();
-          if (trainRes?.results && trainRes.results.length > 0) {
-            const trainSummary = trainRes.results
-              .map(
-                (t: any) =>
-                  `[Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\nKey Axioms: ${t.key_axioms}\nSynthesis: ${t.dialogue_summary}`
-              )
-              .join("\n\n");
-            baseDirective += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
-          }
-        } catch {}
-      }
-
-      const memService = new MemoryService(db, c.env.KV_MEMORY);
-      const latestMsg = messages[messages.length - 1]?.content || "";
-      const { formattedContext } = await memService.recall(latestMsg, 5);
-      if (formattedContext) {
-        effectiveSystemOverride = effectiveSystemOverride
-          ? `${effectiveSystemOverride}\n\n${formattedContext}`
-          : `${baseDirective}\n\n${formattedContext}`;
-      } else if (!effectiveSystemOverride) {
-        effectiveSystemOverride = baseDirective;
-      }
-    } catch (e) {
-      console.warn("[MEMORY] Recall context retrieval notice:", e);
-    }
+    const latestMsg = messages[messages.length - 1]?.content || "";
+    const { systemPrompt } = await buildEnhancedSteveDirective(
+      db,
+      c.env.KV_MEMORY,
+      latestMsg,
+      systemOverride
+    );
 
     const effectiveEscalationConfig = {
       allowEscalation:
@@ -655,7 +635,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       engineUrl,
       {
         messages,
-        systemOverride: effectiveSystemOverride,
+        systemOverride: systemPrompt,
         temperature,
         maxTokens,
         image,
@@ -896,7 +876,6 @@ app.delete("/api/memory/:id", requireAuth, async (c) => {
 // ----------------------------------------------------
 // Self-Improvement Routes (Phase 4: Lessons & Prompt Versions)
 // ----------------------------------------------------
-import { SelfImprovementService } from "./tools/self_improve";
 
 app.get("/api/lessons", requireAuth, async (c) => {
   try {

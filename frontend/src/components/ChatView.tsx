@@ -913,6 +913,75 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 flex flex-col justify-between min-h-0">
         {/* Messages Scroll Area */}
         <div className="flex-1 w-full overflow-y-auto space-y-6 py-6 pr-1 scanlines">
+          {/* Interactive Live Humanoid Avatar Hero Card */}
+          <div className="mb-2 rounded-2xl glass-panel border border-cyan-500/40 bg-gradient-to-r from-cyber-900/90 via-cyber-950/95 to-slate-950/90 p-4 sm:p-5 shadow-2xl relative overflow-hidden transition-all">
+            <div className="absolute top-0 right-0 w-64 h-32 bg-cyan-500/10 blur-3xl pointer-events-none rounded-full" />
+            <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 relative z-10">
+              <div className="flex flex-col sm:flex-row items-center space-y-3 sm:space-y-0 sm:space-x-5 text-center sm:text-left">
+                <div className="relative">
+                  <SteveAvatar status={avatarStatus} size="md" />
+                  {isSpeaking && (
+                    <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-cyan-400 border-2 border-cyber-950 animate-ping" />
+                  )}
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
+                    <h3 className="text-base font-bold text-white tracking-wide">Steve Core Autonomous Agent</h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-500/40 flex items-center space-x-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>ONLINE // D1 PERSISTENT</span>
+                    </span>
+                    {isSpeaking && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-950/80 text-cyan-300 border border-cyan-500/50 flex items-center space-x-1 animate-pulse">
+                        <Volume2 className="w-3 h-3 text-cyan-400" />
+                        <span>VOCALIZING</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-300 max-w-xl">
+                    Autonomous systems engineer & cybersecurity strategist. Continuous real-time reasoning with active Cloudflare D1 persistent memory and distilled mentor lessons.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-2.5 text-[11px] font-mono text-slate-400">
+                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-cyan-300">
+                      🧠 D1 Memory Recall: Active
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-purple-300">
+                      ⚡ Workers AI: Gemma-4-12b-it
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-emerald-300">
+                      🛡️ Zero-Trust Security: Verified
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Audio & Vision Action Controls */}
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsVoiceRoomOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium text-xs font-mono shadow-glow-cyan flex items-center space-x-1.5 transition-all cursor-pointer"
+                  title="Open Voice Room Modal"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Talk with Steve</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleAutoRead}
+                  className={`p-2 rounded-xl border text-xs font-mono transition-colors cursor-pointer ${
+                    autoRead
+                      ? "bg-cyan-500/10 border-cyan-500/50 text-cyan-300"
+                      : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+                  }`}
+                  title={autoRead ? "Mute Voice Auto-Read" : "Enable Voice Auto-Read"}
+                >
+                  {autoRead ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
           {messages.map((msg) => {
           const isSteve = msg.role === "assistant";
           const isThoughtExpanded = expandedThoughts[msg.id] ?? false;
@@ -1253,6 +1322,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   ) : null}
                 </div>
+
+                {/* Recalled D1 Memories & Lessons Chip for Steve */}
+                {isSteve && !msg.isStreaming && (
+                  <div className="mt-3 pt-2.5 border-t border-cyber-border/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                    <div className="flex items-center space-x-2">
+                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[11px] shadow-sm">
+                        <span>🧠</span>
+                        <span className="font-semibold">Recalled D1 Memories & Lessons</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      </span>
+                      <span className="text-[10px] text-slate-400 hidden sm:inline">
+                        Zero-Trust Persistent Storage Linked
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 flex items-center space-x-2">
+                      <span>Cloudflare D1 • Active</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           );
