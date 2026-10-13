@@ -358,6 +358,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     scrollToBottom();
   }, [messages, loading]);
 
+  // Keep textarea height synchronized and auto-expand without clipping
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`;
+    }
+  }, [input]);
+
   const toggleThoughtAccordion = (id: string) => {
     setExpandedThoughts((prev) => ({
       ...prev,
@@ -779,71 +787,73 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div className="flex flex-col h-full bg-cyber-950 relative">
       {/* Subheader Toolbar & Avatar Widget */}
-      <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-3">
-          <SteveAvatar status={avatarStatus} size="sm" />
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-300">
-                CoT Reasoning Active
-              </span>
+      <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
+        <div className="max-w-6xl mx-auto flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <SteveAvatar status={avatarStatus} size="sm" />
+            <div>
+              <div className="flex items-center space-x-2">
+                <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-300">
+                  CoT Reasoning Active
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">Gemma-4-12b-it • Autonomous Chain-of-Thought</p>
             </div>
-            <p className="text-[11px] text-slate-400">Gemma-4-12b-it • Autonomous Chain-of-Thought</p>
           </div>
-        </div>
 
-        <div className="flex items-center space-x-2">
-          {/* Stop generation button during active stream */}
-          {loading && (
+          <div className="flex items-center space-x-2">
+            {/* Stop generation button during active stream */}
+            {loading && (
+              <button
+                type="button"
+                onClick={handleStopGeneration}
+                className="p-1.5 px-2.5 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
+              >
+                <StopCircle className="w-3.5 h-3.5 text-rose-400" />
+                <span>Halt Stream</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleStopGeneration}
-              className="p-1.5 px-2.5 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
+              onClick={() => setShowSettings(!showSettings)}
+              className={`p-2 rounded-lg border text-xs font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                showSettings
+                  ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
+                  : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+              }`}
+              title="Model Tuning & System Directive"
             >
-              <StopCircle className="w-3.5 h-3.5 text-rose-400" />
-              <span>Halt Stream</span>
+              <Sliders className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Settings</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => setShowSettings(!showSettings)}
-            className={`p-2 rounded-lg border text-xs font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-              showSettings
-                ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
-            }`}
-            title="Model Tuning & System Directive"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Settings</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleExportChat}
+              className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-white transition-colors cursor-pointer"
+              title="Export Session as Markdown"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExportChat}
-            className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-white transition-colors cursor-pointer"
-            title="Export Session as Markdown"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClearHistory}
-            className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
-            title="Clear Chat History"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+              title="Clear Chat History"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Settings Drawer */}
       {showSettings && (
-        <div className="bg-cyber-900/95 border-b border-cyber-border p-4 px-6 animate-fade-in z-20">
-          <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-cyber-900/95 border-b border-cyber-border p-4 px-6 animate-fade-in z-20 flex-shrink-0">
+          <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-mono text-slate-400 mb-1 flex items-center justify-between">
                 <span>Model Temperature</span>
@@ -903,9 +913,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
-      {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 scanlines">
-        <div className="max-w-4xl mx-auto w-full space-y-5">
+      {/* Outer ChatView Canvas Container */}
+      <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 flex flex-col justify-between min-h-0">
+        {/* Messages Scroll Area */}
+        <div className="flex-1 w-full overflow-y-auto space-y-6 py-6 pr-1 scanlines">
           {messages.map((msg) => {
           const isSteve = msg.role === "assistant";
           const isThoughtExpanded = expandedThoughts[msg.id] ?? false;
@@ -915,8 +926,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           return (
             <div
               key={msg.id}
-              className={`flex items-start space-x-3 max-w-4xl ${
-                isSteve ? "mr-auto" : "ml-auto flex-row-reverse space-x-reverse"
+              className={`w-full flex items-start gap-4 ${
+                isSteve ? "justify-start" : "justify-end flex-row-reverse"
               }`}
             >
               {/* Avatar Icon */}
@@ -937,8 +948,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div
                 className={`rounded-2xl p-4 sm:p-5 border transition-all ${
                   isSteve
-                    ? "glass-panel text-slate-100 max-w-2xl sm:max-w-3xl"
-                    : "bg-cyber-800/90 border-emerald-500/30 text-white max-w-xl"
+                    ? "glass-panel text-slate-100 w-full max-w-5xl mr-auto"
+                    : "bg-cyber-800/90 border-emerald-500/30 text-white max-w-2xl ml-auto"
                 }`}
               >
                 {/* Message Header */}
@@ -1250,134 +1261,134 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           );
         })}
-
         <div ref={messagesEndRef} />
-        </div>
       </div>
 
-      {/* Bottom Area: Vision, Chips, and Main Input Dock */}
-      <div className="pt-2 bg-gradient-to-t from-cyber-950 via-cyber-950 to-transparent border-t border-cyber-border/40 flex-shrink-0">
+      {/* Bottom Dock Area (Sticky to bottom) */}
+      <div className="w-full pt-2 pb-6 space-y-3 flex-shrink-0">
         {/* Camera / Vision Tray */}
-        <div className="w-full max-w-4xl mx-auto px-4 mb-2">
-          <VisionFeed
-            isActive={isCameraActive}
-            videoRef={videoRef}
-            error={cameraError}
-            lastSnapshot={lastSnapshot}
-            onToggleCamera={toggleCamera}
-            onCaptureSnapshot={captureSnapshot}
-            onClearSnapshot={clearSnapshot}
-          />
-        </div>
+        <VisionFeed
+          isActive={isCameraActive}
+          videoRef={videoRef}
+          error={cameraError}
+          lastSnapshot={lastSnapshot}
+          onToggleCamera={toggleCamera}
+          onCaptureSnapshot={captureSnapshot}
+          onClearSnapshot={clearSnapshot}
+        />
 
-        {/* Quick Prompt Chips */}
-        <div className="w-full max-w-4xl mx-auto px-4 mb-3 flex flex-wrap gap-2 items-center">
-          <span className="text-slate-500 font-mono text-[11px] whitespace-nowrap flex items-center space-x-1">
-            <Sparkles className="w-3 h-3 text-cyan-400" />
+        {/* Quick Action Chips (Seamless single-row horizontal scroll / flex-wrap) */}
+        <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+          <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0">
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
             <span>Quick:</span>
           </span>
-          {promptChips.map((chip, idx) => (
+          {promptChips.map((prompt) => (
             <button
-              key={idx}
+              key={prompt}
               type="button"
               onClick={() => {
-                if (chip === "Show Steve Camera Feed") {
+                if (prompt === "Show Steve Camera Feed") {
                   toggleCamera();
                 } else {
-                  handleSend(chip);
+                  handleSend(prompt);
                 }
               }}
               disabled={loading}
-              className="px-2.5 py-1 rounded-lg bg-cyber-850 hover:bg-cyber-800 border border-cyber-border text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer text-xs font-mono"
+              className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#0e1726] border border-[#1e2d42] text-slate-300 hover:text-cyan-400 hover:border-cyan-500/50 hover:bg-[#132035] transition-all whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
-              {chip}
+              {prompt}
             </button>
           ))}
         </div>
 
-        {/* Main Input Dock */}
-        <div className="w-full max-w-4xl mx-auto px-4 pb-6">
-          <div className="relative flex items-center gap-3 bg-[#0d1522] border border-[#1e2d42] rounded-2xl p-2.5 shadow-2xl focus-within:border-cyan-500/60 transition-all">
-            {/* Camera Snapshot Button */}
+        {/* Primary Input Bar */}
+        <div className="w-full relative flex items-center gap-2.5 bg-[#0b1320]/95 backdrop-blur-md border border-[#1e2d42] rounded-2xl p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all">
+          {/* Camera Snapshot Button */}
+          <button
+            type="button"
+            onClick={toggleCamera}
+            className={`p-2.5 rounded-xl transition-colors shrink-0 cursor-pointer ${
+              isCameraActive
+                ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
+                : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
+            }`}
+            title={isCameraActive ? "Close Vision Feed" : "Show Steve Camera Feed"}
+          >
+            <Camera className="w-5 h-5" />
+          </button>
+
+          {/* Auto-Resizing Textarea without Text Clipping */}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={input}
+            onChange={(e) => {
+              setInput(e.target.value);
+              e.target.style.height = "auto";
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              isListening
+                ? "Listening to voice transcription..."
+                : "Instruct Steve, ask for code review, or show camera frame (Enter to send, Shift+Enter for newline)..."
+            }
+            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-relaxed py-2 px-2 max-h-40 overflow-y-auto"
+            style={{ minHeight: "38px" }}
+          />
+
+          {/* Action Controls Right Dock */}
+          <div className="flex items-center gap-2 shrink-0 pr-1">
+            {/* Dedicated Real-Time Voice Mode Button */}
             <button
               type="button"
-              onClick={toggleCamera}
-              className={`p-2.5 rounded-xl transition-colors cursor-pointer ${
-                isCameraActive
-                  ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
-                  : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
-              }`}
-              title={isCameraActive ? "Close Vision Feed" : "Activate Steve Vision Sensor (Camera)"}
+              onClick={() => setIsVoiceRoomOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-cyan-950/70 border border-cyan-800/80 text-cyan-300 hover:bg-cyan-900/80 hover:border-cyan-400 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+              title="Open Voice Call Mode"
             >
-              <Camera className="w-5 h-5" />
+              <Phone className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Voice Mode</span>
             </button>
 
-            {/* Text Input Area */}
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                isListening
-                  ? "Listening to voice transcription..."
-                  : "Instruct Steve, ask for code review, or show camera frame (Enter to send, Shift+Enter for newline)..."
-              }
-              className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none py-1.5 px-2"
-            />
+            {/* Inline Speaker Mute Toggle */}
+            <button
+              type="button"
+              onClick={toggleAutoRead}
+              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                autoRead ? "text-cyan-400 bg-cyan-950/60" : "text-slate-500 hover:text-slate-300"
+              }`}
+              title={autoRead ? "Voice Output Enabled" : "Voice Output Muted"}
+            >
+              {autoRead ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+            </button>
 
-            {/* Audio & Action Buttons */}
-            <div className="flex items-center gap-1.5 pr-1">
-              {/* Dedicated Voice Call Launcher */}
-              <button
-                type="button"
-                onClick={() => setIsVoiceRoomOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-cyan-950/80 border border-cyan-800/60 text-cyan-400 hover:bg-cyan-900/60 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-glow-cyan"
-                title="Open Dedicated Voice Call Mode"
-              >
-                <Phone className="w-3.5 h-3.5" />
-                <span>Voice Mode</span>
-              </button>
+            {/* Mic Dictation */}
+            <button
+              type="button"
+              onClick={toggleListening}
+              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                isListening ? "text-red-400 bg-red-950/60 animate-pulse" : "text-slate-400 hover:text-slate-200"
+              }`}
+              title={isListening ? "Stop voice dictation" : "Dictate with microphone"}
+            >
+              <Mic className="w-5 h-5" />
+            </button>
 
-              {/* Inline Speaker Mute Toggle */}
-              <button
-                type="button"
-                onClick={toggleAutoRead}
-                className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                  autoRead ? "text-cyan-400 bg-cyan-950/60" : "text-slate-500 hover:text-slate-300"
-                }`}
-                title={autoRead ? "Steve Voice Output ON" : "Steve Voice Output OFF"}
-              >
-                {autoRead ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-              </button>
-
-              {/* Mic Dictation Button */}
-              <button
-                type="button"
-                onClick={toggleListening}
-                className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                  isListening ? "text-red-400 bg-red-950/60 animate-pulse" : "text-slate-400 hover:text-slate-200"
-                }`}
-                title={isListening ? "Stop voice dictation" : "Dictate with voice"}
-              >
-                <Mic className="w-5 h-5" />
-              </button>
-
-              {/* Send Button */}
-              <button
-                type="button"
-                onClick={() => handleSend()}
-                disabled={loading || (!input.trim() && !lastSnapshot)}
-                className="p-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
-                title="Send Message"
-              >
-                <Send className="w-5 h-5" />
-              </button>
-            </div>
+            {/* Send Button */}
+            <button
+              type="button"
+              onClick={() => handleSend()}
+              disabled={loading || (!input.trim() && !lastSnapshot)}
+              className="p-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
+              title="Send Message"
+            >
+              <Send className="w-5 h-5" />
+            </button>
           </div>
         </div>
       </div>
+    </div>
 
       {/* Voice Room Modal */}
       <VoiceRoomModal

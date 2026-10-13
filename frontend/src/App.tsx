@@ -82,7 +82,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-cyber-950 text-slate-100">
+    <div className="w-full min-h-screen flex flex-col bg-cyber-950 text-slate-100">
       {/* Top Navbar */}
       <header className="glass-panel border-b border-cyber-border sticky top-0 z-30 px-4 sm:px-6 py-3">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
@@ -191,7 +191,7 @@ export function App() {
       </header>
 
       {/* Main Workspace Body */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="flex-1 w-full flex flex-col overflow-hidden">
         {activeTab === "chat" ? (
           <ChatView
             systemPromptOverride={systemPrompt}

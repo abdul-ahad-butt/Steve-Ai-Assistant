@@ -73,3 +73,12 @@
   );
   background-size: 100% 3px, 6px 100%;
 }
+
+/* Prevent horizontal scrollbar on prompt chips while keeping scrollability */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
