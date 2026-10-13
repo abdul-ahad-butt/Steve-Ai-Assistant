@@ -49,11 +49,18 @@ export const LessonsTab: React.FC = () => {
 
   // Mentor Keys Presence (live updated)
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => {
-    return Boolean(localStorage.getItem("steve_gemini_api_key")?.trim());
+    return Boolean(
+      (
+        localStorage.getItem("steve_gemini_key") ||
+        localStorage.getItem("steve_gemini_api_key") ||
+        ""
+      ).trim()
+    );
   });
   const [hasClaudeKey, setHasClaudeKey] = useState<boolean>(() => {
     return Boolean(
       (
+        localStorage.getItem("steve_claude_key") ||
         localStorage.getItem("steve_claude_api_key") ||
         localStorage.getItem("steve_anthropic_api_key") ||
         ""
@@ -77,10 +84,19 @@ export const LessonsTab: React.FC = () => {
   // Listen for settings modal key updates
   useEffect(() => {
     const handleKeysChanged = () => {
-      setHasGeminiKey(Boolean(localStorage.getItem("steve_gemini_api_key")?.trim()));
+      setHasGeminiKey(
+        Boolean(
+          (
+            localStorage.getItem("steve_gemini_key") ||
+            localStorage.getItem("steve_gemini_api_key") ||
+            ""
+          ).trim()
+        )
+      );
       setHasClaudeKey(
         Boolean(
           (
+            localStorage.getItem("steve_claude_key") ||
             localStorage.getItem("steve_claude_api_key") ||
             localStorage.getItem("steve_anthropic_api_key") ||
             ""

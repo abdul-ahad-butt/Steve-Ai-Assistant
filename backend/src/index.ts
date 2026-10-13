@@ -556,28 +556,60 @@ app.post("/api/chat", requireAuth, async (c) => {
       } catch {}
     }
 
-    const geminiKey =
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+
+    let geminiKey =
       body.geminiKey ||
       body.geminiApiKey ||
       body.mentorKeys?.geminiApiKey ||
+      body.mentorKeys?.geminiKey ||
       headerKeys.geminiApiKey ||
+      headerKeys.geminiKey ||
       headerKeys.gemini ||
       c.req.header("x-gemini-key") ||
       c.env.GEMINI_API_KEY ||
       c.env.GOOGLE_API_KEY ||
       "";
 
-    const claudeKey =
+    let claudeKey =
       body.claudeKey ||
       body.claudeApiKey ||
       body.mentorKeys?.claudeApiKey ||
+      body.mentorKeys?.claudeKey ||
       headerKeys.claudeApiKey ||
+      headerKeys.claudeKey ||
       headerKeys.claude ||
       c.req.header("x-claude-key") ||
       c.req.header("x-anthropic-key") ||
       escalationConfig?.anthropicApiKey ||
       c.env.ANTHROPIC_API_KEY ||
       "";
+
+    // If keys not found in request/headers, check D1 user_profile
+    if (db && (!geminiKey || !claudeKey)) {
+      try {
+        if (!geminiKey) {
+          const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
+          if (row?.value) geminiKey = String(row.value).trim();
+        }
+        if (!claudeKey) {
+          const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key'").first();
+          if (row?.value) claudeKey = String(row.value).trim();
+        }
+      } catch {}
+    }
+
+    // Persist active keys to D1 user_profile for background routines & continuity
+    if (db) {
+      try {
+        if (geminiKey) {
+          await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)").bind(geminiKey).run();
+        }
+        if (claudeKey) {
+          await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_key', ?, CURRENT_TIMESTAMP)").bind(claudeKey).run();
+        }
+      } catch {}
+    }
 
     const openaiKey =
       body.openaiKey ||
@@ -589,8 +621,6 @@ app.post("/api/chat", requireAuth, async (c) => {
       c.env.OPENAI_API_KEY ||
       c.env.GROQ_API_KEY ||
       "";
-
-    const db = c.env.DB || (c.env as any).STEVE_DB;
     const latestMsg = messages[messages.length - 1]?.content || "";
     const { systemPrompt, recalledMemories, lessonCount } = await buildEnhancedSteveDirective(
       db,
@@ -676,28 +706,60 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       } catch {}
     }
 
-    const geminiKey =
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+
+    let geminiKey =
       body.geminiKey ||
       body.geminiApiKey ||
       body.mentorKeys?.geminiApiKey ||
+      body.mentorKeys?.geminiKey ||
       headerKeys.geminiApiKey ||
+      headerKeys.geminiKey ||
       headerKeys.gemini ||
       c.req.header("x-gemini-key") ||
       c.env.GEMINI_API_KEY ||
       c.env.GOOGLE_API_KEY ||
       "";
 
-    const claudeKey =
+    let claudeKey =
       body.claudeKey ||
       body.claudeApiKey ||
       body.mentorKeys?.claudeApiKey ||
+      body.mentorKeys?.claudeKey ||
       headerKeys.claudeApiKey ||
+      headerKeys.claudeKey ||
       headerKeys.claude ||
       c.req.header("x-claude-key") ||
       c.req.header("x-anthropic-key") ||
       escalationConfig?.anthropicApiKey ||
       c.env.ANTHROPIC_API_KEY ||
       "";
+
+    // If keys not found in request/headers, check D1 user_profile
+    if (db && (!geminiKey || !claudeKey)) {
+      try {
+        if (!geminiKey) {
+          const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
+          if (row?.value) geminiKey = String(row.value).trim();
+        }
+        if (!claudeKey) {
+          const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key'").first();
+          if (row?.value) claudeKey = String(row.value).trim();
+        }
+      } catch {}
+    }
+
+    // Persist active keys to D1 user_profile for background routines & continuity
+    if (db) {
+      try {
+        if (geminiKey) {
+          await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)").bind(geminiKey).run();
+        }
+        if (claudeKey) {
+          await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_key', ?, CURRENT_TIMESTAMP)").bind(claudeKey).run();
+        }
+      } catch {}
+    }
 
     const openaiKey =
       body.openaiKey ||
@@ -709,8 +771,6 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       c.env.OPENAI_API_KEY ||
       c.env.GROQ_API_KEY ||
       "";
-
-    const db = c.env.DB || (c.env as any).STEVE_DB;
     const latestMsg = messages[messages.length - 1]?.content || "";
     const { systemPrompt } = await buildEnhancedSteveDirective(
       db,
@@ -978,6 +1038,59 @@ app.delete("/api/memory/:id", requireAuth, async (c) => {
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Failed to delete memory", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/memory/sync-from-lessons", async (c) => {
+  try {
+    const db = c.env.STEVE_DB || c.env.DB;
+    if (!db) {
+      return c.json({ success: false, error: "Database not connected", synced: 0 }, 500);
+    }
+
+    // Ensure memories table exists in D1
+    try {
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          fact TEXT NOT NULL,
+          category TEXT DEFAULT 'general',
+          source TEXT DEFAULT 'user',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+    } catch {}
+
+    const { results: lessons } = await db.prepare("SELECT * FROM lessons").all();
+    if (!lessons || lessons.length === 0) {
+      return c.json({ success: true, synced: 0 });
+    }
+
+    let syncedCount = 0;
+    const now = new Date().toISOString();
+    for (const l of lessons as any[]) {
+      const memId = "mem_sync_" + l.id;
+      const topic = l.directive || l.task_query || "Master Directive";
+      const insight = l.insight || l.what_worked || l.axioms || "";
+      const fact = `[Learned: ${topic}] ${insight}`;
+      try {
+        await db
+          .prepare(
+            "INSERT OR IGNORE INTO memories (id, fact, category, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+          )
+          .bind(memId, fact, "technical", "lesson_sync", now, now)
+          .run();
+        syncedCount++;
+      } catch (insertErr) {
+        console.warn("[SYNC-LESSONS] Failed inserting lesson into memories:", insertErr);
+      }
+    }
+
+    return c.json({ success: true, synced: syncedCount });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: errorMsg, synced: 0 }, 500);
   }
 });
 

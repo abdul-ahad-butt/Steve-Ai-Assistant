@@ -117,18 +117,36 @@ export async function executeAutonomousTrainingSession(
   }
 
   // 3. Resolve Mentor API keys
-  let geminiKey = (passedKeys?.geminiApiKey || env.GEMINI_API_KEY || "").trim();
-  let claudeKey = (passedKeys?.claudeApiKey || env.ANTHROPIC_API_KEY || "").trim();
+  let geminiKey = (
+    passedKeys?.geminiApiKey ||
+    (passedKeys as any)?.geminiKey ||
+    (passedKeys as any)?.gemini ||
+    env.GEMINI_API_KEY ||
+    env.GOOGLE_API_KEY ||
+    ""
+  ).trim();
 
-  // If keys were not provided, check user_profile table in D1
+  let claudeKey = (
+    passedKeys?.claudeApiKey ||
+    (passedKeys as any)?.claudeKey ||
+    (passedKeys as any)?.claude ||
+    env.ANTHROPIC_API_KEY ||
+    ""
+  ).trim();
+
+  // If keys were not provided in request/env, check user_profile table in D1
   if ((!geminiKey || !claudeKey) && db) {
     try {
       if (!geminiKey) {
-        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_api_key'").first();
+        const row = await db
+          .prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'")
+          .first();
         if (row?.value) geminiKey = String(row.value).trim();
       }
       if (!claudeKey) {
-        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_api_key'").first();
+        const row = await db
+          .prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key'")
+          .first();
         if (row?.value) claudeKey = String(row.value).trim();
       }
     } catch {
@@ -136,36 +154,32 @@ export async function executeAutonomousTrainingSession(
     }
   }
 
-  // Persist keys to user_profile in D1 so background scheduled crons have access
+  // Persist resolved keys to user_profile in D1 so background scheduled crons have access
   if (db) {
     try {
-      if (passedKeys?.geminiApiKey) {
+      if (geminiKey) {
+        await db
+          .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)")
+          .bind(geminiKey)
+          .run();
         await db
           .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_api_key', ?, CURRENT_TIMESTAMP)")
-          .bind(passedKeys.geminiApiKey)
+          .bind(geminiKey)
           .run();
       }
-      if (passedKeys?.claudeApiKey) {
+      if (claudeKey) {
+        await db
+          .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_key', ?, CURRENT_TIMESTAMP)")
+          .bind(claudeKey)
+          .run();
         await db
           .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_api_key', ?, CURRENT_TIMESTAMP)")
-          .bind(passedKeys.claudeApiKey)
+          .bind(claudeKey)
           .run();
       }
     } catch {
       // Ignore key storage errors
     }
-  }
-
-  const isGeminiAvailable = Boolean(geminiKey);
-  const isClaudeAvailable = Boolean(claudeKey);
-
-  let mentorName = "Steve Edge Intelligence";
-  if (isGeminiAvailable) {
-    mentorName = "Google Gemini 2.0";
-  } else if (isClaudeAvailable) {
-    mentorName = "Anthropic Claude 3.5";
-  } else if (env.AI) {
-    mentorName = "Cloudflare Workers AI (Llama 3.3)";
   }
 
   // 4. Construct high-level Socratic computer science prompt
@@ -182,51 +196,41 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
   "failure_modes": "Common catastrophic edge cases and vulnerabilities..."
 }`;
 
-  let lesson: TrainingLessonResult;
+  let mentorName = "Steve Edge Intelligence";
+  let lesson: TrainingLessonResult | null = null;
 
-  if (isGeminiAvailable) {
+  // STEP 1: Try Google Gemini 2.0 first as primary verified mentor
+  if (geminiKey) {
     try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: "application/json",
-              temperature: 0.2,
-            },
-          }),
-        }
-      );
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Gemini API returned ${res.status}: ${errText}`);
-      }
-
-      const data: any = await res.json();
-      const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      lesson = parseSafeJson<TrainingLessonResult>(rawJson);
-    } catch (err) {
-      console.warn("[MENTOR] Gemini session failed, trying fallback:", err);
-      if (isClaudeAvailable) {
-        mentorName = "Anthropic Claude 3.5";
-        lesson = await queryClaude(claudeKey, prompt, topic);
-      } else {
-        lesson = createSyntheticMasterclass(topic, mentorName);
-      }
+      lesson = await runGeminiDistillation(geminiKey, prompt);
+      mentorName = "Google Gemini 2.0";
+    } catch (gErr) {
+      console.warn("[MENTOR] Gemini study failed, attempting Claude fallback:", gErr);
     }
-  } else if (isClaudeAvailable) {
+  }
+
+  // STEP 2: Fallback to Anthropic Claude if Gemini wasn't available or failed
+  if (!lesson && claudeKey) {
     try {
-      mentorName = "Anthropic Claude 3.5";
       lesson = await queryClaude(claudeKey, prompt, topic);
-    } catch (err) {
-      console.warn("[MENTOR] Claude session failed, trying fallback:", err);
-      lesson = createSyntheticMasterclass(topic, mentorName);
+      mentorName = "Anthropic Claude 3.5";
+    } catch (claudeErr: any) {
+      console.warn("[MENTOR] Claude study session failed:", claudeErr);
+      if (claudeErr.message?.includes("401") || claudeErr.status === 401) {
+        console.warn("[MENTOR] Claude API key is invalid (HTTP 401). Falling back gracefully.");
+      }
+      // If Gemini wasn't attempted yet (e.g. key discovered late), attempt Gemini
+      if (!geminiKey && env.GEMINI_API_KEY) {
+        try {
+          lesson = await runGeminiDistillation(env.GEMINI_API_KEY, prompt);
+          mentorName = "Google Gemini 2.0";
+        } catch {}
+      }
     }
-  } else if (env.AI) {
+  }
+
+  // STEP 3: Fallback to Cloudflare Workers AI
+  if (!lesson && env.AI) {
     try {
       const aiResponse = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
         messages: [
@@ -240,10 +244,15 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
       });
       const rawText = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "{}");
       lesson = parseSafeJson<TrainingLessonResult>(rawText);
-    } catch {
-      lesson = createSyntheticMasterclass(topic, mentorName);
+      mentorName = "Cloudflare Workers AI (Llama 3.3)";
+    } catch (cfErr) {
+      console.warn("[MENTOR] Workers AI fallback failed:", cfErr);
     }
-  } else {
+  }
+
+  // STEP 4: Bulletproof Synthetic Masterclass Fallback (NEVER crash session!)
+  if (!lesson) {
+    mentorName = geminiKey ? "Google Gemini 2.0 (Resilience Fallback)" : "Steve Edge Intelligence";
     lesson = createSyntheticMasterclass(topic, mentorName);
   }
 
@@ -268,33 +277,74 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
 
   // 5. Commit into Cloudflare D1 tables: lessons, memories, and training_sessions
   if (db) {
+    // Ensure tables exist before inserting
     try {
-      // Table 1: lessons
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS lessons (
+          id TEXT PRIMARY KEY,
+          task_query TEXT DEFAULT '',
+          what_worked TEXT DEFAULT '',
+          what_failed TEXT DEFAULT '',
+          what_to_do_differently TEXT DEFAULT '',
+          directive TEXT DEFAULT '',
+          insight TEXT DEFAULT '',
+          success_pattern TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+    } catch {}
+
+    try {
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY,
+          fact TEXT NOT NULL,
+          category TEXT DEFAULT 'general',
+          source TEXT DEFAULT 'user',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+    } catch {}
+
+    // Table 1: lessons
+    try {
       await db
-        .prepare("INSERT INTO lessons (id, directive, insight, success_pattern) VALUES (?, ?, ?, ?)")
-        .bind(sessionId, lesson.topic, lesson.axioms, lesson.code_pattern)
+        .prepare(
+          `INSERT INTO lessons (id, task_query, what_worked, what_failed, what_to_do_differently, directive, insight, success_pattern)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          sessionId,
+          lesson.topic,
+          lesson.axioms,
+          lesson.failure_modes,
+          lesson.code_pattern,
+          lesson.topic,
+          lesson.axioms,
+          lesson.code_pattern
+        )
         .run();
     } catch (err) {
       console.warn("[MENTOR] Failed to insert into lessons:", err);
     }
 
+    // Table 2: memories (AUTOMATICALLY SYNC TO MEMORY TAB)
     try {
-      // Table 2: memories
+      const memoryId = "mem_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
+      const memoryFact = `[Mastered Directive: ${lesson.topic}] ${lesson.axioms}`;
       await db
-        .prepare("INSERT INTO memories (id, fact, category, source) VALUES (?, ?, ?, ?)")
-        .bind(
-          "mem_" + Date.now(),
-          `[Autonomous Study - ${mentorName}] ${lesson.topic}: ${lesson.axioms}`,
-          "technical",
-          "mentor"
+        .prepare(
+          "INSERT OR IGNORE INTO memories (id, fact, category, source) VALUES (?, ?, ?, ?)"
         )
+        .bind(memoryId, memoryFact, "cybersecurity", "mentor")
         .run();
     } catch (err) {
       console.warn("[MENTOR] Failed to insert into memories:", err);
     }
 
+    // Table 3: training_sessions
     try {
-      // Table 3: training_sessions
       await db
         .prepare(
           "INSERT INTO training_sessions (id, topic, mentor_used, dialogue_summary, key_axioms, code_pattern, failure_modes) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -322,6 +372,41 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
   };
 }
 
+export async function runGeminiDistillation(apiKey: string, prompt: string): Promise<TrainingLessonResult> {
+  const models = ["gemini-2.0-flash", "gemini-1.5-flash"];
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0.2,
+            },
+          }),
+        }
+      );
+
+      if (!res.ok) {
+        const errText = await res.text();
+        console.warn(`[MENTOR] Gemini model ${model} returned ${res.status}: ${errText}`);
+        continue;
+      }
+
+      const data: any = await res.json();
+      const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      return parseSafeJson<TrainingLessonResult>(rawJson);
+    } catch (err) {
+      console.warn(`[MENTOR] Gemini model ${model} fetch error:`, err);
+    }
+  }
+  throw new Error("Google Gemini API call failed for all models.");
+}
+
 async function queryClaude(apiKey: string, prompt: string, topic: string): Promise<TrainingLessonResult> {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -339,7 +424,9 @@ async function queryClaude(apiKey: string, prompt: string, topic: string): Promi
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Claude API returned ${res.status}: ${errText}`);
+    const error: any = new Error(`Claude API returned ${res.status}: ${errText}`);
+    error.status = res.status;
+    throw error;
   }
 
   const data: any = await res.json();

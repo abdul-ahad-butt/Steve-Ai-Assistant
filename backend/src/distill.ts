@@ -244,14 +244,21 @@ export async function queryTeacherModel(
     // If single provider requested (and not consensus)
     if (providers.length === 1 && providers[0] !== "consensus") {
       const single = providers[0];
-      if (single === "deepseek" && keys.deepseekApiKey) {
-        return await queryDeepSeek(keys.deepseekApiKey, topic);
-      }
       if (single === "gemini" && keys.geminiApiKey) {
         return await queryGemini(keys.geminiApiKey, topic);
       }
       if (single === "claude" && keys.claudeApiKey) {
-        return await queryClaude(keys.claudeApiKey, topic);
+        try {
+          return await queryClaude(keys.claudeApiKey, topic);
+        } catch (claudeErr: any) {
+          console.warn("[DISTILL] Claude query failed (possible 401), attempting Gemini fallback:", claudeErr);
+          if (keys.geminiApiKey) {
+            return await queryGemini(keys.geminiApiKey, topic);
+          }
+        }
+      }
+      if (single === "deepseek" && keys.deepseekApiKey) {
+        return await queryDeepSeek(keys.deepseekApiKey, topic);
       }
       if (single === "openai" && keys.openAiApiKey) {
         return await queryOpenAI(keys.openAiApiKey, topic);
@@ -326,6 +333,20 @@ export async function executeDistillation(options: {
   const { topic, provider, mentorKeys, db, engineUrl = "http://127.0.0.1:8000" } = options;
   const providerStr = Array.isArray(provider) ? provider.join(", ") : provider;
 
+  // Resolve keys from D1 user_profile if missing
+  if (db && (!mentorKeys.geminiApiKey || !mentorKeys.claudeApiKey)) {
+    try {
+      if (!mentorKeys.geminiApiKey) {
+        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
+        if (row?.value) mentorKeys.geminiApiKey = String(row.value).trim();
+      }
+      if (!mentorKeys.claudeApiKey) {
+        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key'").first();
+        if (row?.value) mentorKeys.claudeApiKey = String(row.value).trim();
+      }
+    } catch {}
+  }
+
   // Step 1: Query Mentor Model
   const distilled = await queryTeacherModel(provider, mentorKeys, topic);
 
@@ -368,13 +389,13 @@ export async function executeDistillation(options: {
       console.warn("[DISTILL] Notice saving to D1 lessons:", e);
     }
 
-    // Step 3: Store in D1 Memories table for fast vector/text recall
+    // Step 3: Store in D1 Memories table for fast vector/text recall & Memory tab sync
     try {
-      const memoryFact = `[Distilled Mentor Lesson - ${topic}] Axioms: ${(distilled.axioms || []).slice(0, 2).join("; ")}`;
+      const memoryFact = `[Mastered Directive: ${topic}] ${distilled.directive || (distilled.axioms || []).slice(0, 3).join("; ")}`;
       await db
         .prepare(
-          `INSERT INTO memories (id, fact, category, source, created_at, updated_at)
-           VALUES (?, ?, 'technical_distillation', ?, ?, ?)`
+          `INSERT OR IGNORE INTO memories (id, fact, category, source, created_at, updated_at)
+           VALUES (?, ?, 'cybersecurity', ?, ?, ?)`
         )
         .bind(memoryId, memoryFact, `mentor:${providerStr}`, now, now)
         .run();

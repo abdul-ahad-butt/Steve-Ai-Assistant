@@ -48,6 +48,7 @@ export const MemoryTab: React.FC = () => {
   const [recallQuery, setRecallQuery] = useState("");
   const [recalledList, setRecalledList] = useState<MemoryItem[] | null>(null);
   const [recalling, setRecalling] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const fetchMemories = async () => {
     setLoading(true);
@@ -62,6 +63,41 @@ export const MemoryTab: React.FC = () => {
       setLoading(false);
     }
   };
+
+  const handleSyncFromLessons = async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      const res = await api.syncMemoriesFromLessons();
+      if (res.synced > 0) {
+        setSuccess(`Successfully synchronized ${res.synced} lesson(s) into persistent memory!`);
+      } else {
+        setSuccess("All lessons are already synchronized with memory.");
+      }
+      await fetchMemories();
+      setTimeout(() => setSuccess(null), 3500);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`Sync failed: ${msg}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // Auto-sync lessons on initial mount so Memory tab immediately displays learned lessons
+  useEffect(() => {
+    api.syncMemoriesFromLessons()
+      .then((res) => {
+        if (res.synced > 0) {
+          setSuccess(`Auto-synced ${res.synced} lesson(s) into memory core.`);
+          setTimeout(() => setSuccess(null), 3000);
+        }
+      })
+      .catch(() => null)
+      .finally(() => {
+        fetchMemories();
+      });
+  }, []);
 
   useEffect(() => {
     fetchMemories();
@@ -193,6 +229,16 @@ export const MemoryTab: React.FC = () => {
             title="Refresh Memories"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-cyan-400" : ""}`} />
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncFromLessons}
+            disabled={syncing}
+            className="px-3.5 py-2 rounded-xl bg-purple-950/80 hover:bg-purple-900 border border-purple-500/40 text-purple-300 font-semibold text-xs font-mono flex items-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
+            title="Synchronize all learned lessons into memory cards"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin text-purple-400" : ""}`} />
+            <span>Sync All Lessons</span>
           </button>
           <button
             type="button"

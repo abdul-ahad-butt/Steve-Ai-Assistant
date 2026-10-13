@@ -38,19 +38,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return stored !== null ? stored === "true" : true; // Default ON
   });
   const [distillOnlyLocal, setDistillOnlyLocal] = useState<boolean>(() => {
-    return localStorage.getItem("steve_distill_only_local") !== "false"; // Default ON (Never proxy user chats)
+    return localStorage.getItem("steve_distill_only_local") === "true"; // Default OFF so cloud reasoning is active
   });
   const [geminiKey, setGeminiKey] = useState<string>(() => {
-    return localStorage.getItem("steve_gemini_api_key") || "";
+    return (
+      localStorage.getItem("steve_gemini_key") ||
+      localStorage.getItem("steve_gemini_api_key") ||
+      ""
+    );
   });
   const [claudeKey, setClaudeKey] = useState<string>(() => {
-    return localStorage.getItem("steve_claude_api_key") || localStorage.getItem("steve_anthropic_api_key") || "";
+    return (
+      localStorage.getItem("steve_claude_key") ||
+      localStorage.getItem("steve_claude_api_key") ||
+      localStorage.getItem("steve_anthropic_api_key") ||
+      ""
+    );
   });
   const [openAiKey, setOpenAiKey] = useState<string>(() => {
-    return localStorage.getItem("steve_openai_api_key") || "";
+    return (
+      localStorage.getItem("steve_openai_key") ||
+      localStorage.getItem("steve_openai_api_key") ||
+      ""
+    );
   });
   const [deepseekKey, setDeepseekKey] = useState<string>(() => {
-    return localStorage.getItem("steve_deepseek_api_key") || "";
+    return (
+      localStorage.getItem("steve_deepseek_key") ||
+      localStorage.getItem("steve_deepseek_api_key") ||
+      ""
+    );
   });
   const [apiUrl, setApiUrlState] = useState<string>(() => api.getApiUrl());
 
@@ -79,6 +96,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       openAiApiKey: openAiKey,
       deepseekApiKey: deepseekKey,
     });
+    localStorage.setItem("steve_gemini_key", geminiKey.trim());
+    localStorage.setItem("steve_gemini_api_key", geminiKey.trim());
+    localStorage.setItem("steve_claude_key", claudeKey.trim());
+    localStorage.setItem("steve_claude_api_key", claudeKey.trim());
+    localStorage.setItem("steve_anthropic_api_key", claudeKey.trim());
+    localStorage.setItem("steve_openai_key", openAiKey.trim());
+    localStorage.setItem("steve_openai_api_key", openAiKey.trim());
+    localStorage.setItem("steve_deepseek_key", deepseekKey.trim());
+    localStorage.setItem("steve_deepseek_api_key", deepseekKey.trim());
     localStorage.setItem("steve_mentor_distill_enabled", String(mentorDistillEnabled));
     localStorage.setItem("steve_distill_only_local", String(distillOnlyLocal));
     localStorage.setItem("steve_voice_profile", voiceProfile);
@@ -319,10 +345,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <Shield className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                     <div>
                       <div className="text-[11px] font-bold text-emerald-300">
-                        Store and Distill to Local Memory (Do not proxy user chats)
+                        Prioritize Local Engine (Auto-fallback to Gemini Edge)
                       </div>
                       <div className="text-[10px] text-slate-400 font-sans mt-0.5">
-                        Guarantees your direct chats are answered 100% locally by Gemma-4-12b-it. Teacher APIs are only invoked when you trigger autonomous study sessions.
+                        When local engine is running, answers directly via Gemma-4-12b-it. Seamlessly uses Google Gemini when local engine is offline.
                       </div>
                     </div>
                   </div>

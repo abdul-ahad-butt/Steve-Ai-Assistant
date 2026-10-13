@@ -256,21 +256,21 @@ export const api = {
     image?: string
   ): Promise<ChatResponse> {
     const geminiKey =
-      localStorage.getItem("steve_gemini_api_key") ||
       localStorage.getItem("steve_gemini_key") ||
+      localStorage.getItem("steve_gemini_api_key") ||
       "";
     const claudeKey =
+      localStorage.getItem("steve_claude_key") ||
       localStorage.getItem("steve_claude_api_key") ||
       localStorage.getItem("steve_anthropic_api_key") ||
-      localStorage.getItem("steve_claude_key") ||
       "";
     const openaiKey =
-      localStorage.getItem("steve_openai_api_key") ||
       localStorage.getItem("steve_openai_key") ||
+      localStorage.getItem("steve_openai_api_key") ||
       "";
     const deepseekKey =
-      localStorage.getItem("steve_deepseek_api_key") ||
       localStorage.getItem("steve_deepseek_key") ||
+      localStorage.getItem("steve_deepseek_api_key") ||
       "";
 
     const mentorKeys = {
@@ -320,21 +320,21 @@ export const api = {
     const token = this.getToken();
 
     const geminiKey =
-      localStorage.getItem("steve_gemini_api_key") ||
       localStorage.getItem("steve_gemini_key") ||
+      localStorage.getItem("steve_gemini_api_key") ||
       "";
     const claudeKey =
+      localStorage.getItem("steve_claude_key") ||
       localStorage.getItem("steve_claude_api_key") ||
       localStorage.getItem("steve_anthropic_api_key") ||
-      localStorage.getItem("steve_claude_key") ||
       "";
     const openaiKey =
-      localStorage.getItem("steve_openai_api_key") ||
       localStorage.getItem("steve_openai_key") ||
+      localStorage.getItem("steve_openai_api_key") ||
       "";
     const deepseekKey =
-      localStorage.getItem("steve_deepseek_api_key") ||
       localStorage.getItem("steve_deepseek_key") ||
+      localStorage.getItem("steve_deepseek_api_key") ||
       "";
 
     const mentorKeys = {
@@ -508,6 +508,12 @@ export const api = {
     });
   },
 
+  async syncMemoriesFromLessons(): Promise<{ success: boolean; synced: number }> {
+    return this.request<{ success: boolean; synced: number }>("/api/memory/sync-from-lessons", {
+      method: "POST",
+    });
+  },
+
   // Phase 4: Self-Improvement (Lessons & Prompt Evolution)
   async getLessons(limit = 50): Promise<{ success: boolean; lessons: LessonItem[] }> {
     return this.request<{ success: boolean; lessons: LessonItem[] }>(`/api/lessons?limit=${limit}`, {
@@ -609,21 +615,21 @@ export const api = {
   getMentorKeys(): MentorKeys {
     return {
       geminiApiKey:
-        localStorage.getItem("steve_gemini_api_key") ||
         localStorage.getItem("steve_gemini_key") ||
+        localStorage.getItem("steve_gemini_api_key") ||
         "",
       claudeApiKey:
+        localStorage.getItem("steve_claude_key") ||
         localStorage.getItem("steve_claude_api_key") ||
         localStorage.getItem("steve_anthropic_api_key") ||
-        localStorage.getItem("steve_claude_key") ||
         "",
       openAiApiKey:
-        localStorage.getItem("steve_openai_api_key") ||
         localStorage.getItem("steve_openai_key") ||
+        localStorage.getItem("steve_openai_api_key") ||
         "",
       deepseekApiKey:
-        localStorage.getItem("steve_deepseek_api_key") ||
         localStorage.getItem("steve_deepseek_key") ||
+        localStorage.getItem("steve_deepseek_api_key") ||
         "",
     };
   },

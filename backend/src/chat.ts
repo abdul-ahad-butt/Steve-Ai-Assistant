@@ -292,12 +292,21 @@ export async function askSteveStream(
  * Uses gemini-2.0-flash with fallback to gemini-1.5-flash.
  */
 async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Response | null> {
-  const contents = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
+  const filtered = messages.filter((m) => m.role !== "system");
+  if (filtered.length === 0) {
+    filtered.push({ role: "user", content: "Hello Steve" });
+  }
+
+  // Merge consecutive turns with same role to ensure Gemini API compliance
+  const contents: any[] = [];
+  for (const m of filtered) {
+    const role = m.role === "assistant" ? "model" : "user";
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += `\n\n${m.content}`;
+    } else {
+      contents.push({ role, parts: [{ text: m.content || " " }] });
+    }
+  }
 
   const systemInstruction = messages.find((m) => m.role === "system")?.content;
 
@@ -319,14 +328,17 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
       });
 
       if (res.ok && res.body) {
+        let buffer = "";
         const transform = new TransformStream({
           transform(chunk, controller) {
-            const text = new TextDecoder().decode(chunk);
-            const lines = text.split("\n");
+            buffer += new TextDecoder().decode(chunk, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() || "";
             for (const line of lines) {
-              if (line.startsWith("data:")) {
+              const trimmed = line.trim();
+              if (trimmed.startsWith("data:")) {
                 try {
-                  const parsed = JSON.parse(line.slice(5).trim());
+                  const parsed = JSON.parse(trimmed.slice(5).trim());
                   const delta = parsed.candidates?.[0]?.content?.parts?.[0]?.text;
                   if (delta) {
                     controller.enqueue(
@@ -338,6 +350,17 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
             }
           },
           flush(controller) {
+            if (buffer.trim().startsWith("data:")) {
+              try {
+                const parsed = JSON.parse(buffer.trim().slice(5).trim());
+                const delta = parsed.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (delta) {
+                  controller.enqueue(
+                    new TextEncoder().encode(`data: {"type":"token","content":${JSON.stringify(delta)}}\n\n`)
+                  );
+                }
+              } catch {}
+            }
             controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
           },
         });
@@ -349,11 +372,34 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
             "Access-Control-Allow-Origin": "*",
           },
         });
+      } else {
+        const errText = await res.text().catch(() => "");
+        console.warn(`[GEMINI] Stream model ${model} returned ${res.status}: ${errText}`);
       }
     } catch (err) {
       console.warn(`[GEMINI] Stream model ${model} error:`, err);
     }
   }
+
+  // Fallback: If SSE stream endpoint failed, call non-streaming generateGemini and stream result
+  try {
+    const fullText = await generateGemini(apiKey, messages);
+    if (fullText && fullText.trim()) {
+      return new Response(
+        `data: {"type":"token","content":${JSON.stringify(fullText)}}\n\ndata: [DONE]\n\n`,
+        {
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "Access-Control-Allow-Origin": "*",
+          },
+        }
+      );
+    }
+  } catch (genErr) {
+    console.warn("[GEMINI] Fallback non-stream generation error:", genErr);
+  }
+
   return null;
 }
 
@@ -362,12 +408,18 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
  * Uses gemini-2.0-flash with fallback to gemini-1.5-flash.
  */
 async function generateGemini(apiKey: string, messages: ChatMessage[], options?: SteveChatOptions): Promise<string> {
-  const contents = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
+  const filtered = messages.filter((m) => m.role !== "system");
+  if (filtered.length === 0) filtered.push({ role: "user", content: "Hello Steve" });
+
+  const contents: any[] = [];
+  for (const m of filtered) {
+    const role = m.role === "assistant" ? "model" : "user";
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += `\n\n${m.content}`;
+    } else {
+      contents.push({ role, parts: [{ text: m.content || " " }] });
+    }
+  }
 
   const systemInstruction = messages.find((m) => m.role === "system")?.content;
 
@@ -392,6 +444,9 @@ async function generateGemini(apiKey: string, messages: ChatMessage[], options?:
         const data: any = await res.json();
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (text && text.trim()) return text;
+      } else {
+        const errText = await res.text().catch(() => "");
+        console.warn(`[GEMINI] Model ${model} generation returned ${res.status}: ${errText}`);
       }
     } catch (err) {
       console.warn(`[GEMINI] Model ${model} generation error:`, err);
