@@ -362,7 +362,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`;
+      textareaRef.current.style.height = `${Math.max(48, Math.min(textareaRef.current.scrollHeight, 160))}px`;
     }
   }, [input]);
 
@@ -537,16 +537,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }
       );
 
-      const finalParsed = parseCoTContent(fullText || accumulated);
+      let fullContent = (fullText || accumulated).trim();
+      if (!fullContent) {
+        fullContent = "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
+      }
+
+      const finalParsed = parseCoTContent(fullContent);
 
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === asstMessageId
             ? {
                 ...msg,
-                content: fullText || accumulated,
+                content: fullContent,
                 thought: finalParsed.thought || msg.thought,
-                finalContent: finalParsed.final,
+                finalContent: finalParsed.final || fullContent,
                 latencyMs,
                 isStreaming: false,
               }
@@ -555,8 +560,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       );
 
       // Auto-speak response if enabled (filters out thought tags automatically)
-      if (autoRead && finalParsed.final) {
-        speak(finalParsed.final);
+      if (autoRead && (finalParsed.final || fullContent)) {
+        speak(finalParsed.final || fullContent);
       }
     } catch (err: unknown) {
       if ((err as Error)?.name === "AbortError") {
@@ -567,25 +572,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         );
       } else {
         const errMsg = err instanceof Error ? err.message : "Stream error occurred.";
-        const isConnectionError =
+        const isNetworkError =
+          errMsg.toLowerCase().includes("network") ||
+          errMsg.toLowerCase().includes("failed to fetch") ||
+          errMsg.toLowerCase().includes("load failed") ||
           errMsg.toLowerCase().includes("unreachable") ||
-          errMsg.toLowerCase().includes("failed") ||
-          errMsg.toLowerCase().includes("cannot reach") ||
           errMsg.toLowerCase().includes("offline") ||
-          errMsg.toLowerCase().includes("503");
+          errMsg.toLowerCase().includes("cannot reach");
 
-        const diagnosticText = isConnectionError
-          ? `⚠️ **Steve Engine Connection Alert**\n\n` +
-            `Unable to connect to your local Gemma model.\n\n` +
-            `**Root Cause:** Cloudflare's edge servers cannot reach \`127.0.0.1:8000\` on your home PC without an active Cloudflare Tunnel.\n\n` +
-            `**Resolution Steps:**\n` +
-            `1. Start local engine: \`python engine/app.py\`\n` +
-            `2. Start Cloudflare Tunnel in a separate terminal:\n` +
-            `   \`npx cloudflared tunnel --url http://127.0.0.1:8000\`\n` +
-            `3. Register tunnel URL in Worker secrets:\n` +
-            `   \`cd backend && npx wrangler secret put ENGINE_URL\`\n` +
-            `   *(Paste the \`https://xxxx.trycloudflare.com\` URL)*\n\n` +
-            `*(Click the 'Local Engine Offline' badge in the top bar to test connection)*`
+        const diagnosticText = isNetworkError
+          ? "Neural link connection failed. Please check your network or refresh the session."
           : `### ❌ Request Error\n\n${errMsg}`;
 
         setMessages((prev) =>
@@ -1279,8 +1275,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* Quick Action Chips (Seamless single-row horizontal scroll / flex-wrap) */}
         <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-          <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0">
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+          <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0 whitespace-nowrap">
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>Quick:</span>
           </span>
           {promptChips.map((prompt) => (
@@ -1326,7 +1322,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => {
               setInput(e.target.value);
               e.target.style.height = "auto";
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+              e.target.style.height = `${Math.max(48, Math.min(e.target.scrollHeight, 160))}px`;
             }}
             onKeyDown={handleKeyDown}
             placeholder={
@@ -1334,8 +1330,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ? "Listening to voice transcription..."
                 : "Instruct Steve, ask for code review, or show camera frame (Enter to send, Shift+Enter for newline)..."
             }
-            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-relaxed py-2 px-2 max-h-40 overflow-y-auto"
-            style={{ minHeight: "38px" }}
+            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-normal py-3 px-3 min-h-[48px] max-h-40 overflow-y-auto"
+            style={{ minHeight: "48px" }}
           />
 
           {/* Action Controls Right Dock */}

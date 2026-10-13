@@ -140,28 +140,38 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
   }, [isOpen]);
 
+  const isFillerNoise = (text: string): boolean => {
+    const clean = text.trim().toLowerCase().replace(/[.,!?;:]/g, "");
+    return clean.length < 3 || /^(uh|um|ah|hmm|er|oh|hey|huh|mhm|mm)$/i.test(clean);
+  };
+
   /**
    * Dispatches speech prompt to Steve's API engine and speaks answer.
    */
   const dispatchPromptToSteve = useCallback(
     async (promptText: string) => {
       const trimmed = promptText.trim();
-      if (!trimmed) return;
+      // Noise Gate: Ignore accidental filler noises or very short inputs
+      if (!trimmed || isFillerNoise(trimmed)) {
+        setLiveTranscript("");
+        return;
+      }
 
-      // Stop speech recognition and silence timer
+      // 1. Pause microphone & silence timer immediately while processing & speaking
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
-      }
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
       }
 
       setCallStatus("thinking");
       setLiveTranscript("");
       setLastUserSpeech(trimmed);
+
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+      }
 
       try {
         const history: ChatMessage[] = [
@@ -182,10 +192,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         let rawAnswer = response.reply || "Acknowledged. Operational checks confirmed.";
 
         // Clean out <thought> tags
-        const cleanAnswer = rawAnswer
-          .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-          .replace(/```[\s\S]*?```/gi, "I provided code on your screen.")
-          .trim();
+        const cleanAnswer =
+          rawAnswer
+            .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+            .replace(/```[\s\S]*?```/gi, "I provided code on your screen.")
+            .trim() ||
+          "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
 
         setSteveReplyText(cleanAnswer);
         setCallStatus("speaking");
@@ -195,19 +207,23 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           onMessageLogged(trimmed, cleanAnswer);
         }
 
-        // Vocalize Steve's male voice
+        // 2. Speak response; restart listening ONLY after Steve finishes vocalizing
         speakAsSteve(
           cleanAnswer,
           () => {
             setCallStatus("speaking");
           },
           () => {
-            // Finished speaking: resume listening if not muted
+            // Finished speaking: resume listening ONLY after Steve finishes
             setCallStatus("listening");
             if (!isMutedRef.current && recognitionRef.current) {
-              try {
-                recognitionRef.current.start();
-              } catch {}
+              setTimeout(() => {
+                if (callStatusRef.current === "listening" && !isMutedRef.current) {
+                  try {
+                    recognitionRef.current.start();
+                  } catch {}
+                }
+              }, 120);
             }
           },
           voiceProfile
@@ -223,9 +239,13 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           () => {
             setCallStatus("listening");
             if (!isMutedRef.current && recognitionRef.current) {
-              try {
-                recognitionRef.current.start();
-              } catch {}
+              setTimeout(() => {
+                if (callStatusRef.current === "listening" && !isMutedRef.current) {
+                  try {
+                    recognitionRef.current.start();
+                  } catch {}
+                }
+              }, 120);
             }
           },
           voiceProfile
@@ -280,19 +300,27 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       }
 
       const currentText = (finalSpeech || interim).trim();
-      if (currentText) {
-        setLiveTranscript(currentText);
 
-        // Reset silence timer on every new speech token
+      // Noise gate: Ignore filler noises ("Uh", "Um", coughing, < 3 chars)
+      if (isFillerNoise(currentText)) {
         if (silenceTimerRef.current) {
           clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = null;
         }
-
-        // Automatic dispatch when user stops speaking for 1.2 seconds
-        silenceTimerRef.current = setTimeout(() => {
-          dispatchPromptToSteve(currentText);
-        }, 1200);
+        return;
       }
+
+      setLiveTranscript(currentText);
+
+      // Reset silence timer on every new speech token
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+      }
+
+      // Automatic dispatch when user stops speaking for 1.2 seconds
+      silenceTimerRef.current = setTimeout(() => {
+        dispatchPromptToSteve(currentText);
+      }, 1200);
     };
 
     recognition.onerror = (event: any) => {
@@ -302,7 +330,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
 
     recognition.onend = () => {
-      // Auto-restart recognition if we are in listening mode and not muted
+      // Auto-restart recognition ONLY if we are actively in listening mode and not muted
       if (
         callStatusRef.current === "listening" &&
         !isMutedRef.current &&

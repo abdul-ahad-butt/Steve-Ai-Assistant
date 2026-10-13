@@ -132,8 +132,11 @@ export async function askSteve(
   }
 
   // 5. Built-in Edge Synthesis (Never 503)
-  const defaultReply = generateEdgeFallbackReply(options.messages);
-  return { text: defaultReply, latencyMs: Date.now() - startTime };
+  let replyText = generateEdgeFallbackReply(options.messages);
+  if (!replyText || replyText.trim() === "") {
+    replyText = "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
+  }
+  return { text: replyText, latencyMs: Date.now() - startTime };
 }
 
 /**
@@ -403,7 +406,10 @@ async function generateOpenAI(apiKey: string, messages: ChatMessage[], options: 
  * Guarantees a conversational, lightning-fast response (<50ms) with ZERO 503s.
  */
 function createSyntheticEdgeStream(messages: ChatMessage[]): Response {
-  const reply = generateEdgeFallbackReply(messages);
+  let reply = generateEdgeFallbackReply(messages);
+  if (!reply || reply.trim() === "") {
+    reply = "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
+  }
   const words = reply.split(" ");
 
   const stream = new ReadableStream({

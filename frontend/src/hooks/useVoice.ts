@@ -126,6 +126,21 @@ export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male
   return candidatePool[0] || voices[0];
 }
 
+let currentUtterance: SpeechSynthesisUtterance | null = null;
+
+export function stopSpeaking() {
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    if (currentUtterance || window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel();
+    }
+    currentUtterance = null;
+  }
+}
+
+export function getCurrentUtterance(): SpeechSynthesisUtterance | null {
+  return currentUtterance;
+}
+
 /**
  * Vocalize text as Steve with male voice tuning, pitch adjustment, and Markdown cleanup.
  */
@@ -135,56 +150,77 @@ export function speakAsSteve(
   onEnd?: () => void,
   profile?: VoiceProfile | string
 ) {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    onEnd?.();
+    return;
+  }
 
   // Clean out markdown symbols, code blocks, and <thought> tags before vocalizing
   const cleanText = text
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-    .replace(/```[\s\S]*?```/gi, "Code snippet provided on screen.")
+    .replace(/```[\s\S]*?```/gi, "Code snippet omitted.")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/[*#_~>]/g, "")
+    .replace(/[*#_`~>]/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // clean links [text](url) -> text
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!cleanText) return;
-
-  try {
-    window.speechSynthesis.cancel(); // Cancel any ongoing speech
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    const activeProfile =
-      profile ||
-      (typeof window !== "undefined"
-        ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
-        : "natural_male");
-
-    const maleVoice = getSteveMaleVoice(activeProfile);
-    if (maleVoice) {
-      utterance.voice = maleVoice;
-    }
-
-    // Voice acoustic parameters matching crisp, professional reference
-    if (activeProfile === "deep_male") {
-      utterance.pitch = 0.82; // Lower, deeper male resonance
-      utterance.rate = 1.0;
-    } else {
-      utterance.pitch = 0.95; // Calm, authoritative male tone
-      utterance.rate = 1.02;  // Natural conversational tempo
-    }
-
-    utterance.onstart = () => onStart?.();
-    utterance.onend = () => onEnd?.();
-    utterance.onerror = (e) => {
-      console.warn("[VOICE] Speech synthesis error/interrupted:", e);
-      onEnd?.();
-    };
-
-    window.speechSynthesis.speak(utterance);
-  } catch (err) {
-    console.error("[VOICE] Failed to speak as Steve:", err);
+  if (!cleanText) {
     onEnd?.();
+    return;
   }
+
+  // Safely reset without triggering race conditions
+  window.speechSynthesis.cancel();
+
+  // Short 60ms delay to let the browser audio pipeline clear
+  setTimeout(() => {
+    try {
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      currentUtterance = utterance;
+
+      const activeProfile =
+        profile ||
+        (typeof window !== "undefined"
+          ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
+          : "natural_male");
+
+      const maleVoice = getSteveMaleVoice(activeProfile);
+      if (maleVoice) {
+        utterance.voice = maleVoice;
+      }
+
+      // Voice acoustic parameters matching crisp, professional reference
+      if (activeProfile === "deep_male") {
+        utterance.pitch = 0.85; // Lower, deeper male resonance
+        utterance.rate = 1.0;
+      } else {
+        utterance.pitch = 0.95; // Calm, authoritative male tone
+        utterance.rate = 1.0;   // Natural conversational tempo
+      }
+
+      utterance.onstart = () => {
+        onStart?.();
+      };
+
+      utterance.onend = () => {
+        currentUtterance = null;
+        onEnd?.();
+      };
+
+      utterance.onerror = (e) => {
+        // Ignore user-initiated cancels or pipeline flush interruptions
+        if (e.error === "interrupted" || e.error === "canceled") return;
+        console.warn("Speech synthesis error:", e);
+        onEnd?.();
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch (err) {
+      console.warn("Failed to vocalize as Steve:", err);
+      onEnd?.();
+    }
+  }, 60);
 }
 
 export function useVoice(onTranscriptReceived?: (text: string) => void) {
@@ -324,6 +360,14 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     (rawText: string) => {
       if (!hasTTSSupport || typeof window === "undefined" || !autoRead) return;
 
+      // Ensure half-duplex switching: pause microphone before vocalizing
+      if (recognitionRef.current && isListening) {
+        try {
+          recognitionRef.current.stop();
+          setIsListening(false);
+        } catch {}
+      }
+
       speakAsSteve(
         rawText,
         () => setIsSpeaking(true),
@@ -331,14 +375,12 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         voiceProfile
       );
     },
-    [hasTTSSupport, autoRead, voiceProfile]
+    [hasTTSSupport, autoRead, voiceProfile, isListening]
   );
 
-  const stopSpeaking = useCallback(() => {
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-    }
+  const stopSpeakingHandler = useCallback(() => {
+    stopSpeaking();
+    setIsSpeaking(false);
   }, []);
 
   const toggleAutoRead = useCallback(() => {
@@ -375,7 +417,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     stopListening,
     toggleListening,
     speak,
-    stopSpeaking,
+    stopSpeaking: stopSpeakingHandler,
     toggleAutoRead,
   };
 }
