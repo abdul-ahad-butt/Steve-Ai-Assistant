@@ -480,66 +480,62 @@ async function buildEnhancedSteveDirective(
   userSystemOverride?: string
 ): Promise<{ systemPrompt: string; recalledMemories: any[]; lessonCount: number }> {
   let basePrompt = userSystemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  let learnedContext = "";
   let recalledMemories: any[] = [];
   let lessonCount = 0;
 
   if (db) {
     try {
-      // 1. Check active self-improvement prompt if no manual override
-      if (!userSystemOverride?.trim()) {
-        const selfService = new SelfImprovementService(db);
-        const activePrompt = await selfService.getActivePrompt();
-        if (activePrompt?.prompt_text) {
-          basePrompt = activePrompt.prompt_text;
-        }
-      }
-
-      // 2. Fetch latest distilled lessons from D1
+      // 1. Fetch latest lessons from D1
       const lsnRes = await db
         .prepare(
-          "SELECT directive, insight, success_pattern, task_query, what_worked, what_to_do_differently FROM lessons ORDER BY created_at DESC LIMIT 5"
+          "SELECT directive, insight, success_pattern, failure_modes, what_failed, what_worked, what_to_do_differently, task_query FROM lessons ORDER BY created_at DESC LIMIT 5"
         )
         .all();
       if (lsnRes?.results && lsnRes.results.length > 0) {
         lessonCount = lsnRes.results.length;
-        const lessonsSummary = lsnRes.results
-          .map(
-            (l: any) =>
-              `• [Topic: ${l.directive || l.task_query}]\n  Insight: ${l.insight || l.what_worked}\n  Pattern: ${l.success_pattern || l.what_to_do_differently || "Standard execution"}`
-          )
-          .join("\n\n");
-        basePrompt += `\n\n[STEVE'S ACTIVE D1 PERSISTENT KNOWLEDGE BASE]\nDISTILLED MASTER LESSONS (${lsnRes.results.length} active):\n${lessonsSummary}`;
+        learnedContext += "\n\n### STEVE'S ACQUIRED D1 MASTER LESSONS (APPLY THESE IN YOUR ANSWER):\n" +
+          lsnRes.results
+            .map((l: any, i: number) =>
+              `[Lesson ${i + 1}: ${l.directive || l.task_query}]\n` +
+              `Core Axioms / Insights: ${l.insight || l.what_worked}\n` +
+              `Production Success Pattern: ${l.success_pattern || l.what_to_do_differently || "Standard execution"}\n` +
+              `Pitfalls to avoid: ${l.failure_modes || l.what_failed || "None"}`
+            )
+            .join("\n\n");
       }
 
-      // 3. Fetch latest autonomous mentor training sessions from D1
+      // 2. Fetch latest autonomous mentor training sessions from D1
       const trainRes = await db
         .prepare(
           "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
         )
         .all();
       if (trainRes?.results && trainRes.results.length > 0) {
-        const trainSummary = trainRes.results
-          .map(
-            (t: any) =>
-              `• [Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\n  Key Axioms: ${t.key_axioms}\n  Synthesis: ${t.dialogue_summary}`
-          )
-          .join("\n\n");
-        basePrompt += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
+        learnedContext += "\n\n### RECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n" +
+          trainRes.results
+            .map((t: any, i: number) =>
+              `[Session ${i + 1} with ${t.mentor_used} on "${t.topic}"]\n` +
+              `Key Axioms: ${t.key_axioms}\n` +
+              `Synthesis: ${t.dialogue_summary}`
+            )
+            .join("\n\n");
       }
 
-      // 4. Recall contextual semantic/keyword memories from D1
+      // 3. Recall contextual semantic/keyword memories from D1
       const memService = new MemoryService(db, kv);
       const recallRes = await memService.recall(userMessage, 5);
       recalledMemories = recallRes.memories || [];
       if (recallRes.formattedContext) {
-        basePrompt += `\n\nRECALLED D1 CONTEXTUAL MEMORIES (${recalledMemories.length} active):\n${recallRes.formattedContext}`;
+        learnedContext += `\n\n### PERSISTENT LONG-TERM MEMORIES:\n${recallRes.formattedContext}`;
       }
     } catch (err) {
       console.warn("[D1-ENHANCEMENT] Error attaching D1 persistent memory:", err);
     }
   }
 
-  return { systemPrompt: basePrompt, recalledMemories, lessonCount };
+  const systemPrompt = `${basePrompt}${learnedContext}`;
+  return { systemPrompt, recalledMemories, lessonCount };
 }
 
 app.post("/api/chat", requireAuth, async (c) => {
@@ -550,6 +546,49 @@ app.post("/api/chat", requireAuth, async (c) => {
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return c.json({ error: "Invalid messages array provided" }, 400);
     }
+
+    // Extract mentor/AI API keys from body, headers, escalationConfig, and env
+    let headerKeys: any = {};
+    const headerRaw = c.req.header("x-mentor-keys") || c.req.header("X-Mentor-Keys");
+    if (headerRaw) {
+      try {
+        headerKeys = JSON.parse(headerRaw);
+      } catch {}
+    }
+
+    const geminiKey =
+      body.geminiKey ||
+      body.geminiApiKey ||
+      body.mentorKeys?.geminiApiKey ||
+      headerKeys.geminiApiKey ||
+      headerKeys.gemini ||
+      c.req.header("x-gemini-key") ||
+      c.env.GEMINI_API_KEY ||
+      c.env.GOOGLE_API_KEY ||
+      "";
+
+    const claudeKey =
+      body.claudeKey ||
+      body.claudeApiKey ||
+      body.mentorKeys?.claudeApiKey ||
+      headerKeys.claudeApiKey ||
+      headerKeys.claude ||
+      c.req.header("x-claude-key") ||
+      c.req.header("x-anthropic-key") ||
+      escalationConfig?.anthropicApiKey ||
+      c.env.ANTHROPIC_API_KEY ||
+      "";
+
+    const openaiKey =
+      body.openaiKey ||
+      body.openAiApiKey ||
+      body.mentorKeys?.openAiApiKey ||
+      headerKeys.openAiApiKey ||
+      headerKeys.openai ||
+      escalationConfig?.openaiApiKey ||
+      c.env.OPENAI_API_KEY ||
+      c.env.GROQ_API_KEY ||
+      "";
 
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const latestMsg = messages[messages.length - 1]?.content || "";
@@ -563,9 +602,17 @@ app.post("/api/chat", requireAuth, async (c) => {
     const effectiveEscalationConfig = {
       allowEscalation:
         escalationConfig?.allowEscalation ??
-        (c.env.ALLOW_FRONTIER_ESCALATION === "true" || c.env.ALLOW_FRONTIER_ESCALATION === true),
-      anthropicApiKey: escalationConfig?.anthropicApiKey || c.env.ANTHROPIC_API_KEY || "",
-      openaiApiKey: escalationConfig?.openaiApiKey || c.env.OPENAI_API_KEY || "",
+        Boolean(claudeKey || openaiKey || c.env.ALLOW_FRONTIER_ESCALATION === "true"),
+      anthropicApiKey: claudeKey,
+      openaiApiKey: openaiKey,
+    };
+
+    const effectiveEnv = {
+      ...c.env,
+      GEMINI_API_KEY: geminiKey || c.env.GEMINI_API_KEY,
+      GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
+      ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
+      OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
@@ -577,9 +624,12 @@ app.post("/api/chat", requireAuth, async (c) => {
         temperature,
         maxTokens,
         image,
+        geminiKey,
+        claudeKey,
+        openaiKey,
         escalationConfig: effectiveEscalationConfig,
       },
-      c.env
+      effectiveEnv
     );
 
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
@@ -588,7 +638,11 @@ app.post("/api/chat", requireAuth, async (c) => {
       reply: result.text,
       latencyMs: result.latencyMs,
       usage: result.usage,
-      model: "Steve Edge AI (Gemma/Llama)",
+      model: geminiKey
+        ? "Google Gemini (gemini-2.0-flash)"
+        : claudeKey
+        ? "Anthropic Claude (claude-3-5-sonnet)"
+        : "Steve Edge AI (Gemma/Llama)",
       recalledMemories: recalledMemories.length,
       lessonCount,
       memories: recalledMemories.map((m: any) => ({
@@ -613,6 +667,49 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       return c.json({ error: "Invalid messages array provided" }, 400);
     }
 
+    // Extract mentor/AI API keys from body, headers, escalationConfig, and env
+    let headerKeys: any = {};
+    const headerRaw = c.req.header("x-mentor-keys") || c.req.header("X-Mentor-Keys");
+    if (headerRaw) {
+      try {
+        headerKeys = JSON.parse(headerRaw);
+      } catch {}
+    }
+
+    const geminiKey =
+      body.geminiKey ||
+      body.geminiApiKey ||
+      body.mentorKeys?.geminiApiKey ||
+      headerKeys.geminiApiKey ||
+      headerKeys.gemini ||
+      c.req.header("x-gemini-key") ||
+      c.env.GEMINI_API_KEY ||
+      c.env.GOOGLE_API_KEY ||
+      "";
+
+    const claudeKey =
+      body.claudeKey ||
+      body.claudeApiKey ||
+      body.mentorKeys?.claudeApiKey ||
+      headerKeys.claudeApiKey ||
+      headerKeys.claude ||
+      c.req.header("x-claude-key") ||
+      c.req.header("x-anthropic-key") ||
+      escalationConfig?.anthropicApiKey ||
+      c.env.ANTHROPIC_API_KEY ||
+      "";
+
+    const openaiKey =
+      body.openaiKey ||
+      body.openAiApiKey ||
+      body.mentorKeys?.openAiApiKey ||
+      headerKeys.openAiApiKey ||
+      headerKeys.openai ||
+      escalationConfig?.openaiApiKey ||
+      c.env.OPENAI_API_KEY ||
+      c.env.GROQ_API_KEY ||
+      "";
+
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const latestMsg = messages[messages.length - 1]?.content || "";
     const { systemPrompt } = await buildEnhancedSteveDirective(
@@ -625,9 +722,17 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
     const effectiveEscalationConfig = {
       allowEscalation:
         escalationConfig?.allowEscalation ??
-        (c.env.ALLOW_FRONTIER_ESCALATION === "true" || c.env.ALLOW_FRONTIER_ESCALATION === true),
-      anthropicApiKey: escalationConfig?.anthropicApiKey || c.env.ANTHROPIC_API_KEY || "",
-      openaiApiKey: escalationConfig?.openaiApiKey || c.env.OPENAI_API_KEY || "",
+        Boolean(claudeKey || openaiKey || c.env.ALLOW_FRONTIER_ESCALATION === "true"),
+      anthropicApiKey: claudeKey,
+      openaiApiKey: openaiKey,
+    };
+
+    const effectiveEnv = {
+      ...c.env,
+      GEMINI_API_KEY: geminiKey || c.env.GEMINI_API_KEY,
+      GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
+      ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
+      OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
@@ -639,9 +744,12 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
         temperature,
         maxTokens,
         image,
+        geminiKey,
+        claudeKey,
+        openaiKey,
         escalationConfig: effectiveEscalationConfig,
       },
-      c.env
+      effectiveEnv
     );
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);

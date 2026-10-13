@@ -17,6 +17,10 @@ export interface SteveChatOptions {
   maxTokens?: number;
   stream?: boolean;
   image?: string;
+  geminiKey?: string;
+  claudeKey?: string;
+  openaiKey?: string;
+  deepseekKey?: string;
   escalationConfig?: EscalationConfig;
 }
 

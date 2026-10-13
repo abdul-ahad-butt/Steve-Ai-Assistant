@@ -189,7 +189,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
         // Call /api/chat
         const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512);
-        let rawAnswer = response.reply || "Acknowledged. Operational checks confirmed.";
+        let rawAnswer = response.reply || "Operational checks confirmed. Ready for your directive.";
 
         // Clean out <thought> tags
         const cleanAnswer =

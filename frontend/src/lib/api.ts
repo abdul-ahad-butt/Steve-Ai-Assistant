@@ -252,17 +252,50 @@ export const api = {
     messages: ChatMessage[],
     systemOverride?: string,
     temperature = 0.7,
-    maxTokens = 1024,
+    maxTokens = 2048,
     image?: string
   ): Promise<ChatResponse> {
+    const geminiKey =
+      localStorage.getItem("steve_gemini_api_key") ||
+      localStorage.getItem("steve_gemini_key") ||
+      "";
+    const claudeKey =
+      localStorage.getItem("steve_claude_api_key") ||
+      localStorage.getItem("steve_anthropic_api_key") ||
+      localStorage.getItem("steve_claude_key") ||
+      "";
+    const openaiKey =
+      localStorage.getItem("steve_openai_api_key") ||
+      localStorage.getItem("steve_openai_key") ||
+      "";
+    const deepseekKey =
+      localStorage.getItem("steve_deepseek_api_key") ||
+      localStorage.getItem("steve_deepseek_key") ||
+      "";
+
+    const mentorKeys = {
+      geminiApiKey: geminiKey,
+      claudeApiKey: claudeKey,
+      openAiApiKey: openaiKey,
+      deepseekApiKey: deepseekKey,
+    };
+
     return this.request<ChatResponse>("/api/chat", {
       method: "POST",
+      headers: {
+        "x-mentor-keys": JSON.stringify(mentorKeys),
+      },
       body: JSON.stringify({
         messages,
         systemOverride,
         temperature,
         maxTokens,
         image,
+        geminiKey,
+        claudeKey,
+        openaiKey,
+        deepseekKey,
+        mentorKeys,
       }),
     });
   },
@@ -286,8 +319,34 @@ export const api = {
     const startTime = Date.now();
     const token = this.getToken();
 
+    const geminiKey =
+      localStorage.getItem("steve_gemini_api_key") ||
+      localStorage.getItem("steve_gemini_key") ||
+      "";
+    const claudeKey =
+      localStorage.getItem("steve_claude_api_key") ||
+      localStorage.getItem("steve_anthropic_api_key") ||
+      localStorage.getItem("steve_claude_key") ||
+      "";
+    const openaiKey =
+      localStorage.getItem("steve_openai_api_key") ||
+      localStorage.getItem("steve_openai_key") ||
+      "";
+    const deepseekKey =
+      localStorage.getItem("steve_deepseek_api_key") ||
+      localStorage.getItem("steve_deepseek_key") ||
+      "";
+
+    const mentorKeys = {
+      geminiApiKey: geminiKey,
+      claudeApiKey: claudeKey,
+      openAiApiKey: openaiKey,
+      deepseekApiKey: deepseekKey,
+    };
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      "x-mentor-keys": JSON.stringify(mentorKeys),
     };
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
@@ -300,9 +359,19 @@ export const api = {
         messages,
         systemOverride: options.systemOverride,
         temperature: options.temperature ?? 0.7,
-        maxTokens: options.maxTokens ?? 1024,
+        maxTokens: options.maxTokens ?? 2048,
         image: options.image,
-        escalationConfig: options.escalationConfig,
+        geminiKey,
+        claudeKey,
+        openaiKey,
+        deepseekKey,
+        mentorKeys,
+        escalationConfig: {
+          allowEscalation: Boolean(claudeKey || openaiKey),
+          anthropicApiKey: claudeKey,
+          openaiApiKey: openaiKey,
+          ...options.escalationConfig,
+        },
       }),
       signal: options.signal,
     });
@@ -778,6 +847,17 @@ export interface WorkspaceAuditItem {
   details?: string;
   ip_address?: string;
   created_at: string;
+}
+
+export async function sendChatToSteve(message: string): Promise<string> {
+  const res = await api.sendChatMessage(
+    [{ role: "user", content: message }],
+    undefined,
+    0.7,
+    2048
+  );
+
+  return res.reply;
 }
 
 
