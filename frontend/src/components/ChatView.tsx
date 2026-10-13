@@ -851,7 +851,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="bg-cyber-900/95 border-b border-cyber-border p-4 px-6 animate-fade-in z-20 flex-shrink-0">
           <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-mono text-slate-400 mb-1 flex items-center justify-between">
+              <label className="flex items-center justify-between text-xs font-mono text-slate-400 mb-1">
                 <span>Model Temperature</span>
                 <span className="text-cyan-400">{temperature.toFixed(2)}</span>
               </label>
@@ -868,7 +868,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-mono text-slate-400 mb-1 flex items-center justify-between">
+              <label className="flex items-center justify-between text-xs font-mono text-slate-400 mb-1">
                 <span>Web Access</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${webAccess ? "text-emerald-400 bg-emerald-950/60 border-emerald-500/30" : "text-slate-400 bg-slate-900 border-slate-700"}`}>
                   {webAccess ? "ENABLED" : "OFFLINE"}

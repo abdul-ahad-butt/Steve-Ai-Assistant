@@ -36,15 +36,15 @@
 /* Glassmorphism Classes */
 .glass-panel {
   background: rgba(10, 15, 29, 0.75);
-  backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   border: 1px solid rgba(31, 46, 77, 0.7);
 }
 
 .glass-panel-subtle {
   background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border: 1px solid rgba(31, 46, 77, 0.5);
 }
 
