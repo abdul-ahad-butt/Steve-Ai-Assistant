@@ -3,7 +3,6 @@ import {
   BookOpen,
   Search,
   RefreshCw,
-  Lightbulb,
   CheckCircle2,
   AlertTriangle,
   TrendingUp,
@@ -12,9 +11,17 @@ import {
   GraduationCap,
   Zap,
   Database,
+  Brain,
+  Code2,
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Check,
+  Play,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { LessonItem, DistillResponse } from "../lib/api";
+import type { LessonItem, DistillResponse, TrainingSession } from "../lib/api";
 
 const PRESET_TOPICS = [
   "Zero-Trust Network Architecture",
@@ -30,6 +37,30 @@ export const LessonsTab: React.FC = () => {
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // Autonomous Daily Training Engine State
+  const [trainingSessions, setTrainingSessions] = useState<TrainingSession[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(true);
+  const [autonomousRunning, setAutonomousRunning] = useState(false);
+  const [autonomousStep, setAutonomousStep] = useState<string | null>(null);
+  const [autonomousSuccess, setAutonomousSuccess] = useState<string | null>(null);
+  const [autonomousError, setAutonomousError] = useState<string | null>(null);
+  const [expandedSessionCode, setExpandedSessionCode] = useState<string | null>(null);
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+
+  // Mentor Keys Presence (live updated)
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => {
+    return Boolean(localStorage.getItem("steve_gemini_api_key")?.trim());
+  });
+  const [hasClaudeKey, setHasClaudeKey] = useState<boolean>(() => {
+    return Boolean(
+      (
+        localStorage.getItem("steve_claude_api_key") ||
+        localStorage.getItem("steve_anthropic_api_key") ||
+        ""
+      ).trim()
+    );
+  });
+
   // AI Mentor Distillation Studio State
   const [studyTopic, setStudyTopic] = useState("");
   const [selectedTeachers, setSelectedTeachers] = useState<string[]>([
@@ -43,19 +74,34 @@ export const LessonsTab: React.FC = () => {
   const [distillSuccess, setDistillSuccess] = useState<string | null>(null);
   const [distillError, setDistillError] = useState<string | null>(null);
 
-  const toggleTeacher = (teacher: string) => {
-    setSelectedTeachers((prev) => {
-      if (prev.includes(teacher)) {
-        if (prev.length === 1) return prev; // Keep at least one
-        return prev.filter((t) => t !== teacher);
-      } else {
-        return [...prev, teacher];
-      }
-    });
-  };
+  // Listen for settings modal key updates
+  useEffect(() => {
+    const handleKeysChanged = () => {
+      setHasGeminiKey(Boolean(localStorage.getItem("steve_gemini_api_key")?.trim()));
+      setHasClaudeKey(
+        Boolean(
+          (
+            localStorage.getItem("steve_claude_api_key") ||
+            localStorage.getItem("steve_anthropic_api_key") ||
+            ""
+          ).trim()
+        )
+      );
+    };
+    window.addEventListener("steve:mentor-keys-changed", handleKeysChanged);
+    return () => window.removeEventListener("steve:mentor-keys-changed", handleKeysChanged);
+  }, []);
 
-  const selectAllTeachers = () => {
-    setSelectedTeachers(["gemini", "claude", "deepseek", "openai"]);
+  const fetchTrainingSessions = async () => {
+    setLoadingSessions(true);
+    try {
+      const data = await api.getTrainingSessions();
+      setTrainingSessions(Array.isArray(data) ? data : []);
+    } catch (err: unknown) {
+      console.warn("Could not load training sessions:", err);
+    } finally {
+      setLoadingSessions(false);
+    }
   };
 
   const fetchLessons = async () => {
@@ -74,7 +120,79 @@ export const LessonsTab: React.FC = () => {
 
   useEffect(() => {
     fetchLessons();
+    fetchTrainingSessions();
   }, []);
+
+  const handleTriggerAutonomousStudy = async () => {
+    setAutonomousRunning(true);
+    setAutonomousError(null);
+    setAutonomousSuccess(null);
+    setAutonomousStep("Selecting curriculum domain from CS / Cyber defense catalog...");
+
+    const timer1 = setTimeout(() => {
+      setAutonomousStep("Initiating Socratic technical dialogue with Mentor AI...");
+    }, 1200);
+
+    const timer2 = setTimeout(() => {
+      setAutonomousStep("Synthesizing architectural invariants & production code patterns...");
+    }, 2800);
+
+    const timer3 = setTimeout(() => {
+      setAutonomousStep("Committing memory cards & session logs into Cloudflare D1...");
+    }, 4500);
+
+    try {
+      const res = await api.runAutonomousTraining();
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      clearTimeout(timer3);
+
+      if (res.success) {
+        setAutonomousSuccess(
+          `Autonomous Study Session Completed! Steve engaged ${res.mentor} on "${res.topic}". Newly acquired axioms and memory cards were committed directly to D1.`
+        );
+        if (res.session) {
+          setTrainingSessions((prev) => [res.session!, ...prev.filter((s) => s.id !== res.session!.id)]);
+        } else {
+          await fetchTrainingSessions();
+        }
+        // Also refresh lessons table
+        await fetchLessons();
+      } else {
+        throw new Error(res.error || "Study session failed to return success status.");
+      }
+    } catch (err: unknown) {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      clearTimeout(timer3);
+      const msg = err instanceof Error ? err.message : String(err);
+      setAutonomousError(`Autonomous study interrupted: ${msg}`);
+    } finally {
+      setAutonomousRunning(false);
+      setAutonomousStep(null);
+    }
+  };
+
+  const handleCopyCode = (id: string, code: string) => {
+    navigator.clipboard.writeText(code);
+    setCopiedCodeId(id);
+    setTimeout(() => setCopiedCodeId(null), 2000);
+  };
+
+  const toggleTeacher = (teacher: string) => {
+    setSelectedTeachers((prev) => {
+      if (prev.includes(teacher)) {
+        if (prev.length === 1) return prev; // Keep at least one
+        return prev.filter((t) => t !== teacher);
+      } else {
+        return [...prev, teacher];
+      }
+    });
+  };
+
+  const selectAllTeachers = () => {
+    setSelectedTeachers(["gemini", "claude", "deepseek", "openai"]);
+  };
 
   const handleStartDistillation = async (topicToUse?: string) => {
     const targetTopic = (topicToUse || studyTopic).trim();
@@ -116,7 +234,6 @@ export const LessonsTab: React.FC = () => {
           `Mastery Distilled: "${res.topic}" committed to D1 (+${res.training_pairs_count} synthetic training pairs for local Gemma LoRA dataset)!`
         );
         setStudyTopic("");
-        // Prepend new lesson directly to active list
         setLessons((prev) => [res.lesson, ...prev.filter((l) => l.id !== res.lesson.id)]);
       } else {
         throw new Error("Distillation did not return a valid lesson payload.");
@@ -148,42 +265,55 @@ export const LessonsTab: React.FC = () => {
           <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/5 rounded-full blur-3xl -z-10 pointer-events-none" />
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center space-x-3">
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/20 to-purple-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan">
-                <GraduationCap className="w-6 h-6" />
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/20 via-purple-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan">
+                <Brain className="w-6 h-6" />
               </div>
               <div>
                 <h1 className="text-xl font-bold font-mono tracking-wide text-white flex items-center gap-2">
-                  AUTONOMOUS REFLECTION & AI MENTOR HUB
+                  AUTONOMOUS SELF-TRAINING & MENTOR ENGINE
                   <span className="text-xs font-mono font-normal px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40 text-cyan-300">
-                    Phase 9 Distillation
+                    Socratic Distillation
                   </span>
                 </h1>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Steve queries external frontier models in the background to distill elite reasoning into local D1 lessons and fine-tuning datasets.
+                  Steve runs daily autonomous study sessions via Cloudflare Cron Triggers, questioning configured Mentor AIs (Gemini & Claude) and ingesting axioms into D1 memory.
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              onClick={fetchLessons}
-              disabled={loading}
+              onClick={() => {
+                fetchLessons();
+                fetchTrainingSessions();
+              }}
+              disabled={loading || loadingSessions}
               className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-cyber-900 border border-cyber-border text-xs font-mono text-slate-300 hover:text-white hover:border-cyan-500/40 transition-colors cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-cyan-400" : ""}`} />
-              <span>Refresh Lessons</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingSessions ? "animate-spin text-cyan-400" : ""}`} />
+              <span>Sync All Lessons</span>
             </button>
           </div>
 
           {/* Quick Metrics */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-6 pt-6 border-t border-cyber-border/60">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mt-6 pt-6 border-t border-cyber-border/60">
             <div className="bg-cyber-900/60 p-3.5 rounded-xl border border-cyber-border/80 flex items-center space-x-3">
               <div className="w-9 h-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-                <Lightbulb className="w-4 h-4" />
+                <GraduationCap className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 font-mono">RECORDED LESSONS</div>
-                <div className="text-lg font-bold font-mono text-white">{lessons.length}</div>
+                <div className="text-[11px] text-slate-400 font-mono">AUTONOMOUS SESSIONS</div>
+                <div className="text-lg font-bold font-mono text-white">{trainingSessions.length}</div>
+              </div>
+            </div>
+
+            <div className="bg-cyber-900/60 p-3.5 rounded-xl border border-cyber-border/80 flex items-center space-x-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400 font-mono">SCHEDULED CRON</div>
+                <div className="text-sm font-bold font-mono text-emerald-300">03:00 UTC (Daily)</div>
               </div>
             </div>
 
@@ -192,24 +322,311 @@ export const LessonsTab: React.FC = () => {
                 <Zap className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 font-mono">AI MENTORS INTEGRATION</div>
-                <div className="text-lg font-bold font-mono text-purple-300">Gemini, Claude, DeepSeek, OpenAI</div>
+                <div className="text-[11px] text-slate-400 font-mono">ACTIVE MENTORS</div>
+                <div className="text-sm font-bold font-mono text-purple-300">
+                  {hasGeminiKey && hasClaudeKey
+                    ? "Gemini + Claude"
+                    : hasGeminiKey
+                    ? "Google Gemini 2.0"
+                    : hasClaudeKey
+                    ? "Anthropic Claude"
+                    : "Workers AI Edge"}
+                </div>
               </div>
             </div>
 
             <div className="bg-cyber-900/60 p-3.5 rounded-xl border border-cyber-border/80 flex items-center space-x-3">
-              <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <div className="w-9 h-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
                 <Database className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 font-mono">LOCAL TRAINING DATASET</div>
-                <div className="text-lg font-bold font-mono text-emerald-300">train_dataset.jsonl (Active)</div>
+                <div className="text-[11px] text-slate-400 font-mono">D1 MEMORY INGEST</div>
+                <div className="text-lg font-bold font-mono text-cyan-300">{lessons.length} Cards</div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* AI Mentor Knowledge Distillation & Training Studio */}
+        {/* ========================================================================= */}
+        {/* AUTONOMOUS LEARNING STATUS CARD & MANUAL TRIGGER                          */}
+        {/* ========================================================================= */}
+        <div className="glass-panel p-6 rounded-2xl border border-cyan-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-cyan-950/25 via-cyber-900/90 to-purple-950/25 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                <h2 className="text-sm font-bold font-mono text-white uppercase tracking-wider flex items-center gap-2">
+                  <span>Autonomous Daily AI Mentor Self-Training Engine</span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px]">
+                    CRON ACTIVE
+                  </span>
+                </h2>
+              </div>
+              <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
+                Steve executes an autonomous Socratic inquiry loop in the background every night at <span className="text-cyan-300 font-mono font-semibold">03:00 UTC</span> via Cloudflare Worker Cron Triggers. He challenges Mentor AIs on core systems architecture and persists synthesized axioms directly into D1 memory.
+              </p>
+            </div>
+
+            {/* Manual Trigger Button */}
+            <button
+              type="button"
+              onClick={handleTriggerAutonomousStudy}
+              disabled={autonomousRunning}
+              className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 via-teal-400 to-purple-500 hover:from-cyan-400 hover:to-purple-400 disabled:opacity-50 text-cyber-950 font-bold text-xs font-mono shadow-glow-cyan transition-all flex items-center justify-center space-x-2 cursor-pointer flex-shrink-0"
+            >
+              {autonomousRunning ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin text-cyber-950" />
+                  <span>Executing Autonomous Study...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-cyber-950" />
+                  <span>Trigger Autonomous Study Now</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Mentors Online Status Badges */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-cyber-border/70 text-xs font-mono">
+            <span className="text-slate-400 text-[11px]">Configured Mentors:</span>
+
+            {/* Google Gemini Badge */}
+            <div
+              className={`px-3 py-1 rounded-lg border flex items-center space-x-1.5 ${
+                hasGeminiKey
+                  ? "bg-cyan-950/60 border-cyan-500/50 text-cyan-300 shadow-glow-cyan"
+                  : "bg-slate-900/60 border-slate-700 text-slate-400"
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${hasGeminiKey ? "bg-cyan-400" : "bg-slate-500"}`} />
+              <span className="font-semibold">Google Gemini 2.0</span>
+              <span className="text-[10px] text-slate-400">
+                {hasGeminiKey ? "(Primary Mentor)" : "(Key in Settings)"}
+              </span>
+            </div>
+
+            {/* Anthropic Claude Badge */}
+            <div
+              className={`px-3 py-1 rounded-lg border flex items-center space-x-1.5 ${
+                hasClaudeKey
+                  ? "bg-purple-950/60 border-purple-500/50 text-purple-300 shadow-glow-purple"
+                  : "bg-slate-900/60 border-slate-700 text-slate-400"
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${hasClaudeKey ? "bg-purple-400" : "bg-slate-500"}`} />
+              <span className="font-semibold">Anthropic Claude 3.5</span>
+              <span className="text-[10px] text-slate-400">
+                {hasClaudeKey ? "(Architectural Mentor)" : "(Key in Settings)"}
+              </span>
+            </div>
+
+            {/* Next Scheduled Study Pill */}
+            <div className="ml-auto text-[11px] text-slate-400 flex items-center space-x-1.5 bg-cyber-950/80 px-3 py-1 rounded-lg border border-cyber-border">
+              <Clock className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Next Autonomous Sync: <strong className="text-white">Every night at 03:00 UTC</strong></span>
+            </div>
+          </div>
+
+          {/* Live Autonomous Progress Indicator */}
+          {autonomousRunning && autonomousStep && (
+            <div className="p-4 rounded-xl bg-cyber-950 border border-cyan-500/50 space-y-2 animate-pulse">
+              <div className="flex items-center justify-between text-xs font-mono">
+                <span className="text-cyan-300 flex items-center space-x-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>{autonomousStep}</span>
+                </span>
+                <span className="text-slate-400 text-[11px]">Socratic Dialogue in Progress</span>
+              </div>
+              <div className="w-full bg-cyber-900 rounded-full h-1.5 overflow-hidden">
+                <div className="bg-gradient-to-r from-cyan-400 via-teal-300 to-purple-400 h-1.5 rounded-full animate-indeterminate" />
+              </div>
+            </div>
+          )}
+
+          {/* Autonomous Success Banner */}
+          {autonomousSuccess && (
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-mono flex items-start space-x-2.5">
+              <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5 text-emerald-400" />
+              <div className="space-y-1">
+                <p className="font-semibold leading-relaxed">{autonomousSuccess}</p>
+                <p className="text-[11px] text-emerald-400/80">
+                  Steve will now reference these architectural invariants and axioms during live conversation and technical code generation.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Autonomous Error Banner */}
+          {autonomousError && (
+            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-mono flex items-center space-x-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-400" />
+              <span>{autonomousError}</span>
+            </div>
+          )}
+        </div>
+
+        {/* ========================================================================= */}
+        {/* AUTONOMOUS DIALOGUE FEED (RECENT SOCRATIC SESSIONS)                        */}
+        {/* ========================================================================= */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2">
+              <div className="w-2 h-2 rounded-full bg-cyan-400" />
+              <h2 className="text-sm font-bold font-mono text-white tracking-wide uppercase">
+                Autonomous Dialogue Feed & Masterclasses
+              </h2>
+              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-cyber-900 border border-cyber-border text-slate-400">
+                {trainingSessions.length} recorded
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchTrainingSessions}
+              disabled={loadingSessions}
+              className="text-xs font-mono text-cyan-400 hover:text-cyan-300 flex items-center space-x-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingSessions ? "animate-spin" : ""}`} />
+              <span>Refresh Feed</span>
+            </button>
+          </div>
+
+          {loadingSessions && trainingSessions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-slate-500 font-mono text-xs">
+              <RefreshCw className="w-5 h-5 animate-spin text-cyan-400 mb-2" />
+              <span>LOADING AUTONOMOUS STUDY ARCHIVE...</span>
+            </div>
+          ) : trainingSessions.length === 0 ? (
+            <div className="glass-panel p-8 rounded-2xl border border-cyber-border text-center space-y-3">
+              <GraduationCap className="w-10 h-10 text-slate-600 mx-auto" />
+              <h3 className="text-sm font-mono font-bold text-slate-300">No autonomous study sessions recorded yet</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Steve runs his first study session at 03:00 UTC, or you can click <strong className="text-cyan-400">"Trigger Autonomous Study Now"</strong> above to launch one immediately.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {trainingSessions.map((session) => {
+                const isExpanded = expandedSessionCode === session.id;
+                const isCopied = copiedCodeId === session.id;
+
+                return (
+                  <div
+                    key={session.id}
+                    className="glass-panel p-5 rounded-2xl border border-cyber-border hover:border-cyan-500/40 transition-all space-y-4 relative group shadow-lg"
+                  >
+                    {/* Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-cyber-border/60 pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-semibold">
+                          TOPIC
+                        </span>
+                        <h3 className="text-sm font-bold font-mono text-white">
+                          {session.topic}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center space-x-3 text-xs font-mono">
+                        <span className="px-2.5 py-0.5 rounded-md bg-purple-500/20 border border-purple-500/40 text-purple-300 text-[11px] font-semibold">
+                          Mentor: {session.mentor_used}
+                        </span>
+                        <div className="flex items-center space-x-1 text-slate-500 text-[11px]">
+                          <Clock className="w-3 h-3" />
+                          <span>
+                            {session.created_at ? new Date(session.created_at).toLocaleString() : "Recent"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Socratic Dialogue Summary */}
+                    <div className="bg-cyber-900/60 p-4 rounded-xl border border-cyber-border/80 space-y-1.5">
+                      <div className="flex items-center space-x-2 text-cyan-400 font-mono text-xs font-bold">
+                        <Brain className="w-4 h-4 flex-shrink-0" />
+                        <span>SOCRATIC TECHNICAL DIALOGUE & INQUIRY</span>
+                      </div>
+                      <p className="text-slate-300 text-xs leading-relaxed">
+                        {session.dialogue_summary}
+                      </p>
+                    </div>
+
+                    {/* Acquired Axioms & Invariants */}
+                    <div className="bg-emerald-950/20 p-4 rounded-xl border border-emerald-500/30 space-y-1.5">
+                      <div className="flex items-center space-x-2 text-emerald-400 font-mono text-xs font-bold">
+                        <ShieldCheck className="w-4 h-4 flex-shrink-0" />
+                        <span>STEVE'S ACQUIRED AXIOMS & HARDENING INVARIANTS</span>
+                      </div>
+                      <div className="text-slate-200 text-xs font-mono leading-relaxed whitespace-pre-line bg-cyber-950/70 p-3 rounded-lg border border-emerald-500/20">
+                        {session.key_axioms}
+                      </div>
+                    </div>
+
+                    {/* Production Code Blueprint (if present) */}
+                    {session.code_pattern && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedSessionCode(isExpanded ? null : session.id)}
+                            className="flex items-center space-x-2 text-xs font-mono text-purple-400 hover:text-purple-300 cursor-pointer"
+                          >
+                            <Code2 className="w-4 h-4" />
+                            <span className="font-semibold">Production Reference Implementation Blueprint</span>
+                            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </button>
+
+                          {isExpanded && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(session.id, session.code_pattern || "")}
+                              className="inline-flex items-center space-x-1.5 text-[11px] font-mono text-slate-400 hover:text-white px-2.5 py-1 rounded-md bg-cyber-900 border border-cyber-border cursor-pointer"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-400">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy Blueprint</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        {isExpanded && (
+                          <pre className="p-4 rounded-xl bg-cyber-950 border border-purple-500/30 text-slate-300 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                            <code>{session.code_pattern}</code>
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Failure Modes & Edge Cases (if present) */}
+                    {session.failure_modes && (
+                      <div className="bg-rose-950/20 p-3.5 rounded-xl border border-rose-500/20 space-y-1">
+                        <div className="flex items-center space-x-1.5 text-rose-400 font-mono text-[11px] font-bold">
+                          <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                          <span>CATASTROPHIC FAILURE MODES & ATTACK VECTORS AVERTED</span>
+                        </div>
+                        <p className="text-slate-300 text-xs font-mono leading-relaxed whitespace-pre-line">
+                          {session.failure_modes}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* ========================================================================= */}
+        {/* MANUAL TOPIC DISTILLATION STUDIO                                          */}
+        {/* ========================================================================= */}
         <div className="glass-panel p-6 rounded-2xl border border-purple-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-purple-950/20 via-cyber-900/90 to-cyan-950/20 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center space-x-3">
@@ -218,13 +635,13 @@ export const LessonsTab: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-sm font-bold font-mono text-white uppercase tracking-wider flex items-center gap-2">
-                  <span>Train Steve on Topic</span>
+                  <span>Custom Topic Knowledge Distillation</span>
                   <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-300 text-[10px]">
-                    AI Mentor Distillation Engine
+                    Interactive Studio
                   </span>
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Worker queries selected teacher models in the background to distill elite technical reasoning, axioms, and code patterns directly into Steve's local brain.
+                  Target a specific technical inquiry or vulnerability domain to distill consensus wisdom from multiple mentors simultaneously.
                 </p>
               </div>
             </div>
@@ -294,7 +711,7 @@ export const LessonsTab: React.FC = () => {
             >
               {distilling ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <RefreshCw className="w-4 h-4 animate-spin text-cyber-950" />
                   <span>Distilling Knowledge...</span>
                 </>
               ) : (
@@ -368,94 +785,108 @@ export const LessonsTab: React.FC = () => {
           </div>
         )}
 
-        {/* Search Bar */}
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 transform -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search reflections by task directive, success pattern, or refinement..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-cyber-900 border border-cyber-border text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400/60 font-mono"
-          />
+        {/* ========================================================================= */}
+        {/* D1 REFLECTION LESSONS & AUDITED MEMORY CARDS                               */}
+        {/* ========================================================================= */}
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center space-x-2">
+              <BookOpen className="w-4 h-4 text-cyan-400" />
+              <h2 className="text-sm font-bold font-mono text-white tracking-wide uppercase">
+                D1 Relational Lessons & Task Directives ({lessons.length})
+              </h2>
+            </div>
+
+            {/* Search Bar */}
+            <div className="relative w-full sm:w-72">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 transform -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search lessons & directives..."
+                className="w-full pl-10 pr-4 py-2 rounded-xl bg-cyber-900 border border-cyber-border text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400/60 font-mono"
+              />
+            </div>
+          </div>
+
+          {/* Lessons List */}
+          {loading && lessons.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-slate-500 font-mono text-xs">
+              <RefreshCw className="w-5 h-5 animate-spin text-cyan-400 mb-2" />
+              <span>RETRIEVING AUDITED REFLECTIONS...</span>
+            </div>
+          ) : filteredLessons.length === 0 ? (
+            <div className="glass-panel p-8 rounded-2xl border border-cyber-border text-center space-y-3">
+              <BookOpen className="w-10 h-10 text-slate-600 mx-auto" />
+              <h3 className="text-sm font-mono font-bold text-slate-300">No reflection lessons found</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {search
+                  ? "No lessons match your active search filter."
+                  : "Steve records lessons automatically after autonomous study sessions and complex task executions."}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredLessons.map((lesson) => (
+                <div
+                  key={lesson.id}
+                  className="glass-panel p-4 sm:p-5 rounded-2xl border border-cyber-border hover:border-cyan-500/40 transition-all space-y-3 relative group"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+                        DIRECTIVE
+                      </span>
+                      <h3 className="text-sm font-semibold font-mono text-white">
+                        "{lesson.task_query || lesson.directive}"
+                      </h3>
+                    </div>
+                    <div className="flex items-center space-x-1.5 text-[11px] font-mono text-slate-500">
+                      <Clock className="w-3 h-3" />
+                      <span>{new Date(lesson.created_at).toLocaleString()}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 text-xs">
+                    {/* What Worked / Insight */}
+                    <div className="bg-emerald-950/20 p-3 rounded-xl border border-emerald-500/20 space-y-1">
+                      <div className="flex items-center space-x-1.5 text-emerald-400 font-mono text-[11px] font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>INSIGHT / WHAT WORKED</span>
+                      </div>
+                      <p className="text-slate-300 leading-relaxed text-[11px]">
+                        {lesson.insight || lesson.what_worked || "No specific highlights recorded."}
+                      </p>
+                    </div>
+
+                    {/* What Failed / Pitfall */}
+                    <div className="bg-rose-950/20 p-3 rounded-xl border border-rose-500/20 space-y-1">
+                      <div className="flex items-center space-x-1.5 text-rose-400 font-mono text-[11px] font-bold">
+                        <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>FAILURE MODES / PITFALLS</span>
+                      </div>
+                      <p className="text-slate-300 leading-relaxed text-[11px]">
+                        {lesson.what_failed || "None recorded. Zero runtime divergence detected."}
+                      </p>
+                    </div>
+
+                    {/* What To Do Differently / Success Pattern */}
+                    <div className="bg-cyan-950/20 p-3 rounded-xl border border-cyan-500/20 space-y-1">
+                      <div className="flex items-center space-x-1.5 text-cyan-400 font-mono text-[11px] font-bold">
+                        <TrendingUp className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>PRODUCTION SUCCESS PATTERN</span>
+                      </div>
+                      <p className="text-slate-300 leading-relaxed text-[11px] font-mono">
+                        {lesson.success_pattern || lesson.what_to_do_differently || "Maintain current tool execution order."}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-
-        {/* Lessons List */}
-        {loading && lessons.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-slate-500 font-mono text-xs">
-            <RefreshCw className="w-6 h-6 animate-spin text-cyan-400 mb-2" />
-            <span>RETRIEVING AUDITED REFLECTIONS...</span>
-          </div>
-        ) : filteredLessons.length === 0 ? (
-          <div className="glass-panel p-10 rounded-2xl border border-cyber-border text-center space-y-3">
-            <BookOpen className="w-10 h-10 text-slate-600 mx-auto" />
-            <h3 className="text-sm font-mono font-bold text-slate-300">No reflection lessons found</h3>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
-              {search
-                ? "No lessons match your active search filter."
-                : "Steve records lessons automatically after completing complex tasks and tool pipelines."}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {filteredLessons.map((lesson) => (
-              <div
-                key={lesson.id}
-                className="glass-panel p-5 rounded-2xl border border-cyber-border hover:border-cyan-500/40 transition-all space-y-3 relative group"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-                      TASK QUERY
-                    </span>
-                    <h3 className="text-sm font-semibold font-mono text-white">
-                      "{lesson.task_query}"
-                    </h3>
-                  </div>
-                  <div className="flex items-center space-x-1.5 text-[11px] font-mono text-slate-500">
-                    <Clock className="w-3 h-3" />
-                    <span>{new Date(lesson.created_at).toLocaleString()}</span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 text-xs">
-                  {/* What Worked */}
-                  <div className="bg-emerald-950/20 p-3 rounded-xl border border-emerald-500/20 space-y-1">
-                    <div className="flex items-center space-x-1.5 text-emerald-400 font-mono text-[11px] font-bold">
-                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>WHAT WORKED</span>
-                    </div>
-                    <p className="text-slate-300 leading-relaxed text-[11px]">
-                      {lesson.what_worked || "No specific highlights recorded."}
-                    </p>
-                  </div>
-
-                  {/* What Failed */}
-                  <div className="bg-rose-950/20 p-3 rounded-xl border border-rose-500/20 space-y-1">
-                    <div className="flex items-center space-x-1.5 text-rose-400 font-mono text-[11px] font-bold">
-                      <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>WHAT FAILED</span>
-                    </div>
-                    <p className="text-slate-300 leading-relaxed text-[11px]">
-                      {lesson.what_failed || "None. Task converged without runtime faults."}
-                    </p>
-                  </div>
-
-                  {/* What To Do Differently */}
-                  <div className="bg-cyan-950/20 p-3 rounded-xl border border-cyan-500/20 space-y-1">
-                    <div className="flex items-center space-x-1.5 text-cyan-400 font-mono text-[11px] font-bold">
-                      <TrendingUp className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>STRATEGY REFINEMENT</span>
-                    </div>
-                    <p className="text-slate-300 leading-relaxed text-[11px]">
-                      {lesson.what_to_do_differently || "Maintain current tool execution order."}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

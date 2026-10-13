@@ -581,7 +581,45 @@ export const api = {
       method: "GET",
     });
   },
+
+  async runAutonomousTraining(mentorKeys?: MentorKeys): Promise<AutonomousTrainResult> {
+    const keys = mentorKeys || this.getMentorKeys();
+    return this.request<AutonomousTrainResult>("/api/train/run", {
+      method: "POST",
+      headers: {
+        "X-Mentor-Keys": JSON.stringify(keys),
+      },
+      body: JSON.stringify({
+        mentorKeys: keys,
+      }),
+    });
+  },
+
+  async getTrainingSessions(): Promise<TrainingSession[]> {
+    return this.request<TrainingSession[]>("/api/train/sessions", {
+      method: "GET",
+    });
+  },
 };
+
+export interface TrainingSession {
+  id: string;
+  topic: string;
+  mentor_used: string;
+  dialogue_summary: string;
+  key_axioms: string;
+  code_pattern?: string;
+  failure_modes?: string;
+  created_at: string;
+}
+
+export interface AutonomousTrainResult {
+  success: boolean;
+  topic: string;
+  mentor: string;
+  session?: TrainingSession;
+  error?: string;
+}
 
 export interface MentorKeys {
   geminiApiKey?: string;

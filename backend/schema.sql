@@ -152,3 +152,17 @@ CREATE TABLE IF NOT EXISTS notes (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 11. Autonomous Daily AI Mentor Training Sessions Table
+CREATE TABLE IF NOT EXISTS training_sessions (
+  id TEXT PRIMARY KEY,
+  topic TEXT NOT NULL,
+  mentor_used TEXT NOT NULL,
+  dialogue_summary TEXT NOT NULL,
+  key_axioms TEXT NOT NULL,
+  code_pattern TEXT DEFAULT '',
+  failure_modes TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_training_sessions_created ON training_sessions(created_at DESC);
+

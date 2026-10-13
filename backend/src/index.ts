@@ -457,7 +457,7 @@ app.post("/api/chat", requireAuth, async (c) => {
           baseDirective = activePrompt.prompt_text;
         }
 
-        // Inject latest distilled mentor lessons from D1 into local reasoning context
+        // Inject latest distilled mentor lessons & autonomous training sessions from D1 into local reasoning context
         try {
           const lsnRes = await db
             .prepare(
@@ -472,6 +472,21 @@ app.post("/api/chat", requireAuth, async (c) => {
               )
               .join("\n\n");
             baseDirective += `\n\nDISTILLED MASTER KNOWLEDGE:\n${lessonsSummary}`;
+          }
+
+          const trainRes = await db
+            .prepare(
+              "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
+            )
+            .all();
+          if (trainRes?.results && trainRes.results.length > 0) {
+            const trainSummary = trainRes.results
+              .map(
+                (t: any) =>
+                  `[Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\nKey Axioms: ${t.key_axioms}\nSynthesis: ${t.dialogue_summary}`
+              )
+              .join("\n\n");
+            baseDirective += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
           }
         } catch {}
       }
@@ -548,7 +563,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
           baseDirective = activePrompt.prompt_text;
         }
 
-        // Inject latest distilled mentor lessons from D1 into local reasoning context
+        // Inject latest distilled mentor lessons & autonomous training sessions from D1 into local reasoning context
         try {
           const lsnRes = await db
             .prepare(
@@ -563,6 +578,21 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
               )
               .join("\n\n");
             baseDirective += `\n\nDISTILLED MASTER KNOWLEDGE:\n${lessonsSummary}`;
+          }
+
+          const trainRes = await db
+            .prepare(
+              "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
+            )
+            .all();
+          if (trainRes?.results && trainRes.results.length > 0) {
+            const trainSummary = trainRes.results
+              .map(
+                (t: any) =>
+                  `[Autonomous Study with ${t.mentor_used} - Topic: ${t.topic}]\nKey Axioms: ${t.key_axioms}\nSynthesis: ${t.dialogue_summary}`
+              )
+              .join("\n\n");
+            baseDirective += `\n\nRECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n${trainSummary}`;
           }
         } catch {}
       }
@@ -1206,4 +1236,62 @@ app.get("/api/train/dataset", requireAuth, async (c) => {
   }
 });
 
-export default app;
+// ----------------------------------------------------
+// Autonomous Daily AI Mentor Self-Training Engine
+// ----------------------------------------------------
+import { executeAutonomousTrainingSession } from "./mentor";
+
+app.post("/api/train/run", async (c) => {
+  try {
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const headerRaw = c.req.header("X-Mentor-Keys");
+    let passedKeys = body.mentorKeys || {};
+    if (!passedKeys.geminiApiKey && !passedKeys.claudeApiKey && headerRaw) {
+      try {
+        passedKeys = JSON.parse(headerRaw);
+      } catch {}
+    }
+
+    const result = await executeAutonomousTrainingSession(c.env, passedKeys);
+    return c.json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: errorMsg }, 500);
+  }
+});
+
+app.get("/api/train/sessions", async (c) => {
+  const db = c.env.STEVE_DB || c.env.DB;
+  if (!db) {
+    return c.json([]);
+  }
+  try {
+    const { results } = await db
+      .prepare(
+        "SELECT * FROM training_sessions ORDER BY created_at DESC LIMIT 20"
+      )
+      .all();
+    return c.json(results || []);
+  } catch (err: unknown) {
+    console.warn("[TRAIN] Error querying training_sessions:", err);
+    return c.json([]);
+  }
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(event: any, env: Env, ctx: any) {
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(executeAutonomousTrainingSession(env));
+    } else {
+      await executeAutonomousTrainingSession(env);
+    }
+  },
+};
+
