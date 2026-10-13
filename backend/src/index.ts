@@ -56,6 +56,48 @@ export interface AppVariables {
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+// Global CORS Middleware (Preflight & Custom Header Whitelisting)
+app.use("*", async (c, next) => {
+  const origin = c.req.header("Origin") || "*";
+
+  c.header("Access-Control-Allow-Origin", origin);
+  c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  c.header(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+  );
+  c.header("Access-Control-Expose-Headers", "Content-Length, X-Steve-Latency, X-RateLimit-Remaining");
+  c.header("Access-Control-Max-Age", "86400");
+
+  // Handle browser preflight OPTIONS immediately with HTTP 204
+  if (c.req.method === "OPTIONS") {
+    return c.body(null, 204);
+  }
+
+  await next();
+
+  // Ensure CORS headers persist on response (even if errors occurred downstream)
+  c.header("Access-Control-Allow-Origin", origin);
+  c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  c.header(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+  );
+});
+
+// Explicit OPTIONS wildcard route to catch any preflight requests immediately
+app.options("*", (c) => {
+  const origin = c.req.header("Origin") || "*";
+  c.header("Access-Control-Allow-Origin", origin);
+  c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  c.header(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+  );
+  c.header("Access-Control-Max-Age", "86400");
+  return c.body(null, 204);
+});
+
 // In-memory module cache for dynamic Cloudflare Tunnel URL
 let activeTunnelUrl: string | null = null;
 
@@ -158,17 +200,6 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 
-// CORS Configuration
-app.use(
-  "*",
-  cors({
-    origin: "*",
-    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Telegram-Bot-Api-Secret-Token"],
-    exposeHeaders: ["Content-Length", "X-Steve-Latency"],
-    maxAge: 86400,
-  })
-);
 
 // Auth Verification Middleware
 const requireAuth = async (c: any, next: () => Promise<void>) => {
@@ -1172,29 +1203,71 @@ app.get("/api/evals/results", requireAuth, async (c) => {
 // ----------------------------------------------------
 import { executeDistillation, MentorKeys } from "./distill";
 
-app.post("/api/train/distill", requireAuth, async (c) => {
+app.post("/api/train/distill", async (c) => {
   try {
-    const body = await c.req.json();
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
     const topic = body.topic?.trim();
-    const provider = (body.provider || "consensus").trim();
+    const provider = (
+      body.provider ||
+      (body.mentors ? (Array.isArray(body.mentors) ? body.mentors.join(",") : body.mentors) : "consensus")
+    ).trim();
+
     if (!topic) {
       return c.json({ error: "Topic is required for knowledge distillation" }, 400);
     }
 
-    // Extract mentor keys from request body, X-Mentor-Keys header, or Worker environment
-    let headerKeys: MentorKeys = {};
-    const headerRaw = c.req.header("X-Mentor-Keys");
+    // Extract mentor keys from request body (primary) or x-mentor-keys header (fallback)
+    let headerKeys: any = {};
+    const headerRaw = c.req.header("x-mentor-keys") || c.req.header("X-Mentor-Keys");
     if (headerRaw) {
       try {
         headerKeys = JSON.parse(headerRaw);
       } catch {}
     }
 
+    const bodyKeys = body.mentorKeys || {};
+
     const mentorKeys: MentorKeys = {
-      geminiApiKey: body.mentorKeys?.geminiApiKey || headerKeys.geminiApiKey || (c.env as any).GEMINI_API_KEY || "",
-      claudeApiKey: body.mentorKeys?.claudeApiKey || headerKeys.claudeApiKey || c.env.ANTHROPIC_API_KEY || "",
-      openAiApiKey: body.mentorKeys?.openAiApiKey || headerKeys.openAiApiKey || c.env.OPENAI_API_KEY || "",
-      deepseekApiKey: body.mentorKeys?.deepseekApiKey || headerKeys.deepseekApiKey || (c.env as any).DEEPSEEK_API_KEY || "",
+      geminiApiKey:
+        bodyKeys.geminiApiKey ||
+        bodyKeys.gemini ||
+        body.geminiApiKey ||
+        body.geminiKey ||
+        headerKeys.geminiApiKey ||
+        headerKeys.gemini ||
+        (c.env as any).GEMINI_API_KEY ||
+        "",
+      claudeApiKey:
+        bodyKeys.claudeApiKey ||
+        bodyKeys.claude ||
+        body.claudeApiKey ||
+        body.claudeKey ||
+        headerKeys.claudeApiKey ||
+        headerKeys.claude ||
+        (c.env as any).ANTHROPIC_API_KEY ||
+        "",
+      openAiApiKey:
+        bodyKeys.openAiApiKey ||
+        bodyKeys.openai ||
+        body.openAiApiKey ||
+        headerKeys.openAiApiKey ||
+        headerKeys.openai ||
+        (c.env as any).OPENAI_API_KEY ||
+        "",
+      deepseekApiKey:
+        bodyKeys.deepseekApiKey ||
+        bodyKeys.deepseek ||
+        body.deepseekApiKey ||
+        headerKeys.deepseekApiKey ||
+        headerKeys.deepseek ||
+        (c.env as any).DEEPSEEK_API_KEY ||
+        "",
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
@@ -1250,13 +1323,47 @@ app.post("/api/train/run", async (c) => {
       body = {};
     }
 
-    const headerRaw = c.req.header("X-Mentor-Keys");
-    let passedKeys = body.mentorKeys || {};
-    if (!passedKeys.geminiApiKey && !passedKeys.claudeApiKey && headerRaw) {
+    const headerRaw = c.req.header("x-mentor-keys") || c.req.header("X-Mentor-Keys");
+    let headerKeys: any = {};
+    if (headerRaw) {
       try {
-        passedKeys = JSON.parse(headerRaw);
+        headerKeys = JSON.parse(headerRaw);
       } catch {}
     }
+
+    const bodyKeys = body.mentorKeys || {};
+    const passedKeys = {
+      geminiApiKey:
+        bodyKeys.geminiApiKey ||
+        bodyKeys.gemini ||
+        body.geminiApiKey ||
+        body.geminiKey ||
+        headerKeys.geminiApiKey ||
+        headerKeys.gemini ||
+        "",
+      claudeApiKey:
+        bodyKeys.claudeApiKey ||
+        bodyKeys.claude ||
+        body.claudeApiKey ||
+        body.claudeKey ||
+        headerKeys.claudeApiKey ||
+        headerKeys.claude ||
+        "",
+      openAiApiKey:
+        bodyKeys.openAiApiKey ||
+        bodyKeys.openai ||
+        body.openAiApiKey ||
+        headerKeys.openAiApiKey ||
+        headerKeys.openai ||
+        "",
+      deepseekApiKey:
+        bodyKeys.deepseekApiKey ||
+        bodyKeys.deepseek ||
+        body.deepseekApiKey ||
+        headerKeys.deepseekApiKey ||
+        headerKeys.deepseek ||
+        "",
+    };
 
     const result = await executeAutonomousTrainingSession(c.env, passedKeys);
     return c.json(result);

@@ -539,21 +539,44 @@ export const api = {
   // Knowledge Distillation & AI Mentor Training (Phase 9)
   getMentorKeys(): MentorKeys {
     return {
-      geminiApiKey: localStorage.getItem("steve_gemini_api_key") || "",
-      claudeApiKey: localStorage.getItem("steve_claude_api_key") || localStorage.getItem("steve_anthropic_api_key") || "",
-      openAiApiKey: localStorage.getItem("steve_openai_api_key") || "",
-      deepseekApiKey: localStorage.getItem("steve_deepseek_api_key") || "",
+      geminiApiKey:
+        localStorage.getItem("steve_gemini_api_key") ||
+        localStorage.getItem("steve_gemini_key") ||
+        "",
+      claudeApiKey:
+        localStorage.getItem("steve_claude_api_key") ||
+        localStorage.getItem("steve_anthropic_api_key") ||
+        localStorage.getItem("steve_claude_key") ||
+        "",
+      openAiApiKey:
+        localStorage.getItem("steve_openai_api_key") ||
+        localStorage.getItem("steve_openai_key") ||
+        "",
+      deepseekApiKey:
+        localStorage.getItem("steve_deepseek_api_key") ||
+        localStorage.getItem("steve_deepseek_key") ||
+        "",
     };
   },
 
   setMentorKeys(keys: MentorKeys): void {
-    if (keys.geminiApiKey !== undefined) localStorage.setItem("steve_gemini_api_key", keys.geminiApiKey.trim());
+    if (keys.geminiApiKey !== undefined) {
+      localStorage.setItem("steve_gemini_api_key", keys.geminiApiKey.trim());
+      localStorage.setItem("steve_gemini_key", keys.geminiApiKey.trim());
+    }
     if (keys.claudeApiKey !== undefined) {
       localStorage.setItem("steve_claude_api_key", keys.claudeApiKey.trim());
       localStorage.setItem("steve_anthropic_api_key", keys.claudeApiKey.trim());
+      localStorage.setItem("steve_claude_key", keys.claudeApiKey.trim());
     }
-    if (keys.openAiApiKey !== undefined) localStorage.setItem("steve_openai_api_key", keys.openAiApiKey.trim());
-    if (keys.deepseekApiKey !== undefined) localStorage.setItem("steve_deepseek_api_key", keys.deepseekApiKey.trim());
+    if (keys.openAiApiKey !== undefined) {
+      localStorage.setItem("steve_openai_api_key", keys.openAiApiKey.trim());
+      localStorage.setItem("steve_openai_key", keys.openAiApiKey.trim());
+    }
+    if (keys.deepseekApiKey !== undefined) {
+      localStorage.setItem("steve_deepseek_api_key", keys.deepseekApiKey.trim());
+      localStorage.setItem("steve_deepseek_key", keys.deepseekApiKey.trim());
+    }
   },
 
   async distillLesson(
@@ -563,15 +586,22 @@ export const api = {
   ): Promise<DistillResponse> {
     const keys = mentorKeys || this.getMentorKeys();
     const providerParam = Array.isArray(provider) ? provider.join(",") : provider;
+    const mentorsList = Array.isArray(provider) ? provider : [provider];
+
     return this.request<DistillResponse>("/api/train/distill", {
       method: "POST",
       headers: {
-        "X-Mentor-Keys": JSON.stringify(keys),
+        "x-mentor-keys": JSON.stringify(keys),
       },
       body: JSON.stringify({
         topic,
         provider: providerParam,
+        mentors: mentorsList,
         mentorKeys: keys,
+        geminiApiKey: keys.geminiApiKey,
+        claudeApiKey: keys.claudeApiKey,
+        geminiKey: keys.geminiApiKey,
+        claudeKey: keys.claudeApiKey,
       }),
     });
   },
@@ -587,10 +617,14 @@ export const api = {
     return this.request<AutonomousTrainResult>("/api/train/run", {
       method: "POST",
       headers: {
-        "X-Mentor-Keys": JSON.stringify(keys),
+        "x-mentor-keys": JSON.stringify(keys),
       },
       body: JSON.stringify({
         mentorKeys: keys,
+        geminiApiKey: keys.geminiApiKey,
+        claudeApiKey: keys.claudeApiKey,
+        geminiKey: keys.geminiApiKey,
+        claudeKey: keys.claudeApiKey,
       }),
     });
   },
@@ -601,6 +635,13 @@ export const api = {
     });
   },
 };
+
+export async function startKnowledgeDistillation(
+  topic: string,
+  mentors: string[] = ["gemini"]
+): Promise<DistillResponse> {
+  return api.distillLesson(topic, mentors);
+}
 
 export interface TrainingSession {
   id: string;

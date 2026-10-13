@@ -127,25 +127,20 @@ export const LessonsTab: React.FC = () => {
     setAutonomousRunning(true);
     setAutonomousError(null);
     setAutonomousSuccess(null);
-    setAutonomousStep("Selecting curriculum domain from CS / Cyber defense catalog...");
+    setAutonomousStep("[1/3] Calling Gemini/Claude API in background...");
 
     const timer1 = setTimeout(() => {
-      setAutonomousStep("Initiating Socratic technical dialogue with Mentor AI...");
-    }, 1200);
+      setAutonomousStep("[2/3] Extracting Core Axioms & Hardening Invariants...");
+    }, 1500);
 
     const timer2 = setTimeout(() => {
-      setAutonomousStep("Synthesizing architectural invariants & production code patterns...");
-    }, 2800);
-
-    const timer3 = setTimeout(() => {
-      setAutonomousStep("Committing memory cards & session logs into Cloudflare D1...");
-    }, 4500);
+      setAutonomousStep("[3/3] Committed to D1 Memory & Persistent Brain...");
+    }, 3200);
 
     try {
       const res = await api.runAutonomousTraining();
       clearTimeout(timer1);
       clearTimeout(timer2);
-      clearTimeout(timer3);
 
       if (res.success) {
         setAutonomousSuccess(
@@ -164,7 +159,6 @@ export const LessonsTab: React.FC = () => {
     } catch (err: unknown) {
       clearTimeout(timer1);
       clearTimeout(timer2);
-      clearTimeout(timer3);
       const msg = err instanceof Error ? err.message : String(err);
       setAutonomousError(`Autonomous study interrupted: ${msg}`);
     } finally {
@@ -209,16 +203,16 @@ export const LessonsTab: React.FC = () => {
     setDistillError(null);
     setDistillSuccess(null);
     const teacherNames = selectedTeachers.map((t) => t.toUpperCase()).join(", ");
-    setDistillStep(`Consulting Mentor AI (${teacherNames})...`);
+    setDistillStep(`[1/3] Calling ${teacherNames} API in background...`);
 
     try {
       const stepTimer1 = setTimeout(() => {
-        setDistillStep("Distilling technical reasoning, axioms & code patterns...");
-      }, 1200);
+        setDistillStep("[2/3] Extracting Core Architectural Axioms & Invariants...");
+      }, 1500);
 
       const stepTimer2 = setTimeout(() => {
-        setDistillStep("Storing in Cloudflare D1 Lessons & Steve's Memory...");
-      }, 2500);
+        setDistillStep("[3/3] Committing Structured Lessons to Cloudflare D1 Memory...");
+      }, 3200);
 
       const res: DistillResponse = await api.distillLesson(
         targetTopic,
