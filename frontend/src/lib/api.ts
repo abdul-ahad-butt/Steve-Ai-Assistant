@@ -358,10 +358,12 @@ export const api = {
               options.onEvent(parsed as StreamEvent);
             }
 
-            // Extract delta text for response
+            // Extract delta text for response (Supports Workers AI, OpenAI, and native Steve tokens)
             const delta =
               (parsed.type === "token" ? parsed.content : null) ||
+              parsed.response ||
               parsed.choices?.[0]?.delta?.content ||
+              parsed.choices?.[0]?.text ||
               "";
 
             if (delta) {
