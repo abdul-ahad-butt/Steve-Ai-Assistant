@@ -3,6 +3,7 @@ import { X, Shield, Cpu, Key, LogOut, CheckCircle, Server, Activity, Globe, Grad
 import { api } from "../lib/api";
 import type { HealthResponse, User } from "../lib/api";
 import { speakAsSteve, type VoiceProfile } from "../hooks/useVoice";
+import { getActiveApiKeys, saveApiKeys } from "../lib/storage";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -40,35 +41,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [distillOnlyLocal, setDistillOnlyLocal] = useState<boolean>(() => {
     return localStorage.getItem("steve_distill_only_local") === "true"; // Default OFF so cloud reasoning is active
   });
-  const [geminiKey, setGeminiKey] = useState<string>(() => {
-    return (
-      localStorage.getItem("steve_gemini_key") ||
-      localStorage.getItem("steve_gemini_api_key") ||
-      ""
-    );
-  });
-  const [claudeKey, setClaudeKey] = useState<string>(() => {
-    return (
-      localStorage.getItem("steve_claude_key") ||
-      localStorage.getItem("steve_claude_api_key") ||
-      localStorage.getItem("steve_anthropic_api_key") ||
-      ""
-    );
-  });
-  const [openAiKey, setOpenAiKey] = useState<string>(() => {
-    return (
-      localStorage.getItem("steve_openai_key") ||
-      localStorage.getItem("steve_openai_api_key") ||
-      ""
-    );
-  });
-  const [deepseekKey, setDeepseekKey] = useState<string>(() => {
-    return (
-      localStorage.getItem("steve_deepseek_key") ||
-      localStorage.getItem("steve_deepseek_api_key") ||
-      ""
-    );
-  });
+  const [geminiKey, setGeminiKey] = useState<string>(() => getActiveApiKeys().gemini);
+  const [claudeKey, setClaudeKey] = useState<string>(() => getActiveApiKeys().claude);
+  const [openAiKey, setOpenAiKey] = useState<string>(() => getActiveApiKeys().openai);
+  const [deepseekKey, setDeepseekKey] = useState<string>(() => getActiveApiKeys().deepseek);
   const [apiUrl, setApiUrlState] = useState<string>(() => api.getApiUrl());
 
   useEffect(() => {
@@ -77,6 +53,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      const active = getActiveApiKeys();
+      setGeminiKey(active.gemini);
+      setClaudeKey(active.claude);
+      setOpenAiKey(active.openai);
+      setDeepseekKey(active.deepseek);
       api.getHealth()
         .then((res) => setHealthData(res))
         .catch(() => null);
@@ -89,6 +70,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onSaveSystemPrompt(localPrompt);
     api.setApiUrl(apiUrl.trim());
 
+    // Save Keys via Unified Bridge across all localStorage aliases
+    saveApiKeys({
+      gemini: geminiKey,
+      claude: claudeKey,
+      openai: openAiKey,
+      deepseek: deepseekKey,
+    });
+
     // Save Mentor Keys
     api.setMentorKeys({
       geminiApiKey: geminiKey,
@@ -96,15 +85,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       openAiApiKey: openAiKey,
       deepseekApiKey: deepseekKey,
     });
-    localStorage.setItem("steve_gemini_key", geminiKey.trim());
-    localStorage.setItem("steve_gemini_api_key", geminiKey.trim());
-    localStorage.setItem("steve_claude_key", claudeKey.trim());
-    localStorage.setItem("steve_claude_api_key", claudeKey.trim());
-    localStorage.setItem("steve_anthropic_api_key", claudeKey.trim());
-    localStorage.setItem("steve_openai_key", openAiKey.trim());
-    localStorage.setItem("steve_openai_api_key", openAiKey.trim());
-    localStorage.setItem("steve_deepseek_key", deepseekKey.trim());
-    localStorage.setItem("steve_deepseek_api_key", deepseekKey.trim());
     localStorage.setItem("steve_mentor_distill_enabled", String(mentorDistillEnabled));
     localStorage.setItem("steve_distill_only_local", String(distillOnlyLocal));
     localStorage.setItem("steve_voice_profile", voiceProfile);

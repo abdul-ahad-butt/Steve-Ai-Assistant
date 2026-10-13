@@ -48,41 +48,53 @@ export async function askSteve(
     if (msg.role !== "system") finalMessages.push(msg);
   }
 
+  let diagnosticError = "";
+
   // 1. Primary Engine: Google Gemini API (gemini-2.0-flash / gemini-1.5-flash)
-  const geminiKey = options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY;
+  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
   if (geminiKey) {
     try {
-      const geminiText = await generateGemini(geminiKey, finalMessages, options);
-      if (geminiText && geminiText.trim()) {
-        return { text: geminiText, latencyMs: Date.now() - startTime };
+      const geminiResult = await generateGemini(geminiKey, finalMessages, options);
+      if (geminiResult.text && geminiResult.text.trim()) {
+        return { text: geminiResult.text, latencyMs: Date.now() - startTime };
       }
-    } catch (gErr) {
+      if (geminiResult.error) {
+        diagnosticError = geminiResult.error;
+      }
+    } catch (gErr: any) {
+      diagnosticError = gErr.message || String(gErr);
       console.warn("[GEMINI] Gemini non-streaming call error:", gErr);
     }
   }
 
   // 2. Secondary Engine: Anthropic Claude (claude-3-5-sonnet / claude-3-haiku)
-  const claudeKey = options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey;
+  const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
   if (claudeKey) {
     try {
       const claudeText = await generateClaude(claudeKey, finalMessages, options);
       if (claudeText && claudeText.trim()) {
         return { text: claudeText, latencyMs: Date.now() - startTime };
       }
-    } catch (cErr) {
+    } catch (cErr: any) {
+      if (!diagnosticError) {
+        diagnosticError = `Anthropic Claude Error: ${cErr.message || String(cErr)}`;
+      }
       console.warn("[CLAUDE] Claude non-streaming call error:", cErr);
     }
   }
 
   // 3. Tertiary Engine: OpenAI / Groq API
-  const openaiKey = options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey;
+  const openaiKey = (options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey || "").trim();
   if (openaiKey) {
     try {
       const oaiText = await generateOpenAI(openaiKey, finalMessages, options, Boolean(env?.GROQ_API_KEY));
       if (oaiText && oaiText.trim()) {
         return { text: oaiText, latencyMs: Date.now() - startTime };
       }
-    } catch (oErr) {
+    } catch (oErr: any) {
+      if (!diagnosticError) {
+        diagnosticError = `OpenAI Error: ${oErr.message || String(oErr)}`;
+      }
       console.warn("[OPENAI] OpenAI non-streaming call error:", oErr);
     }
   }
@@ -144,15 +156,29 @@ export async function askSteve(
     } catch {}
   }
 
-  // 6. Actionable Diagnostic Notice (NEVER mock canned template!)
+  // 6. Transparent Actionable Diagnostic Notice (Never opaque generic masking!)
+  if (diagnosticError) {
+    return {
+      text: `⚠️ ${diagnosticError}`,
+      latencyMs: Date.now() - startTime,
+    };
+  }
+
+  if (!geminiKey && !claudeKey && !openaiKey && !env?.AI) {
+    return {
+      text: "⚠️ No API keys found. Please open Settings, enter your Google Gemini API Key, and click 'Apply Settings'.",
+      latencyMs: Date.now() - startTime,
+    };
+  }
+
   return {
-    text: "⚠️ I am unable to reach an AI reasoning engine. Please ensure your Google Gemini API key or Anthropic Claude API key is configured in Settings.",
+    text: "⚠️ Unable to establish connection with AI reasoning engine.",
     latencyMs: Date.now() - startTime,
   };
 }
 
 /**
- * Proxy or Edge SSE stream with live LLM generation and D1 grounding.
+ * Proxy or Edge SSE stream with live LLM generation and transparent diagnostics.
  */
 export async function askSteveStream(
   engineUrl: string,
@@ -166,35 +192,47 @@ export async function askSteveStream(
     if (msg.role !== "system") finalMessages.push(msg);
   }
 
+  let diagnosticError = "";
+
   // 1. Primary Engine: Google Gemini API (gemini-2.0-flash / gemini-1.5-flash)
-  const geminiKey = options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY;
+  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
   if (geminiKey) {
     try {
-      const geminiRes = await streamGemini(geminiKey, finalMessages);
-      if (geminiRes) return geminiRes;
-    } catch (gErr) {
+      const geminiResult = await streamGemini(geminiKey, finalMessages);
+      if (geminiResult.response) return geminiResult.response;
+      if (geminiResult.error) {
+        diagnosticError = geminiResult.error;
+      }
+    } catch (gErr: any) {
+      diagnosticError = gErr.message || String(gErr);
       console.warn("[GEMINI] Gemini stream failed:", gErr);
     }
   }
 
   // 2. Secondary Engine: Anthropic Claude (claude-3-5-sonnet / claude-3-haiku)
-  const claudeKey = options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey;
+  const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
   if (claudeKey) {
     try {
       const claudeRes = await streamClaude(claudeKey, finalMessages);
       if (claudeRes) return claudeRes;
-    } catch (cErr) {
+    } catch (cErr: any) {
+      if (!diagnosticError) {
+        diagnosticError = `Anthropic Claude Error: ${cErr.message || String(cErr)}`;
+      }
       console.warn("[CLAUDE] Claude stream failed:", cErr);
     }
   }
 
   // 3. Tertiary Engine: OpenAI / Groq API
-  const openaiKey = options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey;
+  const openaiKey = (options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey || "").trim();
   if (openaiKey) {
     try {
       const oaiRes = await streamOpenAI(openaiKey, finalMessages, Boolean(env?.GROQ_API_KEY));
       if (oaiRes) return oaiRes;
-    } catch (oErr) {
+    } catch (oErr: any) {
+      if (!diagnosticError) {
+        diagnosticError = `OpenAI Error: ${oErr.message || String(oErr)}`;
+      }
       console.warn("[OPENAI] OpenAI stream failed:", oErr);
     }
   }
@@ -273,8 +311,13 @@ export async function askSteveStream(
     } catch {}
   }
 
-  // 6. Fail-Safe Error Stream (NEVER canned mock template!)
-  const errMsg = "⚠️ I am unable to reach an AI reasoning engine. Please ensure your Google Gemini API key or Anthropic Claude API key is configured in Settings.";
+  // 6. Transparent Actionable Diagnostic Error Stream
+  const errMsg = diagnosticError
+    ? `⚠️ ${diagnosticError}`
+    : (!geminiKey && !claudeKey && !openaiKey && !env?.AI)
+    ? "⚠️ No API keys found. Please open Settings, enter your Google Gemini API Key, and click 'Apply Settings'."
+    : "⚠️ Unable to establish connection with AI reasoning engine.";
+
   return new Response(
     `data: {"type":"token","content":${JSON.stringify(errMsg)}}\n\ndata: [DONE]\n\n`,
     {
@@ -288,10 +331,10 @@ export async function askSteveStream(
 }
 
 /**
- * Streams response from Google Gemini API via SSE.
+ * Streams response from Google Gemini API via SSE with transparent diagnostics.
  * Uses gemini-2.0-flash with fallback to gemini-1.5-flash.
  */
-async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Response | null> {
+async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<{ response?: Response; error?: string }> {
   const filtered = messages.filter((m) => m.role !== "system");
   if (filtered.length === 0) {
     filtered.push({ role: "user", content: "Hello Steve" });
@@ -311,6 +354,8 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
   const systemInstruction = messages.find((m) => m.role === "system")?.content;
 
   const models = ["gemini-2.0-flash", "gemini-1.5-flash"];
+  let lastError = "";
+
   for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
@@ -365,49 +410,63 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<Re
           },
         });
 
-        return new Response(res.body.pipeThrough(transform), {
-          headers: {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache",
-            "Access-Control-Allow-Origin": "*",
-          },
-        });
+        return {
+          response: new Response(res.body.pipeThrough(transform), {
+            headers: {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache",
+              "Access-Control-Allow-Origin": "*",
+            },
+          }),
+        };
       } else {
-        const errText = await res.text().catch(() => "");
-        console.warn(`[GEMINI] Stream model ${model} returned ${res.status}: ${errText}`);
+        const data: any = await res.json().catch(() => null);
+        if (data?.error) {
+          lastError = `Google Gemini (${model}) Error [${data.error.code || res.status}]: ${data.error.message || JSON.stringify(data.error)}`;
+        } else {
+          const errText = await res.text().catch(() => "");
+          lastError = `Google Gemini (${model}) Error [${res.status}]: ${errText || res.statusText}`;
+        }
+        console.warn(`[GEMINI] Stream model ${model} returned ${res.status}: ${lastError}`);
       }
-    } catch (err) {
+    } catch (err: any) {
+      lastError = `Google Gemini (${model}) Network Error: ${err.message || String(err)}`;
       console.warn(`[GEMINI] Stream model ${model} error:`, err);
     }
   }
 
   // Fallback: If SSE stream endpoint failed, call non-streaming generateGemini and stream result
   try {
-    const fullText = await generateGemini(apiKey, messages);
-    if (fullText && fullText.trim()) {
-      return new Response(
-        `data: {"type":"token","content":${JSON.stringify(fullText)}}\n\ndata: [DONE]\n\n`,
-        {
-          headers: {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache",
-            "Access-Control-Allow-Origin": "*",
-          },
-        }
-      );
+    const fullTextResult = await generateGemini(apiKey, messages);
+    if (fullTextResult.text && fullTextResult.text.trim()) {
+      return {
+        response: new Response(
+          `data: {"type":"token","content":${JSON.stringify(fullTextResult.text)}}\n\ndata: [DONE]\n\n`,
+          {
+            headers: {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache",
+              "Access-Control-Allow-Origin": "*",
+            },
+          }
+        ),
+      };
     }
-  } catch (genErr) {
+    if (fullTextResult.error) {
+      lastError = fullTextResult.error;
+    }
+  } catch (genErr: any) {
     console.warn("[GEMINI] Fallback non-stream generation error:", genErr);
   }
 
-  return null;
+  return { error: lastError };
 }
 
 /**
- * Google Gemini non-streaming helper.
+ * Google Gemini non-streaming helper with transparent error diagnostics.
  * Uses gemini-2.0-flash with fallback to gemini-1.5-flash.
  */
-async function generateGemini(apiKey: string, messages: ChatMessage[], options?: SteveChatOptions): Promise<string> {
+async function generateGemini(apiKey: string, messages: ChatMessage[], options?: SteveChatOptions): Promise<{ text?: string; error?: string }> {
   const filtered = messages.filter((m) => m.role !== "system");
   if (filtered.length === 0) filtered.push({ role: "user", content: "Hello Steve" });
 
@@ -424,6 +483,8 @@ async function generateGemini(apiKey: string, messages: ChatMessage[], options?:
   const systemInstruction = messages.find((m) => m.role === "system")?.content;
 
   const models = ["gemini-2.0-flash", "gemini-1.5-flash"];
+  let lastError = "";
+
   for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -440,19 +501,26 @@ async function generateGemini(apiKey: string, messages: ChatMessage[], options?:
         }),
       });
 
-      if (res.ok) {
-        const data: any = await res.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text && text.trim()) return text;
-      } else {
-        const errText = await res.text().catch(() => "");
-        console.warn(`[GEMINI] Model ${model} generation returned ${res.status}: ${errText}`);
+      const data: any = await res.json().catch(() => null);
+
+      if (res.ok && data?.candidates?.[0]?.content?.parts?.[0]?.text) {
+        return { text: data.candidates[0].content.parts[0].text };
       }
-    } catch (err) {
+
+      if (data?.error) {
+        lastError = `Google Gemini (${model}) Error [${data.error.code || res.status}]: ${data.error.message || JSON.stringify(data.error)}`;
+        console.warn(`[GEMINI] ${lastError}`);
+      } else if (!res.ok) {
+        lastError = `Google Gemini (${model}) Error [${res.status}]: ${res.statusText || "Generation failed"}`;
+        console.warn(`[GEMINI] ${lastError}`);
+      }
+    } catch (err: any) {
+      lastError = `Google Gemini (${model}) Network Error: ${err.message || String(err)}`;
       console.warn(`[GEMINI] Model ${model} generation error:`, err);
     }
   }
-  return "";
+
+  return { error: lastError };
 }
 
 /**

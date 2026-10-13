@@ -3,6 +3,8 @@
  * Manages authenticated requests and SSE token streaming to Cloudflare Worker Edge Backend.
  */
 
+import { getActiveApiKeys, saveApiKeys } from "./storage";
+
 export interface User {
   username: string;
   role: string;
@@ -255,23 +257,11 @@ export const api = {
     maxTokens = 2048,
     image?: string
   ): Promise<ChatResponse> {
-    const geminiKey =
-      localStorage.getItem("steve_gemini_key") ||
-      localStorage.getItem("steve_gemini_api_key") ||
-      "";
-    const claudeKey =
-      localStorage.getItem("steve_claude_key") ||
-      localStorage.getItem("steve_claude_api_key") ||
-      localStorage.getItem("steve_anthropic_api_key") ||
-      "";
-    const openaiKey =
-      localStorage.getItem("steve_openai_key") ||
-      localStorage.getItem("steve_openai_api_key") ||
-      "";
-    const deepseekKey =
-      localStorage.getItem("steve_deepseek_key") ||
-      localStorage.getItem("steve_deepseek_api_key") ||
-      "";
+    const keys = getActiveApiKeys();
+    const geminiKey = keys.gemini;
+    const claudeKey = keys.claude;
+    const openaiKey = keys.openai;
+    const deepseekKey = keys.deepseek;
 
     const mentorKeys = {
       geminiApiKey: geminiKey,
@@ -284,6 +274,8 @@ export const api = {
       method: "POST",
       headers: {
         "x-mentor-keys": JSON.stringify(mentorKeys),
+        "x-gemini-key": geminiKey,
+        "x-claude-key": claudeKey,
       },
       body: JSON.stringify({
         messages,
@@ -295,6 +287,8 @@ export const api = {
         claudeKey,
         openaiKey,
         deepseekKey,
+        geminiApiKey: geminiKey,
+        claudeApiKey: claudeKey,
         mentorKeys,
       }),
     });
@@ -319,23 +313,11 @@ export const api = {
     const startTime = Date.now();
     const token = this.getToken();
 
-    const geminiKey =
-      localStorage.getItem("steve_gemini_key") ||
-      localStorage.getItem("steve_gemini_api_key") ||
-      "";
-    const claudeKey =
-      localStorage.getItem("steve_claude_key") ||
-      localStorage.getItem("steve_claude_api_key") ||
-      localStorage.getItem("steve_anthropic_api_key") ||
-      "";
-    const openaiKey =
-      localStorage.getItem("steve_openai_key") ||
-      localStorage.getItem("steve_openai_api_key") ||
-      "";
-    const deepseekKey =
-      localStorage.getItem("steve_deepseek_key") ||
-      localStorage.getItem("steve_deepseek_api_key") ||
-      "";
+    const keys = getActiveApiKeys();
+    const geminiKey = keys.gemini;
+    const claudeKey = keys.claude;
+    const openaiKey = keys.openai;
+    const deepseekKey = keys.deepseek;
 
     const mentorKeys = {
       geminiApiKey: geminiKey,
@@ -347,6 +329,8 @@ export const api = {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "x-mentor-keys": JSON.stringify(mentorKeys),
+      "x-gemini-key": geminiKey,
+      "x-claude-key": claudeKey,
     };
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
@@ -365,6 +349,8 @@ export const api = {
         claudeKey,
         openaiKey,
         deepseekKey,
+        geminiApiKey: geminiKey,
+        claudeApiKey: claudeKey,
         mentorKeys,
         escalationConfig: {
           allowEscalation: Boolean(claudeKey || openaiKey),
@@ -613,45 +599,22 @@ export const api = {
 
   // Knowledge Distillation & AI Mentor Training (Phase 9)
   getMentorKeys(): MentorKeys {
+    const keys = getActiveApiKeys();
     return {
-      geminiApiKey:
-        localStorage.getItem("steve_gemini_key") ||
-        localStorage.getItem("steve_gemini_api_key") ||
-        "",
-      claudeApiKey:
-        localStorage.getItem("steve_claude_key") ||
-        localStorage.getItem("steve_claude_api_key") ||
-        localStorage.getItem("steve_anthropic_api_key") ||
-        "",
-      openAiApiKey:
-        localStorage.getItem("steve_openai_key") ||
-        localStorage.getItem("steve_openai_api_key") ||
-        "",
-      deepseekApiKey:
-        localStorage.getItem("steve_deepseek_key") ||
-        localStorage.getItem("steve_deepseek_api_key") ||
-        "",
+      geminiApiKey: keys.gemini,
+      claudeApiKey: keys.claude,
+      openAiApiKey: keys.openai,
+      deepseekApiKey: keys.deepseek,
     };
   },
 
   setMentorKeys(keys: MentorKeys): void {
-    if (keys.geminiApiKey !== undefined) {
-      localStorage.setItem("steve_gemini_api_key", keys.geminiApiKey.trim());
-      localStorage.setItem("steve_gemini_key", keys.geminiApiKey.trim());
-    }
-    if (keys.claudeApiKey !== undefined) {
-      localStorage.setItem("steve_claude_api_key", keys.claudeApiKey.trim());
-      localStorage.setItem("steve_anthropic_api_key", keys.claudeApiKey.trim());
-      localStorage.setItem("steve_claude_key", keys.claudeApiKey.trim());
-    }
-    if (keys.openAiApiKey !== undefined) {
-      localStorage.setItem("steve_openai_api_key", keys.openAiApiKey.trim());
-      localStorage.setItem("steve_openai_key", keys.openAiApiKey.trim());
-    }
-    if (keys.deepseekApiKey !== undefined) {
-      localStorage.setItem("steve_deepseek_api_key", keys.deepseekApiKey.trim());
-      localStorage.setItem("steve_deepseek_key", keys.deepseekApiKey.trim());
-    }
+    saveApiKeys({
+      gemini: keys.geminiApiKey,
+      claude: keys.claudeApiKey,
+      openai: keys.openAiApiKey,
+      deepseek: keys.deepseekApiKey,
+    });
   },
 
   async distillLesson(

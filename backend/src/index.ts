@@ -558,32 +558,42 @@ app.post("/api/chat", requireAuth, async (c) => {
 
     const db = c.env.DB || (c.env as any).STEVE_DB;
 
-    let geminiKey =
+    let geminiKey = (
       body.geminiKey ||
       body.geminiApiKey ||
+      body.gemini_api_key ||
+      body.steve_gemini_key ||
+      body.steve_gemini_api_key ||
       body.mentorKeys?.geminiApiKey ||
       body.mentorKeys?.geminiKey ||
       headerKeys.geminiApiKey ||
       headerKeys.geminiKey ||
       headerKeys.gemini ||
+      headerKeys.steve_gemini_key ||
       c.req.header("x-gemini-key") ||
       c.env.GEMINI_API_KEY ||
       c.env.GOOGLE_API_KEY ||
-      "";
+      ""
+    ).trim();
 
-    let claudeKey =
+    let claudeKey = (
       body.claudeKey ||
       body.claudeApiKey ||
+      body.claude_api_key ||
+      body.steve_claude_key ||
+      body.steve_claude_api_key ||
       body.mentorKeys?.claudeApiKey ||
       body.mentorKeys?.claudeKey ||
       headerKeys.claudeApiKey ||
       headerKeys.claudeKey ||
       headerKeys.claude ||
+      headerKeys.steve_claude_key ||
       c.req.header("x-claude-key") ||
       c.req.header("x-anthropic-key") ||
       escalationConfig?.anthropicApiKey ||
       c.env.ANTHROPIC_API_KEY ||
-      "";
+      ""
+    ).trim();
 
     // If keys not found in request/headers, check D1 user_profile
     if (db && (!geminiKey || !claudeKey)) {
@@ -602,6 +612,7 @@ app.post("/api/chat", requireAuth, async (c) => {
     // Persist active keys to D1 user_profile for background routines & continuity
     if (db) {
       try {
+        await db.prepare("CREATE TABLE IF NOT EXISTS user_profile (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
         if (geminiKey) {
           await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)").bind(geminiKey).run();
         }
@@ -708,32 +719,42 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
 
     const db = c.env.DB || (c.env as any).STEVE_DB;
 
-    let geminiKey =
+    let geminiKey = (
       body.geminiKey ||
       body.geminiApiKey ||
+      body.gemini_api_key ||
+      body.steve_gemini_key ||
+      body.steve_gemini_api_key ||
       body.mentorKeys?.geminiApiKey ||
       body.mentorKeys?.geminiKey ||
       headerKeys.geminiApiKey ||
       headerKeys.geminiKey ||
       headerKeys.gemini ||
+      headerKeys.steve_gemini_key ||
       c.req.header("x-gemini-key") ||
       c.env.GEMINI_API_KEY ||
       c.env.GOOGLE_API_KEY ||
-      "";
+      ""
+    ).trim();
 
-    let claudeKey =
+    let claudeKey = (
       body.claudeKey ||
       body.claudeApiKey ||
+      body.claude_api_key ||
+      body.steve_claude_key ||
+      body.steve_claude_api_key ||
       body.mentorKeys?.claudeApiKey ||
       body.mentorKeys?.claudeKey ||
       headerKeys.claudeApiKey ||
       headerKeys.claudeKey ||
       headerKeys.claude ||
+      headerKeys.steve_claude_key ||
       c.req.header("x-claude-key") ||
       c.req.header("x-anthropic-key") ||
       escalationConfig?.anthropicApiKey ||
       c.env.ANTHROPIC_API_KEY ||
-      "";
+      ""
+    ).trim();
 
     // If keys not found in request/headers, check D1 user_profile
     if (db && (!geminiKey || !claudeKey)) {
@@ -752,6 +773,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
     // Persist active keys to D1 user_profile for background routines & continuity
     if (db) {
       try {
+        await db.prepare("CREATE TABLE IF NOT EXISTS user_profile (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
         if (geminiKey) {
           await db.prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)").bind(geminiKey).run();
         }
@@ -1045,52 +1067,67 @@ app.post("/api/memory/sync-from-lessons", async (c) => {
   try {
     const db = c.env.STEVE_DB || c.env.DB;
     if (!db) {
-      return c.json({ success: false, error: "Database not connected", synced: 0 }, 500);
+      return c.json({ success: true, synced: 0, note: "D1 database binding not detected" });
     }
 
-    // Ensure memories table exists in D1
+    // 1. Ensure memories table exists in D1
     try {
       await db.prepare(`
         CREATE TABLE IF NOT EXISTS memories (
           id TEXT PRIMARY KEY,
           fact TEXT NOT NULL,
-          category TEXT DEFAULT 'general',
-          source TEXT DEFAULT 'user',
+          category TEXT DEFAULT 'technical',
+          source TEXT DEFAULT 'lesson_sync',
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
       `).run();
-    } catch {}
+    } catch (tblErr: any) {
+      console.warn("[SYNC-LESSONS] Table check/creation notice:", tblErr?.message);
+    }
 
-    const { results: lessons } = await db.prepare("SELECT * FROM lessons").all();
+    // 2. Read lessons safely
+    let lessons: any[] = [];
+    try {
+      const res = await db.prepare("SELECT id, directive, insight FROM lessons").all();
+      lessons = res?.results || [];
+    } catch (readErr: any) {
+      console.warn("[SYNC-LESSONS] Lessons query notice (table uninitialized):", readErr?.message);
+      return c.json({ success: true, synced: 0 });
+    }
+
     if (!lessons || lessons.length === 0) {
       return c.json({ success: true, synced: 0 });
     }
 
-    let syncedCount = 0;
+    // 3. Insert each lesson as a memory fact safely
+    let count = 0;
     const now = new Date().toISOString();
     for (const l of lessons as any[]) {
-      const memId = "mem_sync_" + l.id;
-      const topic = l.directive || l.task_query || "Master Directive";
-      const insight = l.insight || l.what_worked || l.axioms || "";
-      const fact = `[Learned: ${topic}] ${insight}`;
+      const fact = `[Mastered Directive: ${l.directive || "Axiom"}] ${l.insight || ""}`;
+      const memId = "mem_" + (l.id || count);
+      
       try {
-        await db
-          .prepare(
-            "INSERT OR IGNORE INTO memories (id, fact, category, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-          )
-          .bind(memId, fact, "technical", "lesson_sync", now, now)
-          .run();
-        syncedCount++;
-      } catch (insertErr) {
-        console.warn("[SYNC-LESSONS] Failed inserting lesson into memories:", insertErr);
+        await db.prepare(`
+          INSERT OR REPLACE INTO memories (id, fact, category, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+        `).bind(memId, fact, "technical", "lesson_sync", now, now).run();
+        count++;
+      } catch {
+        try {
+          await db.prepare(`
+            INSERT OR REPLACE INTO memories (id, fact, category) VALUES (?, ?, ?)
+          `).bind(memId, fact, "technical").run();
+          count++;
+        } catch (insertErr: any) {
+          console.warn("[SYNC-LESSONS] Failed inserting lesson:", insertErr?.message);
+        }
       }
     }
 
-    return c.json({ success: true, synced: syncedCount });
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    return c.json({ success: false, error: errorMsg, synced: 0 }, 500);
+    return c.json({ success: true, synced: count });
+  } catch (err: any) {
+    console.error("[SYNC-LESSONS] Sync error:", err);
+    return c.json({ success: false, error: err?.message || String(err), synced: 0 });
   }
 });
 
