@@ -3,10 +3,6 @@
   "version": "2.0.0",
   "description": "Steve: Autonomous, tool-using, memory-backed, self-evaluating edge agent",
   "private": true,
-  "workspaces": [
-    "frontend",
-    "backend"
-  ],
   "scripts": {
     "build": "npm --prefix frontend run build",
     "build:frontend": "npm --prefix frontend run build",
