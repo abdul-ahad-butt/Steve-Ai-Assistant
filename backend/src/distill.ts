@@ -4,6 +4,8 @@
  * to distill structured lessons, architectural axioms, and fine-tuning datasets for Gemma-4-12b-it.
  */
 
+import { getDomainForTopic } from "./mentor";
+
 export interface MentorKeys {
   geminiApiKey?: string;
   claudeApiKey?: string;
@@ -26,19 +28,19 @@ export interface DistillLessonOutput {
 }
 
 const DISTILL_SYSTEM_PROMPT =
-  "You are a world-class principal computer scientist, cybersecurity architect, and autonomous mentor.\n" +
-  "Your task is to distill elite technical mastery on a specified topic into structured knowledge for local training.\n\n" +
+  "You are a world-class principal computer scientist, systems architect, polymath engineer, and executive mentor.\n" +
+  "Your task is to distill elite technical, strategic, and practical mastery on a specified topic into structured knowledge for Steve's autonomous brain.\n\n" +
   "CRITICAL REQUIREMENT: Output MUST be valid JSON only, conforming to this exact schema:\n" +
   "{\n" +
   '  "topic": "Topic Name",\n' +
   '  "directive": "Master Architectural Directive Summary",\n' +
   '  "axioms": ["Core invariant 1", "Core invariant 2", "Core invariant 3"],\n' +
   '  "reasoning_steps": ["Step 1 rationale...", "Step 2 technical analysis...", "Step 3 hardening..."],\n' +
-  '  "code_pattern": "// Production-grade implementation code pattern\\n...",\n' +
-  '  "pitfalls": ["Common vulnerability or anti-pattern 1", "Performance bottleneck 2"],\n' +
+  '  "code_pattern": "// Production-grade implementation code pattern or strategic model\\n...",\n' +
+  '  "pitfalls": ["Common vulnerability, anti-pattern, or bottleneck 1", "Pitfall 2"],\n' +
   '  "training_pairs": [\n' +
   '    {"instruction": "Technical query on topic", "input": "", "output": "Rigorous production answer"},\n' +
-  '    {"instruction": "Hardening scenario on topic", "input": "Scenario details", "output": "Specific remediation"}\n' +
+  '    {"instruction": "Practical scenario on topic", "input": "Scenario details", "output": "Specific remediation"}\n' +
   "  ]\n" +
   "}";
 
@@ -392,12 +394,13 @@ export async function executeDistillation(options: {
     // Step 3: Store in D1 Memories table for fast vector/text recall & Memory tab sync
     try {
       const memoryFact = `[Mastered Directive: ${topic}] ${distilled.directive || (distilled.axioms || []).slice(0, 3).join("; ")}`;
+      const topicCategory = getDomainForTopic(topic);
       await db
         .prepare(
           `INSERT OR IGNORE INTO memories (id, fact, category, source, created_at, updated_at)
-           VALUES (?, ?, 'cybersecurity', ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .bind(memoryId, memoryFact, `mentor:${providerStr}`, now, now)
+        .bind(memoryId, memoryFact, topicCategory, `mentor:${providerStr}`, now, now)
         .run();
     } catch (e) {
       console.warn("[DISTILL] Notice saving to D1 memories:", e);

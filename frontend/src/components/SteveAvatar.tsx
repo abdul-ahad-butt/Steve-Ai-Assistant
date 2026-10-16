@@ -1,30 +1,37 @@
 import React, { useEffect, useState } from "react";
+import type { SteveEmotion } from "../lib/api";
 
 export type AvatarStatus = "idle" | "listening" | "thinking" | "speaking";
+export type { SteveEmotion };
 
 interface SteveAvatarProps {
   status: AvatarStatus;
+  emotion?: SteveEmotion;
   size?: "sm" | "md" | "lg";
   className?: string;
+  showMoodPill?: boolean;
 }
 
 export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   status,
+  emotion = "happy",
   size = "md",
   className = "",
+  showMoodPill = false,
 }) => {
   const [blink, setBlink] = useState(false);
   const [pulsePhase, setPulsePhase] = useState(0);
 
-  // Blinking loop for natural humanoid behavior
+  // Blinking loop for natural humanoid behavior (more frequent when excited/happy)
   useEffect(() => {
+    const blinkIntervalMs = emotion === "excited" || emotion === "happy" ? 3200 : 4200;
     const blinkInterval = setInterval(() => {
       setBlink(true);
       setTimeout(() => setBlink(false), 160);
-    }, 4200);
+    }, blinkIntervalMs);
 
     return () => clearInterval(blinkInterval);
-  }, []);
+  }, [emotion]);
 
   // Waveform loop for speaking and thinking states
   useEffect(() => {
@@ -42,20 +49,47 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   const sizeDimensions = {
     sm: "w-10 h-10",
     md: "w-24 h-24",
-    lg: "w-40 h-40",
+    lg: "w-36 h-36",
   };
 
+  // Dynamic emotional aura & glow
   const getGlowColor = () => {
-    switch (status) {
-      case "listening":
-        return "rgba(16, 185, 129, 0.4)"; // Emerald
-      case "thinking":
-        return "rgba(168, 85, 247, 0.45)"; // Violet
-      case "speaking":
-        return "rgba(0, 240, 255, 0.5)"; // Cyan
-      case "idle":
+    if (status === "speaking") return "rgba(0, 240, 255, 0.55)";
+    if (status === "listening") return "rgba(16, 185, 129, 0.55)";
+    if (status === "thinking") return "rgba(168, 85, 247, 0.5)";
+
+    switch (emotion) {
+      case "excited":
+      case "happy":
+        return "rgba(16, 185, 129, 0.45)"; // Warm Cyan-Emerald
+      case "empathetic":
+      case "calm":
+        return "rgba(20, 184, 166, 0.4)"; // Soft Teal-Amber
+      case "focused":
+      case "vigilant":
+        return "rgba(99, 102, 241, 0.5)"; // Crisp Electric-Blue / Indigo
       default:
-        return "rgba(0, 240, 255, 0.25)"; // Cyan subtle
+        return "rgba(0, 240, 255, 0.3)";
+    }
+  };
+
+  const getHaloStroke = () => {
+    if (status === "thinking") return "#a855f7";
+    if (status === "listening") return "#10b981";
+    if (status === "speaking") return "#00f0ff";
+
+    switch (emotion) {
+      case "excited":
+      case "happy":
+        return "#10b981"; // Emerald
+      case "empathetic":
+      case "calm":
+        return "#14b8a6"; // Teal
+      case "focused":
+      case "vigilant":
+        return "#6366f1"; // Indigo
+      default:
+        return "#00f0ff";
     }
   };
 
@@ -87,11 +121,63 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
     }
   };
 
+  // Live Mood Pill metadata based on Steve's live emotional state
+  const getMoodPillInfo = () => {
+    switch (emotion) {
+      case "excited":
+        return {
+          icon: "🚀",
+          label: "Mood: Energized & Inspired",
+          badgeClass: "bg-emerald-950/70 border-emerald-500/40 text-emerald-300",
+        };
+      case "happy":
+        return {
+          icon: "😊",
+          label: "Mood: Enthusiastic & Ready",
+          badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        };
+      case "empathetic":
+        return {
+          icon: "🤝",
+          label: "Mood: Supportive & Attentive",
+          badgeClass: "bg-teal-950/70 border-teal-500/40 text-teal-300",
+        };
+      case "calm":
+        return {
+          icon: "🌿",
+          label: "Mood: Reassuring & Grounded",
+          badgeClass: "bg-emerald-950/60 border-emerald-600/40 text-emerald-300",
+        };
+      case "focused":
+        return {
+          icon: "🎯",
+          label: "Mood: Deep Focus & Analytical",
+          badgeClass: "bg-indigo-950/70 border-indigo-500/40 text-indigo-300",
+        };
+      case "vigilant":
+        return {
+          icon: "🛡️",
+          label: "Mood: Vigilant & Thorough",
+          badgeClass: "bg-purple-950/70 border-purple-500/40 text-purple-300",
+        };
+      default:
+        return {
+          icon: "😊",
+          label: "Mood: Ready to Assist",
+          badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        };
+    }
+  };
+
+  const mood = getMoodPillInfo();
+
   return (
     <div className={`flex flex-col items-center justify-center ${className}`}>
       {/* Outer Glow Wrapper */}
       <div
-        className={`relative ${sizeDimensions[size]} transition-all duration-500`}
+        className={`relative ${sizeDimensions[size]} transition-all duration-500 ${
+          emotion === "calm" || emotion === "empathetic" ? "animate-pulse" : ""
+        }`}
         style={{
           filter: `drop-shadow(0 0 16px ${getGlowColor()})`,
         }}
@@ -107,11 +193,11 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             cx="60"
             cy="60"
             r="54"
-            stroke={status === "thinking" ? "#a855f7" : status === "listening" ? "#10b981" : "#00f0ff"}
+            stroke={getHaloStroke()}
             strokeWidth="1.5"
             strokeDasharray={status === "thinking" ? "6 4" : "100 0"}
             strokeDashoffset={pulsePhase * 0.5}
-            opacity={status === "idle" ? 0.3 : 0.8}
+            opacity={status === "idle" ? 0.45 : 0.85}
             className={status === "thinking" ? "animate-spin" : ""}
             style={{ transformOrigin: "60px 60px" }}
           />
@@ -135,35 +221,53 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
           <path
             d="M60 16 C 38 16, 32 34, 32 54 C 32 72, 44 80, 60 80 C 76 80, 88 72, 88 54 C 88 34, 82 16, 60 16 Z"
             fill="#0b1120"
-            stroke="#1e2e50"
+            stroke={emotion === "focused" || emotion === "vigilant" ? "#312e81" : "#1e2e50"}
             strokeWidth="2"
           />
 
           {/* Head Neural Circuit Nodes */}
           <path
             d="M44 26 L52 36 L68 36 L76 26"
-            stroke={status === "thinking" ? "#c084fc" : "#00f0ff"}
+            stroke={
+              status === "thinking"
+                ? "#c084fc"
+                : emotion === "focused" || emotion === "vigilant"
+                ? "#818cf8"
+                : emotion === "happy" || emotion === "excited"
+                ? "#34d399"
+                : "#00f0ff"
+            }
             strokeWidth="1.2"
-            opacity={status === "thinking" ? 0.9 : 0.3}
+            opacity={status === "thinking" ? 0.9 : 0.4}
             strokeDasharray={status === "thinking" ? "3 3" : "none"}
           />
-          <circle cx="52" cy="36" r="1.5" fill={status === "thinking" ? "#a855f7" : "#00f0ff"} />
-          <circle cx="68" cy="36" r="1.5" fill={status === "thinking" ? "#a855f7" : "#00f0ff"} />
+          <circle
+            cx="52"
+            cy="36"
+            r="1.5"
+            fill={status === "thinking" ? "#a855f7" : emotion === "focused" ? "#6366f1" : "#00f0ff"}
+          />
+          <circle
+            cx="68"
+            cy="36"
+            r="1.5"
+            fill={status === "thinking" ? "#a855f7" : emotion === "focused" ? "#6366f1" : "#00f0ff"}
+          />
 
           {/* Cyber Visor / Eye Brow Frame */}
           <path
             d="M38 43 L82 43"
-            stroke="#1f2937"
+            stroke={emotion === "focused" ? "#3730a3" : "#1f2937"}
             strokeWidth="3"
             strokeLinecap="round"
           />
 
-          {/* Eyes (Left & Right) */}
+          {/* Eyes (Left & Right) with Emotional Modulation */}
           {blink ? (
             // Blinking Slit
             <>
-              <line x1="43" y1="52" x2="53" y2="52" stroke="#38bdf8" strokeWidth="1.5" />
-              <line x1="67" y1="52" x2="77" y2="52" stroke="#38bdf8" strokeWidth="1.5" />
+              <line x1="43" y1="52" x2="53" y2="52" stroke="#38bdf8" strokeWidth="1.5" strokeLinecap="round" />
+              <line x1="67" y1="52" x2="77" y2="52" stroke="#38bdf8" strokeWidth="1.5" strokeLinecap="round" />
             </>
           ) : (
             <>
@@ -172,17 +276,39 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
                 x="42"
                 y="48"
                 width="12"
-                height="8"
+                height={emotion === "focused" || emotion === "vigilant" ? "7" : "8"}
                 rx="3"
                 fill="#030712"
-                stroke={status === "listening" ? "#34d399" : status === "thinking" ? "#c084fc" : "#38bdf8"}
+                stroke={
+                  status === "listening"
+                    ? "#34d399"
+                    : status === "thinking"
+                    ? "#c084fc"
+                    : emotion === "happy" || emotion === "excited"
+                    ? "#34d399"
+                    : emotion === "empathetic" || emotion === "calm"
+                    ? "#2dd4bf"
+                    : "#38bdf8"
+                }
                 strokeWidth="1.5"
               />
               <circle
                 cx={status === "listening" ? "49" : "48"}
                 cy="52"
-                r="2.5"
-                fill={status === "listening" ? "#10b981" : status === "thinking" ? "#a855f7" : "#00f0ff"}
+                r={emotion === "excited" ? "3" : "2.5"}
+                fill={
+                  status === "listening"
+                    ? "#10b981"
+                    : status === "thinking"
+                    ? "#a855f7"
+                    : emotion === "happy" || emotion === "excited"
+                    ? "#10b981"
+                    : emotion === "empathetic" || emotion === "calm"
+                    ? "#14b8a6"
+                    : emotion === "focused" || emotion === "vigilant"
+                    ? "#6366f1"
+                    : "#00f0ff"
+                }
                 className={status === "thinking" ? "animate-ping" : ""}
               />
 
@@ -191,17 +317,39 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
                 x="66"
                 y="48"
                 width="12"
-                height="8"
+                height={emotion === "focused" || emotion === "vigilant" ? "7" : "8"}
                 rx="3"
                 fill="#030712"
-                stroke={status === "listening" ? "#34d399" : status === "thinking" ? "#c084fc" : "#38bdf8"}
+                stroke={
+                  status === "listening"
+                    ? "#34d399"
+                    : status === "thinking"
+                    ? "#c084fc"
+                    : emotion === "happy" || emotion === "excited"
+                    ? "#34d399"
+                    : emotion === "empathetic" || emotion === "calm"
+                    ? "#2dd4bf"
+                    : "#38bdf8"
+                }
                 strokeWidth="1.5"
               />
               <circle
                 cx={status === "listening" ? "71" : "72"}
                 cy="52"
-                r="2.5"
-                fill={status === "listening" ? "#10b981" : status === "thinking" ? "#a855f7" : "#00f0ff"}
+                r={emotion === "excited" ? "3" : "2.5"}
+                fill={
+                  status === "listening"
+                    ? "#10b981"
+                    : status === "thinking"
+                    ? "#a855f7"
+                    : emotion === "happy" || emotion === "excited"
+                    ? "#10b981"
+                    : emotion === "empathetic" || emotion === "calm"
+                    ? "#14b8a6"
+                    : emotion === "focused" || emotion === "vigilant"
+                    ? "#6366f1"
+                    : "#00f0ff"
+                }
                 className={status === "thinking" ? "animate-ping" : ""}
               />
             </>
@@ -229,7 +377,7 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             strokeWidth="0.8"
           />
 
-          {/* Mouth / Voice Synthesizer Aperture */}
+          {/* Mouth / Voice Synthesizer Aperture with Dynamic Emotional Expressions */}
           {status === "speaking" ? (
             // Audio-reactive equalizer mouth
             (() => {
@@ -237,40 +385,18 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
               const h1 = Math.max(2, 4 + Math.abs(Math.cos(pulsePhase * 0.35)) * 10);
               const h2 = Math.max(2, 3 + Math.abs(Math.sin(pulsePhase * 0.3)) * 9);
               const h3 = Math.max(2, 2 + Math.abs(Math.cos(pulsePhase * 0.2)) * 6);
+              const mouthColor =
+                emotion === "happy" || emotion === "excited"
+                  ? "#34d399"
+                  : emotion === "empathetic" || emotion === "calm"
+                  ? "#2dd4bf"
+                  : "#00f0ff";
               return (
                 <g transform="translate(48, 62)">
-                  <rect
-                    x="0"
-                    y={Math.max(0, 7 - h0 / 2)}
-                    width="3"
-                    height={h0}
-                    rx="1"
-                    fill="#00f0ff"
-                  />
-                  <rect
-                    x="7"
-                    y={Math.max(0, 7 - h1 / 2)}
-                    width="3"
-                    height={h1}
-                    rx="1"
-                    fill="#38bdf8"
-                  />
-                  <rect
-                    x="14"
-                    y={Math.max(0, 7 - h2 / 2)}
-                    width="3"
-                    height={h2}
-                    rx="1"
-                    fill="#00f0ff"
-                  />
-                  <rect
-                    x="21"
-                    y={Math.max(0, 7 - h3 / 2)}
-                    width="3"
-                    height={h3}
-                    rx="1"
-                    fill="#38bdf8"
-                  />
+                  <rect x="0" y={Math.max(0, 7 - h0 / 2)} width="3" height={h0} rx="1" fill={mouthColor} />
+                  <rect x="7" y={Math.max(0, 7 - h1 / 2)} width="3" height={h1} rx="1" fill="#38bdf8" />
+                  <rect x="14" y={Math.max(0, 7 - h2 / 2)} width="3" height={h2} rx="1" fill={mouthColor} />
+                  <rect x="21" y={Math.max(0, 7 - h3 / 2)} width="3" height={h3} rx="1" fill="#38bdf8" />
                 </g>
               );
             })()
@@ -286,15 +412,37 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
               strokeLinecap="round"
               opacity="0.8"
             />
-          ) : (
-            // Idle subtle confident smile line
+          ) : emotion === "happy" || emotion === "excited" ? (
+            // Curved smiling mouth SVG path
             <path
-              d="M52 66 Q60 70 68 66"
-              stroke="#0284c7"
-              strokeWidth="1.8"
+              d="M49 63 Q60 74 71 63"
+              stroke="#10b981"
+              strokeWidth="2.2"
               strokeLinecap="round"
               fill="none"
-              opacity="0.6"
+              opacity="0.95"
+            />
+          ) : emotion === "empathetic" || emotion === "calm" ? (
+            // Gentle reassuring warm curve
+            <path
+              d="M51 65 Q60 70 69 65"
+              stroke="#14b8a6"
+              strokeWidth="2"
+              strokeLinecap="round"
+              fill="none"
+              opacity="0.9"
+            />
+          ) : (
+            // Focused / Vigilant / Neutral deliberate line
+            <line
+              x1="52"
+              y1="66"
+              x2="68"
+              y2="66"
+              stroke="#6366f1"
+              strokeWidth="2"
+              strokeLinecap="round"
+              opacity="0.85"
             />
           )}
         </svg>
@@ -305,14 +453,25 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
         )}
       </div>
 
-      {/* Telemetry Badge */}
+      {/* Telemetry Badge & Live Mood Pill */}
       {size !== "sm" && (
-        <div
-          className={`mt-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
-        >
-          ● STEVE: {getStatusText()}
+        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+          <div
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
+          >
+            ● STEVE: {getStatusText()}
+          </div>
+          {(showMoodPill || size === "lg" || size === "md") && (
+            <div
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border flex items-center space-x-1 transition-all ${mood.badgeClass}`}
+            >
+              <span>{mood.icon}</span>
+              <span>{mood.label}</span>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 };
+

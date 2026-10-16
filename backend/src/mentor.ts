@@ -6,15 +6,71 @@
  * memory facts, and session audit cards directly to Cloudflare D1.
  */
 
-export const CURRICULUM_DOMAINS = [
-  "Advanced Memory Safety & Kernel Hardening in Rust/C",
-  "Zero-Trust Edge Identity, mTLS & Service Mesh Boundaries",
-  "High-Throughput Distributed Consensus & Raft Optimization",
-  "Offensive WebAssembly Sandbox Decompilation & Hardening",
-  "Hardware-Assisted Security & Enclave Isolation (SGX/SEV)",
-  "Post-Quantum Cryptography Implementation in TLS 1.3",
-  "Large-Scale Cloudflare Worker & D1 Relational Caching Topology",
-];
+export const MASTER_CURRICULUM: Record<string, string[]> = {
+  "Full Stack Development": [
+    "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
+    "High-Concurrency Backend APIs (Node.js, Go, Rust, Python FastAPI) & Schema Design"
+  ],
+  "Cybersecurity": [
+    "Zero-Trust Architecture, Penetration Testing, Red/Blue Teaming & Exploit Mitigation",
+    "Application Security (OWASP), Cryptography, Threat Modeling & Incident Response"
+  ],
+  "Problem-Solving & Troubleshooting": [
+    "Systematic Root Cause Analysis (5 Whys, Fault Trees) & Distributed Systems Debugging",
+    "Memory Leak Profiling, Deadlock Resolution & High-Load Bottleneck Triage"
+  ],
+  "Operating Systems & Navigation": [
+    "Linux Kernel Internals, systemd, eBPF, File Systems & Advanced Bash Navigation",
+    "Windows Internals, Registry/Group Policy, PowerShell Automation & macOS Unix Core"
+  ],
+  "Office Productivity Tools": [
+    "Advanced Excel/Google Sheets Financial Models, Array Formulas, Pivot Automation & VBA/Apps Script",
+    "Executive Presentations, Technical Documentation, Notion/Workspace Workflows & Time Management"
+  ],
+  "Artificial Intelligence & Machine Learning": [
+    "LLM Architecture, RAG Pipelines, Vector Databases, LoRA Fine-Tuning & Agentic Workflows",
+    "Deep Learning (PyTorch), Feature Engineering, Evaluation Rubrics & Inference Optimization"
+  ],
+  "DevOps": [
+    "Docker Containerization, Kubernetes Orchestration, Helm & Zero-Downtime Deployments",
+    "CI/CD Pipelines (GitHub Actions), Terraform IaC, Prometheus/Grafana Observability & SRE"
+  ],
+  "Data Analysis": [
+    "Advanced SQL Window Functions, Python Pandas/Polars Dataframes & ETL Pipelines",
+    "Statistical Hypothesis Testing, Predictive Analytics, Cohort Analysis & BI Storytelling"
+  ],
+  "Cloud Computing": [
+    "Cloudflare Pages/Workers/D1/R2 Edge Computing, Serverless & Global State Routing",
+    "AWS, Google Cloud & Azure Multi-Cloud Architecture, IAM Hardening & FinOps Cost Optimization"
+  ],
+  "Systems & Networks": [
+    "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC, TLS 1.3 & WireGuard Mesh Networks",
+    "Load Balancing (L4/L7), Reverse Proxies (Nginx/Envoy), Packet Inspection & Latency Tuning"
+  ],
+  "Programming & Scripting": [
+    "Clean Architecture, SOLID Principles, Design Patterns & Polyglot Mastery (TS, Python, Rust, C++, Go)",
+    "Automated Shell Scripting, AST Manipulation, CLI Tooling & Test-Driven Development"
+  ],
+  "Business & Executive Strategy": [
+    "SaaS Unit Economics (ARR, LTV/CAC, Churn), Financial Modeling & Go-To-Market Strategy",
+    "CEO-Level Proposal Writing, Client Negotiation, Product Roadmapping & Operational Scaling"
+  ]
+};
+
+// Flattened list of all curriculum domains for backwards compatibility
+export const CURRICULUM_DOMAINS = Object.values(MASTER_CURRICULUM).flat();
+
+export function getDomainForTopic(topic: string): string {
+  for (const [domain, topics] of Object.entries(MASTER_CURRICULUM)) {
+    if (topics.some((t) => t.toLowerCase() === topic.toLowerCase() || topic.toLowerCase().includes(t.toLowerCase()))) {
+      return domain;
+    }
+    if (topic.toLowerCase().includes(domain.toLowerCase())) {
+      return domain;
+    }
+  }
+  return "Cross-Domain Engineering";
+}
 
 export interface MentorKeysPayload {
   geminiApiKey?: string;
@@ -59,12 +115,13 @@ function parseSafeJson<T = any>(raw: string): T {
  * Synthesizes a high-level production fallback when external provider keys are offline.
  */
 function createSyntheticMasterclass(topic: string, mentorName: string): TrainingLessonResult {
+  const domain = getDomainForTopic(topic);
   return {
     topic,
-    dialogue_log: `Steve engaged ${mentorName} in a structured Socratic inquiry covering failure boundaries, zero-trust constraints, and low-latency execution guarantees for "${topic}". ${mentorName} deconstructed the control plane invariants and validated fail-closed protocols.`,
-    axioms: `1. Invariant Verification: All boundary transitions in ${topic} must enforce strict mutual cryptographic attestation.\n2. Fail-Closed Principle: Any anomalous state deviation or timeout must trigger an immediate fail-safe abort rather than partial degradation.\n3. Zero-Copy Isolation: Minimize shared memory surfaces across untrusted execution context boundaries.`,
-    code_pattern: `// Production Blueprint: Hardened Pattern for ${topic}\npub struct BoundaryGuard<T> {\n    inner: T,\n    verified_claim: bool,\n}\n\nimpl<T> BoundaryGuard<T> {\n    pub fn new(inner: T, signature: &[u8]) -> Result<Self, &'static str> {\n        if signature.is_empty() { return Err("Invalid attestation signature"); }\n        Ok(Self { inner, verified_claim: true })\n    }\n}`,
-    failure_modes: `1. Time-of-check to time-of-use (TOCTOU) race condition during state handoff.\n2. Unbounded heap allocation under adversarial edge traffic spikes.\n3. Cryptographic nonce reuse in asymmetric transport layers.`,
+    dialogue_log: `Steve engaged ${mentorName} in a structured Socratic inquiry covering failure boundaries, zero-trust constraints, resilience, and execution guarantees for "${topic}" in ${domain}. ${mentorName} deconstructed the control plane invariants and validated fail-closed protocols.`,
+    axioms: `1. Invariant Verification: All boundary transitions in ${topic} must enforce strict mutual attestation and validation.\n2. Fail-Closed Principle: Any anomalous state deviation or timeout must trigger an immediate fail-safe abort rather than partial degradation.\n3. Performance & Precision: Maintain deterministic execution guarantees and eliminate unbounded resource growth.`,
+    code_pattern: `// Production Blueprint: Hardened Pattern for ${topic}\n// Domain: ${domain}\nexport class SystemBoundaryGuard<T> {\n  private verifiedClaim = false;\n  constructor(private inner: T, private token: string) {\n    if (!token) throw new Error("Invalid attestation token");\n    this.verifiedClaim = true;\n  }\n  public execute(): T {\n    if (!this.verifiedClaim) throw new Error("Execution blocked: untrusted boundary");\n    return this.inner;\n  }\n}`,
+    failure_modes: `1. Time-of-check to time-of-use (TOCTOU) race condition during state handoff.\n2. Unbounded heap allocation under adversarial edge traffic spikes.\n3. Cryptographic nonce reuse in asymmetric transport layers or unhandled async exceptions.`,
   };
 }
 
@@ -74,7 +131,8 @@ function createSyntheticMasterclass(topic: string, mentorName: string): Training
  */
 export async function executeAutonomousTrainingSession(
   env: any,
-  passedKeys?: MentorKeysPayload
+  passedKeys?: MentorKeysPayload,
+  overrideTopic?: string
 ): Promise<{ success: boolean; topic: string; mentor: string; session: TrainingSessionRecord }> {
   const db = env.STEVE_DB || env.DB;
 
@@ -99,12 +157,11 @@ export async function executeAutonomousTrainingSession(
   }
 
   // 2. Select next topic from curriculum
-  // Prefer topics not recently covered in training_sessions if DB is available
-  let topic = CURRICULUM_DOMAINS[Math.floor(Math.random() * CURRICULUM_DOMAINS.length)];
-  if (db) {
+  let topic = overrideTopic || CURRICULUM_DOMAINS[Math.floor(Math.random() * CURRICULUM_DOMAINS.length)];
+  if (!overrideTopic && db) {
     try {
       const recent = await db
-        .prepare("SELECT topic FROM training_sessions ORDER BY created_at DESC LIMIT 5")
+        .prepare("SELECT topic FROM training_sessions ORDER BY created_at DESC LIMIT 10")
         .all();
       const recentTopics = new Set((recent?.results || []).map((r: any) => r.topic));
       const unstudied = CURRICULUM_DOMAINS.filter((d) => !recentTopics.has(d));
@@ -182,8 +239,9 @@ export async function executeAutonomousTrainingSession(
     }
   }
 
-  // 4. Construct high-level Socratic computer science prompt
-  const prompt = `Act as a world-class Principal Systems Architect and Cyber Defense Scientist.
+  // 4. Construct high-level Socratic computer science & domain mastery prompt
+  const domainName = getDomainForTopic(topic);
+  const prompt = `Act as a world-class Principal Systems Architect, Engineering Fellow, and Executive Mentor in "${domainName}".
 You are mentoring an autonomous AI agent named Steve.
 Topic: "${topic}".
 
@@ -191,9 +249,9 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
 {
   "topic": "${topic}",
   "dialogue_log": "High-level summary of the architectural inquiry and mentor breakdown...",
-  "axioms": "Top 3 foundational engineering rules that Steve must memorize...",
-  "code_pattern": "Production-grade, secure reference implementation...",
-  "failure_modes": "Common catastrophic edge cases and vulnerabilities..."
+  "axioms": "Top 3 foundational engineering/strategic rules that Steve must memorize...",
+  "code_pattern": "Production-grade, secure reference implementation or executive model blueprint...",
+  "failure_modes": "Common catastrophic edge cases, bottlenecks, or anti-patterns..."
 }`;
 
   let mentorName = "Steve Edge Intelligence";
@@ -337,7 +395,7 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
         .prepare(
           "INSERT OR IGNORE INTO memories (id, fact, category, source) VALUES (?, ?, ?, ?)"
         )
-        .bind(memoryId, memoryFact, "cybersecurity", "mentor")
+        .bind(memoryId, memoryFact, domainName, "mentor")
         .run();
     } catch (err) {
       console.warn("[MENTOR] Failed to insert into memories:", err);
@@ -433,3 +491,54 @@ async function queryClaude(apiKey: string, prompt: string, topic: string): Promi
   const rawJson = data.content?.[0]?.text || "{}";
   return parseSafeJson<TrainingLessonResult>(rawJson);
 }
+
+/**
+ * Batch Curriculum Trainer
+ * Traverses a selected domain or iterates through all 12 domains,
+ * distilling axioms and saving lessons & memories directly into Cloudflare D1.
+ */
+export async function executeBatchCurriculumTraining(
+  env: any,
+  options?: {
+    domain?: string;
+    passedKeys?: MentorKeysPayload;
+  }
+): Promise<{ success: boolean; trainedCount: number; sessions: TrainingSessionRecord[] }> {
+  const sessions: TrainingSessionRecord[] = [];
+  const domain = options?.domain?.trim();
+
+  let topicsToTrain: string[] = [];
+  if (domain && MASTER_CURRICULUM[domain]) {
+    topicsToTrain = MASTER_CURRICULUM[domain];
+  } else if (domain) {
+    const matchedKey = Object.keys(MASTER_CURRICULUM).find(
+      (k) => k.toLowerCase() === domain.toLowerCase() || k.toLowerCase().includes(domain.toLowerCase())
+    );
+    if (matchedKey) {
+      topicsToTrain = MASTER_CURRICULUM[matchedKey];
+    } else {
+      topicsToTrain = [domain];
+    }
+  } else {
+    // Select the lead topic from each of all 12 domains
+    topicsToTrain = Object.keys(MASTER_CURRICULUM).map((key) => MASTER_CURRICULUM[key][0]);
+  }
+
+  for (const topic of topicsToTrain) {
+    try {
+      const res = await executeAutonomousTrainingSession(env, options?.passedKeys, topic);
+      if (res.session) {
+        sessions.push(res.session);
+      }
+    } catch (err) {
+      console.warn(`[BATCH-CURRICULUM] Training notice for "${topic}":`, err);
+    }
+  }
+
+  return {
+    success: true,
+    trainedCount: sessions.length,
+    sessions,
+  };
+}
+

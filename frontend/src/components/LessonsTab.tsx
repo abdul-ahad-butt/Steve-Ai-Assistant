@@ -23,13 +23,87 @@ import {
 import { api } from "../lib/api";
 import type { LessonItem, DistillResponse, TrainingSession } from "../lib/api";
 
-const PRESET_TOPICS = [
-  "Zero-Trust Network Architecture",
-  "Linux Kernel Privilege Escalation Defense",
-  "TypeScript Edge Compute Optimization",
-  "Cloudflare D1 SQLite Sharding & Indexing",
-  "Prompt Injection & SSRF Multi-Tier Defense",
+export const CURRICULUM_PILLARS: Array<{
+  domain: string;
+  icon: string;
+  description: string;
+  sampleTopic: string;
+}> = [
+  {
+    domain: "Full Stack Development",
+    icon: "💻",
+    description: "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
+    sampleTopic: "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
+  },
+  {
+    domain: "Cybersecurity",
+    icon: "🛡️",
+    description: "Zero-Trust Architecture, Penetration Testing & Exploit Mitigation",
+    sampleTopic: "Zero-Trust Architecture, Penetration Testing & Exploit Mitigation",
+  },
+  {
+    domain: "Problem-Solving & Troubleshooting",
+    icon: "🔍",
+    description: "Systematic Root Cause Analysis (5 Whys) & Distributed Debugging",
+    sampleTopic: "Systematic Root Cause Analysis (5 Whys) & Distributed Systems Debugging",
+  },
+  {
+    domain: "Operating Systems & Navigation",
+    icon: "🐧",
+    description: "Linux Kernel Internals, systemd, eBPF & Advanced Bash Navigation",
+    sampleTopic: "Linux Kernel Internals, systemd, eBPF & Advanced Bash Navigation",
+  },
+  {
+    domain: "Office Productivity Tools",
+    icon: "📊",
+    description: "Advanced Excel Financial Models, Array Formulas & Pivot Automation",
+    sampleTopic: "Advanced Excel Financial Models, Array Formulas & Pivot Automation",
+  },
+  {
+    domain: "Artificial Intelligence & Machine Learning",
+    icon: "🤖",
+    description: "LLM Architecture, RAG Pipelines, Vector DBs & Agentic Workflows",
+    sampleTopic: "LLM Architecture, RAG Pipelines, Vector Databases & Agentic Workflows",
+  },
+  {
+    domain: "DevOps",
+    icon: "⚙️",
+    description: "Docker, Kubernetes, CI/CD Actions, Terraform & SRE Observability",
+    sampleTopic: "Docker Containerization, Kubernetes Orchestration & Zero-Downtime Deployments",
+  },
+  {
+    domain: "Data Analysis",
+    icon: "📈",
+    description: "Advanced SQL Window Functions, Python Pandas/Polars & ETL",
+    sampleTopic: "Advanced SQL Window Functions, Python Pandas/Polars & ETL Pipelines",
+  },
+  {
+    domain: "Cloud Computing",
+    icon: "☁️",
+    description: "Cloudflare Pages/Workers/D1/R2 Edge Computing & Serverless Routing",
+    sampleTopic: "Cloudflare Pages/Workers/D1/R2 Edge Computing & Global State Routing",
+  },
+  {
+    domain: "Systems & Networks",
+    icon: "🌐",
+    description: "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC & TLS 1.3",
+    sampleTopic: "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC & TLS 1.3",
+  },
+  {
+    domain: "Programming & Scripting",
+    icon: "📝",
+    description: "Clean Architecture, SOLID Principles & Polyglot Mastery (TS, Rust, Go)",
+    sampleTopic: "Clean Architecture, SOLID Principles & Polyglot Mastery (TS, Python, Rust, Go)",
+  },
+  {
+    domain: "Business & Executive Strategy",
+    icon: "💼",
+    description: "SaaS Unit Economics (ARR, LTV/CAC), GTM & Proposal Writing",
+    sampleTopic: "SaaS Unit Economics (ARR, LTV/CAC, Churn) & Go-To-Market Strategy",
+  },
 ];
+
+const PRESET_TOPICS = CURRICULUM_PILLARS.map((p) => p.sampleTopic);
 
 export const LessonsTab: React.FC = () => {
   const [lessons, setLessons] = useState<LessonItem[]>([]);
@@ -80,6 +154,8 @@ export const LessonsTab: React.FC = () => {
   const [distillStep, setDistillStep] = useState<string | null>(null);
   const [distillSuccess, setDistillSuccess] = useState<string | null>(null);
   const [distillError, setDistillError] = useState<string | null>(null);
+  const [activeDomainPill, setActiveDomainPill] = useState<string | null>(null);
+  const [batchTraining, setBatchTraining] = useState(false);
 
   // Listen for settings modal key updates
   useEffect(() => {
@@ -253,6 +329,45 @@ export const LessonsTab: React.FC = () => {
       setDistillError(`Distillation interrupted: ${msg}`);
     } finally {
       setDistilling(false);
+      setDistillStep(null);
+    }
+  };
+
+  const handleTrainAllDomains = async () => {
+    setBatchTraining(true);
+    setDistillError(null);
+    setDistillSuccess(null);
+    setDistillStep("[1/3] Initiating 12-Domain Omniscient Curriculum Synthesis...");
+
+    const timer1 = setTimeout(() => {
+      setDistillStep("[2/3] Extracting Axioms across all 12 Technical & Business Disciplines...");
+    }, 2000);
+
+    const timer2 = setTimeout(() => {
+      setDistillStep("[3/3] Committing 12 Masterclasses & Lessons directly into D1...");
+    }, 4500);
+
+    try {
+      const res = await api.trainCurriculumBatch();
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+
+      if (res.success) {
+        setDistillSuccess(
+          `🎉 Successfully Mastered All 12 Domains! Synthesized and committed ${res.trainedCount} masterclasses into D1 lessons and long-term memory.`
+        );
+        await fetchTrainingSessions();
+        await fetchLessons();
+      } else {
+        throw new Error(res.error || "Batch synthesis failed to complete.");
+      }
+    } catch (err: unknown) {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      const msg = err instanceof Error ? err.message : String(err);
+      setDistillError(`Batch training interrupted: ${msg}`);
+    } finally {
+      setBatchTraining(false);
       setDistillStep(null);
     }
   };
@@ -637,7 +752,10 @@ export const LessonsTab: React.FC = () => {
         {/* ========================================================================= */}
         {/* MANUAL TOPIC DISTILLATION STUDIO                                          */}
         {/* ========================================================================= */}
-        <div className="glass-panel p-6 rounded-2xl border border-purple-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-purple-950/20 via-cyber-900/90 to-cyan-950/20 space-y-4">
+        {/* ========================================================================= */}
+        {/* MANUAL TOPIC DISTILLATION STUDIO & 12-DOMAIN CURRICULUM                   */}
+        {/* ========================================================================= */}
+        <div className="glass-panel p-6 rounded-2xl border border-purple-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-purple-950/20 via-cyber-900/90 to-cyan-950/20 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-purple-300">
@@ -645,24 +763,94 @@ export const LessonsTab: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-sm font-bold font-mono text-white uppercase tracking-wider flex items-center gap-2">
-                  <span>Custom Topic Knowledge Distillation</span>
+                  <span>12-Domain Knowledge Distillation & Training Studio</span>
                   <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-300 text-[10px]">
                     Interactive Studio
                   </span>
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Target a specific technical inquiry or vulnerability domain to distill consensus wisdom from multiple mentors simultaneously.
+                  Target any of the 12 technical and business pillars to distill consensus wisdom from frontier mentors into D1 memory.
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={selectAllTeachers}
-              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300 underline cursor-pointer self-start sm:self-auto"
-            >
-              Select All Mentors (Consensus)
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={handleTrainAllDomains}
+                disabled={batchTraining || distilling}
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 via-teal-400 to-purple-500 hover:brightness-110 disabled:opacity-50 text-cyber-950 font-bold font-mono text-xs flex items-center gap-1.5 shadow-glow-cyan transition-all cursor-pointer"
+              >
+                {batchTraining ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Training 12 Domains...</span>
+                  </>
+                ) : (
+                  <>
+                    <GraduationCap className="w-4 h-4" />
+                    <span>Train Steve on All 12 Core Skills</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={selectAllTeachers}
+                className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300 underline cursor-pointer ml-1"
+              >
+                Select All Mentors
+              </button>
+            </div>
+          </div>
+
+          {/* 12-Domain Interactive Matrix Grid */}
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-mono text-cyan-300 font-semibold uppercase tracking-wider flex items-center gap-1.5">
+                <span>📚 12-Domain Omniscient Curriculum Matrix</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-400">
+                  Select Domain to Train
+                </span>
+              </span>
+              {activeDomainPill && (
+                <span className="text-[11px] font-mono text-purple-300">
+                  Active Domain: <strong>{activeDomainPill}</strong>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+              {CURRICULUM_PILLARS.map((pillar) => {
+                const isSelected = activeDomainPill === pillar.domain || studyTopic === pillar.sampleTopic;
+                return (
+                  <button
+                    key={pillar.domain}
+                    type="button"
+                    onClick={() => {
+                      setActiveDomainPill(pillar.domain);
+                      setStudyTopic(pillar.sampleTopic);
+                    }}
+                    disabled={distilling || batchTraining}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                      isSelected
+                        ? "bg-cyan-950/80 border-cyan-400 text-white shadow-glow-cyan"
+                        : "bg-cyber-900/60 border-cyber-border hover:border-cyan-500/40 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <div className="flex items-center space-x-1.5 mb-1">
+                      <span className="text-base">{pillar.icon}</span>
+                      <span className="text-[11px] font-mono font-bold truncate leading-tight">
+                        {pillar.domain}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 line-clamp-2 leading-tight">
+                      {pillar.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Teacher Selection Multi-Select Chips */}
@@ -707,8 +895,8 @@ export const LessonsTab: React.FC = () => {
                     handleStartDistillation();
                   }
                 }}
-                disabled={distilling}
-                placeholder="Enter domain or topic to learn (e.g. 'Advanced Zero-Day Exploit Analysis', 'Cloudflare Worker Edge Routing')..."
+                disabled={distilling || batchTraining}
+                placeholder="Enter domain or topic to learn (e.g. 'Advanced Excel Financial Models', 'Kubernetes Zero-Downtime Deployments')..."
                 className="w-full px-4 py-3 rounded-xl bg-cyber-950 border border-purple-500/30 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400/60"
               />
             </div>
@@ -716,7 +904,7 @@ export const LessonsTab: React.FC = () => {
             <button
               type="button"
               onClick={() => handleStartDistillation()}
-              disabled={distilling || !studyTopic.trim()}
+              disabled={distilling || batchTraining || !studyTopic.trim()}
               className="px-5 py-3 rounded-xl bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-400 hover:to-cyan-400 disabled:opacity-50 text-cyber-950 font-bold text-xs font-mono shadow-glow-cyan transition-all flex items-center justify-center space-x-2 cursor-pointer"
             >
               {distilling ? (
@@ -736,9 +924,9 @@ export const LessonsTab: React.FC = () => {
           {/* Quick Preset Topics */}
           <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
             <span className="text-[11px] font-mono text-slate-500 flex items-center space-x-1">
-              <span>Suggested Domains:</span>
+              <span>Selected Topics:</span>
             </span>
-            {PRESET_TOPICS.map((topic) => (
+            {PRESET_TOPICS.slice(0, 6).map((topic) => (
               <button
                 key={topic}
                 type="button"
@@ -746,8 +934,8 @@ export const LessonsTab: React.FC = () => {
                   setStudyTopic(topic);
                   handleStartDistillation(topic);
                 }}
-                disabled={distilling}
-                className="px-2.5 py-1 rounded-lg bg-cyber-900 hover:bg-cyber-800 border border-cyber-border hover:border-purple-500/40 text-[11px] font-mono text-slate-300 hover:text-white transition-all cursor-pointer"
+                disabled={distilling || batchTraining}
+                className="px-2.5 py-1 rounded-lg bg-cyber-900 hover:bg-cyber-800 border border-cyber-border hover:border-purple-500/40 text-[11px] font-mono text-slate-300 hover:text-white transition-all cursor-pointer truncate max-w-xs"
               >
                 + {topic}
               </button>

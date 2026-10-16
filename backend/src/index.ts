@@ -6,7 +6,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { verifyPassword, createJwt, verifyJwt, JWTPayload } from "./auth";
-import { askSteve, askSteveStream, STEVE_CORE_DIRECTIVE } from "./chat";
+import { askSteve, askSteveStream, STEVE_CORE_DIRECTIVE, parseEmotionFromReply } from "./chat";
 import {
   handleTelegramWebhook,
   setTelegramWebhook,
@@ -675,8 +675,11 @@ app.post("/api/chat", requireAuth, async (c) => {
 
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
 
+    const { emotion, cleanReply } = parseEmotionFromReply(result.text);
+
     return c.json({
-      reply: result.text,
+      reply: cleanReply,
+      emotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
       model: geminiKey
@@ -686,6 +689,7 @@ app.post("/api/chat", requireAuth, async (c) => {
         : "Steve Edge AI (Gemma/Llama)",
       recalledMemories: recalledMemories.length,
       lessonCount,
+      recalledLessons: lessonCount,
       memories: recalledMemories.map((m: any) => ({
         id: m.id,
         category: m.category,
@@ -1549,7 +1553,7 @@ app.get("/api/train/dataset", requireAuth, async (c) => {
 // ----------------------------------------------------
 // Autonomous Daily AI Mentor Self-Training Engine
 // ----------------------------------------------------
-import { executeAutonomousTrainingSession } from "./mentor";
+import { executeAutonomousTrainingSession, executeBatchCurriculumTraining, MASTER_CURRICULUM } from "./mentor";
 
 app.post("/api/train/run", async (c) => {
   try {
@@ -1602,12 +1606,84 @@ app.post("/api/train/run", async (c) => {
         "",
     };
 
-    const result = await executeAutonomousTrainingSession(c.env, passedKeys);
+    const topic = body.topic || undefined;
+    const result = await executeAutonomousTrainingSession(c.env, passedKeys, topic);
     return c.json(result);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: errorMsg }, 500);
   }
+});
+
+// 12-Domain Batch Synthesis Endpoint
+app.post("/api/train/curriculum-batch", async (c) => {
+  try {
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const headerRaw = c.req.header("x-mentor-keys") || c.req.header("X-Mentor-Keys");
+    let headerKeys: any = {};
+    if (headerRaw) {
+      try {
+        headerKeys = JSON.parse(headerRaw);
+      } catch {}
+    }
+
+    const bodyKeys = body.mentorKeys || {};
+    const passedKeys = {
+      geminiApiKey:
+        bodyKeys.geminiApiKey ||
+        bodyKeys.gemini ||
+        body.geminiApiKey ||
+        body.geminiKey ||
+        headerKeys.geminiApiKey ||
+        headerKeys.gemini ||
+        "",
+      claudeApiKey:
+        bodyKeys.claudeApiKey ||
+        bodyKeys.claude ||
+        body.claudeApiKey ||
+        body.claudeKey ||
+        headerKeys.claudeApiKey ||
+        headerKeys.claude ||
+        "",
+      openAiApiKey:
+        bodyKeys.openAiApiKey ||
+        bodyKeys.openai ||
+        body.openAiApiKey ||
+        headerKeys.openAiApiKey ||
+        headerKeys.openai ||
+        "",
+      deepseekApiKey:
+        bodyKeys.deepseekApiKey ||
+        bodyKeys.deepseek ||
+        body.deepseekApiKey ||
+        headerKeys.deepseekApiKey ||
+        headerKeys.deepseek ||
+        "",
+    };
+
+    const domain = body.domain || undefined;
+    const result = await executeBatchCurriculumTraining(c.env, {
+      domain,
+      passedKeys,
+    });
+    return c.json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: errorMsg }, 500);
+  }
+});
+
+app.get("/api/train/curriculum", (c) => {
+  return c.json({
+    curriculum: MASTER_CURRICULUM,
+    domains: Object.keys(MASTER_CURRICULUM),
+  });
 });
 
 app.get("/api/train/sessions", async (c) => {

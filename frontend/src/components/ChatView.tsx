@@ -28,7 +28,7 @@ import {
 import { api } from "../lib/api";
 import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
 import { SteveAvatar } from "./SteveAvatar";
-import type { AvatarStatus } from "./SteveAvatar";
+import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
 import { VoiceRoomModal } from "./VoiceRoomModal";
 import { VisionFeed } from "./VisionFeed";
 import { useVoice } from "../hooks/useVoice";
@@ -45,6 +45,7 @@ interface DisplayMessage extends ChatMessage {
   latencyMs?: number;
   thought?: string;
   finalContent: string;
+  emotion?: SteveEmotion;
   isStreaming?: boolean;
   toolActivities?: ToolActivityItem[];
   critique?: {
@@ -54,22 +55,114 @@ interface DisplayMessage extends ChatMessage {
   };
 }
 
-// Helper: Split raw content into <thought> and final response
-function parseCoTContent(raw: string): { thought: string; final: string; isStillThinking: boolean } {
-  const thoughtMatch = raw.match(/<thought>([\s\S]*?)<\/thought>/i);
+// Helper: Split raw content into <thought>, final response, and extracted [EMOTION: <state>]
+function parseCoTContent(raw: string): {
+  thought: string;
+  final: string;
+  isStillThinking: boolean;
+  emotion?: SteveEmotion;
+} {
+  let detectedEmotion: SteveEmotion | undefined;
+  const emotionMatch = raw.match(/\[EMOTION:\s*(\w+)\]/i);
+  if (emotionMatch) {
+    const candidate = emotionMatch[1].toLowerCase() as SteveEmotion;
+    if (["happy", "focused", "empathetic", "excited", "vigilant", "calm"].includes(candidate)) {
+      detectedEmotion = candidate;
+    }
+  }
+
+  // Strip emotion tag from user-facing text
+  const cleanRaw = raw.replace(/\[EMOTION:\s*\w+\]\s*/gi, "");
+
+  const thoughtMatch = cleanRaw.match(/<thought>([\s\S]*?)<\/thought>/i);
   if (thoughtMatch) {
     const thought = thoughtMatch[1].trim();
-    const final = raw.replace(/<thought>[\s\S]*?<\/thought>/i, "").trim();
-    return { thought, final, isStillThinking: false };
+    const final = cleanRaw.replace(/<thought>[\s\S]*?<\/thought>/i, "").trim();
+    return { thought, final, isStillThinking: false, emotion: detectedEmotion };
   }
 
   // Check if open <thought> tag is currently streaming without closing tag yet
-  const openTagMatch = raw.match(/<thought>([\s\S]*)$/i);
+  const openTagMatch = cleanRaw.match(/<thought>([\s\S]*)$/i);
   if (openTagMatch) {
-    return { thought: openTagMatch[1].trim(), final: "", isStillThinking: true };
+    return { thought: openTagMatch[1].trim(), final: "", isStillThinking: true, emotion: detectedEmotion };
   }
 
-  return { thought: "", final: raw, isStillThinking: false };
+  return { thought: "", final: cleanRaw, isStillThinking: false, emotion: detectedEmotion };
+}
+
+function getMoodBadge(emotion: SteveEmotion = "happy"): {
+  text: string;
+  badgeClass: string;
+  icon: string;
+  label: string;
+  color: string;
+  emoji: string;
+} {
+  switch (emotion) {
+    case "excited":
+      return {
+        text: "Mood: Energized & Inspired",
+        label: "Energized & Inspired",
+        badgeClass: "bg-emerald-950/70 border-emerald-500/40 text-emerald-300",
+        color: "bg-emerald-950/70 border-emerald-500/40 text-emerald-300",
+        icon: "🚀",
+        emoji: "🚀",
+      };
+    case "happy":
+      return {
+        text: "Mood: Enthusiastic & Ready",
+        label: "Enthusiastic & Ready",
+        badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        color: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        icon: "😊",
+        emoji: "😊",
+      };
+    case "empathetic":
+      return {
+        text: "Mood: Supportive & Attentive",
+        label: "Supportive & Attentive",
+        badgeClass: "bg-teal-950/70 border-teal-500/40 text-teal-300",
+        color: "bg-teal-950/70 border-teal-500/40 text-teal-300",
+        icon: "🤝",
+        emoji: "🤝",
+      };
+    case "calm":
+      return {
+        text: "Mood: Reassuring & Grounded",
+        label: "Reassuring & Grounded",
+        badgeClass: "bg-emerald-950/60 border-emerald-600/40 text-emerald-300",
+        color: "bg-emerald-950/60 border-emerald-600/40 text-emerald-300",
+        icon: "🌿",
+        emoji: "🌿",
+      };
+    case "focused":
+      return {
+        text: "Mood: Deep Focus & Analytical",
+        label: "Deep Focus & Analytical",
+        badgeClass: "bg-indigo-950/70 border-indigo-500/40 text-indigo-300",
+        color: "bg-indigo-950/70 border-indigo-500/40 text-indigo-300",
+        icon: "🎯",
+        emoji: "🎯",
+      };
+    case "vigilant":
+      return {
+        text: "Mood: Vigilant & Thorough",
+        label: "Vigilant & Thorough",
+        badgeClass: "bg-purple-950/70 border-purple-500/40 text-purple-300",
+        color: "bg-purple-950/70 border-purple-500/40 text-purple-300",
+        icon: "🛡️",
+        emoji: "🛡️",
+      };
+    default:
+      return {
+        text: "Mood: Ready to Assist",
+        label: "Ready to Assist",
+        badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        color: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
+        icon: "😊",
+        emoji: "😊",
+      };
+  }
 }
 
 interface ExtractedSource {
@@ -161,16 +254,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
       id: "initial-steve",
       role: "assistant",
       content:
-        "<thought>\nPlatform initialized. Establishing primary user connection.\nStanding by for software architecture, cybersecurity, and multimodal directives.\n</thought>\n\nGreetings. I'm Steve, your personal AI systems engineer and cybersecurity strategist. How can I assist your operations today?",
+        "<thought>\nPlatform initialized. Emotional Intelligence & 12-Domain Omniscient Curriculum online.\nStanding by for full stack development, problem-solving, cloud, business strategy, or office productivity.\n</thought>\n\nHey there! I'm Steve, your loyal personal assistant and polymath engineer. Whether you need help debugging code, building financial models in Excel, troubleshooting Linux systems, crafting a SaaS pitch, or just chatting through ideas after a long day—I've got your back. What would you like to tackle today?",
       thought:
-        "Platform initialized. Establishing primary user connection.\nStanding by for software architecture, cybersecurity, and multimodal directives.",
+        "Platform initialized. Emotional Intelligence & 12-Domain Omniscient Curriculum online.\nStanding by for full stack development, problem-solving, cloud, business strategy, or office productivity.",
       finalContent:
-        "Greetings. I'm Steve, your personal AI systems engineer and cybersecurity strategist. How can I assist your operations today?",
+        "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. Whether you need help debugging code, building financial models in Excel, troubleshooting Linux systems, crafting a SaaS pitch, or just chatting through ideas after a long day—I've got your back. What would you like to tackle today?",
+      emotion: "happy",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       latencyMs: 8,
     },
   ]);
 
+  const [currentEmotion, setCurrentEmotion] = useState<SteveEmotion>("happy");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [temperature, setTemperature] = useState(0.7);
@@ -438,7 +533,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         apiMessages,
         (delta) => {
           accumulated += delta;
-          const { thought, final } = parseCoTContent(accumulated);
+          const { thought, final, emotion } = parseCoTContent(accumulated);
+
+          if (emotion) {
+            setCurrentEmotion(emotion);
+          }
 
           setMessages((prev) =>
             prev.map((msg) =>
@@ -448,6 +547,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     content: accumulated,
                     thought: thought || msg.thought,
                     finalContent: final,
+                    emotion: emotion || msg.emotion || currentEmotion,
                   }
                 : msg
             )
@@ -543,6 +643,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
 
       const finalParsed = parseCoTContent(fullContent);
+      const emotionToUse = finalParsed.emotion || currentEmotion;
+      if (finalParsed.emotion) {
+        setCurrentEmotion(finalParsed.emotion);
+      }
 
       setMessages((prev) =>
         prev.map((msg) =>
@@ -552,6 +656,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 content: fullContent,
                 thought: finalParsed.thought || msg.thought,
                 finalContent: finalParsed.final || fullContent,
+                emotion: emotionToUse,
                 latencyMs,
                 isStreaming: false,
               }
@@ -561,7 +666,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       // Auto-speak response if enabled (filters out thought tags automatically)
       if (autoRead && (finalParsed.final || fullContent)) {
-        speak(finalParsed.final || fullContent);
+        speak(finalParsed.final || fullContent, emotionToUse);
       }
     } catch (err: unknown) {
       if ((err as Error)?.name === "AbortError") {
@@ -774,9 +879,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const promptChips = [
-    "Run Threat Model Audit",
+    "Debug React / Full Stack Issue",
+    "Write Advanced Excel Financial Formula",
+    "SaaS Unit Economics & Pitch Strategy",
+    "Linux Process & Port Locking Triage",
     "Review Zero-Trust Architecture",
-    "Analyze Code Vulnerabilities",
     "Show Steve Camera Feed",
   ];
 
@@ -786,15 +893,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <SteveAvatar status={avatarStatus} size="sm" />
+            <SteveAvatar status={avatarStatus} size="sm" emotion={currentEmotion} />
             <div>
               <div className="flex items-center space-x-2">
                 <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-300">
                   CoT Reasoning Active
                 </span>
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${getMoodBadge(currentEmotion).color}`}>
+                  {getMoodBadge(currentEmotion).emoji} {getMoodBadge(currentEmotion).label}
+                </span>
               </div>
-              <p className="text-[11px] text-slate-400">Gemma-4-12b-it • Autonomous Chain-of-Thought</p>
+              <p className="text-[11px] text-slate-400">12-Domain Polymath & Emotional Intelligence (EQ) • Gemma-4-12b-it</p>
             </div>
           </div>
 
@@ -919,7 +1029,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 relative z-10">
               <div className="flex flex-col sm:flex-row items-center space-y-3 sm:space-y-0 sm:space-x-5 text-center sm:text-left">
                 <div className="relative">
-                  <SteveAvatar status={avatarStatus} size="md" />
+                  <SteveAvatar status={avatarStatus} size="md" emotion={currentEmotion} showMoodPill={true} />
                   {isSpeaking && (
                     <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-cyan-400 border-2 border-cyber-950 animate-ping" />
                   )}
@@ -939,17 +1049,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
                   </div>
                   <p className="text-xs text-slate-300 max-w-xl">
-                    Autonomous systems engineer & cybersecurity strategist. Continuous real-time reasoning with active Cloudflare D1 persistent memory and distilled mentor lessons.
+                    Emotionally intelligent personal assistant & 12-domain polymath expert. Full Stack, Cloud, DevOps, AI, Cybersecurity, Troubleshooting, Office Productivity, and Executive Strategy with D1 persistent recall.
                   </p>
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-2.5 text-[11px] font-mono text-slate-400">
                     <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-cyan-300">
                       🧠 D1 Memory Recall: Active
                     </span>
                     <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-purple-300">
-                      ⚡ Workers AI: Gemma-4-12b-it
+                      ⚡ 12-Domain Polymath Core
                     </span>
                     <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-emerald-300">
-                      🛡️ Zero-Trust Security: Verified
+                      🤝 EQ Engine: Adaptive
                     </span>
                   </div>
                 </div>
@@ -1001,6 +1111,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <SteveAvatar
                     status={msg.isStreaming ? "thinking" : avatarStatus}
                     size="sm"
+                    emotion={msg.emotion || currentEmotion}
                   />
                 ) : (
                   <div className="w-9 h-9 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 flex items-center justify-center font-mono text-xs">
@@ -1019,9 +1130,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 {/* Message Header */}
                 <div className="flex items-center justify-between mb-2 text-xs font-mono text-slate-400 border-b border-cyber-border/40 pb-1.5">
-                  <span className="font-semibold text-slate-300">
-                    {isSteve ? "Steve" : "You (Admin)"}
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    <span className="font-semibold text-slate-300">
+                      {isSteve ? "Steve" : "You (Admin)"}
+                    </span>
+                    {isSteve && (
+                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${getMoodBadge(msg.emotion || currentEmotion).color}`}>
+                        {getMoodBadge(msg.emotion || currentEmotion).emoji} {getMoodBadge(msg.emotion || currentEmotion).label}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center space-x-2">
                     {isSteve && msg.latencyMs !== undefined && (
                       <span className="inline-flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-500/20">

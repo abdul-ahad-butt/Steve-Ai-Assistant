@@ -43,8 +43,12 @@ export type StreamEvent =
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string };
 
+export type SteveEmotion = "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
+
 export interface ChatResponse {
   reply: string;
+  emotion?: SteveEmotion;
+  recalledLessons?: number;
   latencyMs: number;
   model: string;
   usage?: {
@@ -671,6 +675,37 @@ export const api = {
     return this.request<TrainingSession[]>("/api/train/sessions", {
       method: "GET",
     });
+  },
+
+  async trainCurriculumBatch(
+    domain?: string,
+    mentorKeys?: MentorKeys
+  ): Promise<{ success: boolean; trainedCount: number; sessions: TrainingSession[]; error?: string }> {
+    const keys = mentorKeys || this.getMentorKeys();
+    return this.request<{ success: boolean; trainedCount: number; sessions: TrainingSession[]; error?: string }>(
+      "/api/train/curriculum-batch",
+      {
+        method: "POST",
+        headers: {
+          "x-mentor-keys": JSON.stringify(keys),
+        },
+        body: JSON.stringify({
+          domain,
+          mentorKeys: keys,
+          geminiApiKey: keys.geminiApiKey,
+          claudeApiKey: keys.claudeApiKey,
+          geminiKey: keys.geminiApiKey,
+          claudeKey: keys.claudeApiKey,
+        }),
+      }
+    );
+  },
+
+  async getCurriculum(): Promise<{ curriculum: Record<string, string[]>; domains: string[] }> {
+    return this.request<{ curriculum: Record<string, string[]>; domains: string[] }>(
+      "/api/train/curriculum",
+      { method: "GET" }
+    );
   },
 };
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import type { SteveEmotion } from "../lib/api";
 
 // SpeechRecognition type polyfill for Web Speech API
 export interface SpeechRecognitionInstance extends EventTarget {
@@ -174,7 +175,8 @@ export function speakAsSteve(
   text: string,
   onStart?: () => void,
   onEnd?: () => void,
-  profile?: VoiceProfile | string
+  profile?: VoiceProfile | string,
+  emotion?: SteveEmotion
 ) {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     // Always wake up speech synthesis if Chrome suspended the audio pipeline
@@ -188,8 +190,10 @@ export function speakAsSteve(
     return;
   }
 
-  // Clean out markdown symbols, code blocks, and <thought> tags before vocalizing
+  // Clean out markdown symbols, code blocks, emotion tags, and <thought> tags before vocalizing
   const cleanText = text
+    .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
+    .replace(/\[EMOTION:\s*\w+\]/gi, "")
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
     .replace(/```[\s\S]*?```/gi, "Code snippet omitted.")
     .replace(/`([^`]+)`/g, "$1")
@@ -231,8 +235,17 @@ export function speakAsSteve(
         utterance.voice = maleVoice;
       }
 
-      // Voice acoustic parameters matching crisp, professional reference
-      if (activeProfile === "deep_male") {
+      // Voice acoustic parameters matching emotion & crisp, professional reference
+      if (emotion === "excited" || emotion === "happy") {
+        utterance.pitch = 0.98; // warm and upbeat male voice
+        utterance.rate = 1.04;
+      } else if (emotion === "empathetic" || emotion === "calm") {
+        utterance.pitch = 0.92; // reassuring, steady male voice
+        utterance.rate = 0.97;
+      } else if (emotion === "focused" || emotion === "vigilant") {
+        utterance.pitch = 0.94; // crisp, executive male voice
+        utterance.rate = 1.01;
+      } else if (activeProfile === "deep_male") {
         utterance.pitch = 0.85; // Lower, deeper male resonance
         utterance.rate = 1.0;
       } else {
@@ -419,7 +432,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
    * Speak response using Web Speech Synthesis locked to Steve's male voice profile.
    */
   const speak = useCallback(
-    (rawText: string) => {
+    (rawText: string, emotion?: SteveEmotion) => {
       if (!hasTTSSupport || typeof window === "undefined" || !autoRead) return;
 
       // Ensure half-duplex switching: pause microphone before vocalizing
@@ -434,7 +447,8 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         rawText,
         () => setIsSpeaking(true),
         () => setIsSpeaking(false),
-        voiceProfile
+        voiceProfile,
+        emotion
       );
     },
     [hasTTSSupport, autoRead, voiceProfile, isListening]

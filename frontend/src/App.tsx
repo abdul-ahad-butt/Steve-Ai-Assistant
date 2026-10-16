@@ -99,7 +99,7 @@ export function App() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                Zero-Downtime Autonomous Cyber & Engineering Assistant
+                Emotionally Intelligent 12-Domain Autonomous Polymath & Assistant
               </p>
             </div>
           </div>
