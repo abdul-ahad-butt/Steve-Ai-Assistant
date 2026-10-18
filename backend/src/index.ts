@@ -6,7 +6,17 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { verifyPassword, createJwt, verifyJwt, JWTPayload } from "./auth";
-import { askSteve, askSteveStream, STEVE_CORE_DIRECTIVE, parseEmotionFromReply } from "./chat";
+import {
+  askSteve,
+  askSteveStream,
+  STEVE_CORE_DIRECTIVE,
+  parseEmotionFromReply,
+  retrieveRelevantKnowledge,
+  autoExtractUserMemory,
+  buildSteveSystemPrompt,
+  KnowledgeItem,
+  MemoryItemResult,
+} from "./chat";
 import {
   handleTelegramWebhook,
   setTelegramWebhook,
@@ -469,8 +479,8 @@ app.get("/api/auth/me", requireAuth, (c) => {
 });
 
 /**
- * Real-Time D1 Knowledge & Persistent Memory Synthesizer
- * Seamlessly integrates distilled master lessons, autonomous study sessions,
+ * Real-Time 3-Stage D1 Knowledge & Persistent Memory Synthesizer
+ * Seamlessly integrates keyword/domain-ranked master lessons, autonomous study sessions,
  * and contextual memories into Steve's active reasoning directive.
  */
 async function buildEnhancedSteveDirective(
@@ -478,41 +488,27 @@ async function buildEnhancedSteveDirective(
   kv: any,
   userMessage: string,
   userSystemOverride?: string
-): Promise<{ systemPrompt: string; recalledMemories: any[]; lessonCount: number }> {
-  let basePrompt = userSystemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  let learnedContext = "";
-  let recalledMemories: any[] = [];
-  let lessonCount = 0;
+): Promise<{
+  systemPrompt: string;
+  recalledMemories: MemoryItemResult[];
+  lessonCount: number;
+  recalledLessons: KnowledgeItem[];
+  detectedEmotion: "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
+  identifiedDomains: string[];
+}> {
+  const retrieval = await retrieveRelevantKnowledge(db, userMessage);
 
+  // Also attach recent autonomous mentor study sessions from D1
+  let sessionContext = "";
   if (db) {
     try {
-      // 1. Fetch latest lessons from D1
-      const lsnRes = await db
-        .prepare(
-          "SELECT directive, insight, success_pattern, failure_modes, what_failed, what_worked, what_to_do_differently, task_query FROM lessons ORDER BY created_at DESC LIMIT 5"
-        )
-        .all();
-      if (lsnRes?.results && lsnRes.results.length > 0) {
-        lessonCount = lsnRes.results.length;
-        learnedContext += "\n\n### STEVE'S ACQUIRED D1 MASTER LESSONS (APPLY THESE IN YOUR ANSWER):\n" +
-          lsnRes.results
-            .map((l: any, i: number) =>
-              `[Lesson ${i + 1}: ${l.directive || l.task_query}]\n` +
-              `Core Axioms / Insights: ${l.insight || l.what_worked}\n` +
-              `Production Success Pattern: ${l.success_pattern || l.what_to_do_differently || "Standard execution"}\n` +
-              `Pitfalls to avoid: ${l.failure_modes || l.what_failed || "None"}`
-            )
-            .join("\n\n");
-      }
-
-      // 2. Fetch latest autonomous mentor training sessions from D1
       const trainRes = await db
         .prepare(
           "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
         )
         .all();
       if (trainRes?.results && trainRes.results.length > 0) {
-        learnedContext += "\n\n### RECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n" +
+        sessionContext = "\n\n### RECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n" +
           trainRes.results
             .map((t: any, i: number) =>
               `[Session ${i + 1} with ${t.mentor_used} on "${t.topic}"]\n` +
@@ -521,21 +517,22 @@ async function buildEnhancedSteveDirective(
             )
             .join("\n\n");
       }
-
-      // 3. Recall contextual semantic/keyword memories from D1
-      const memService = new MemoryService(db, kv);
-      const recallRes = await memService.recall(userMessage, 5);
-      recalledMemories = recallRes.memories || [];
-      if (recallRes.formattedContext) {
-        learnedContext += `\n\n### PERSISTENT LONG-TERM MEMORIES:\n${recallRes.formattedContext}`;
-      }
     } catch (err) {
-      console.warn("[D1-ENHANCEMENT] Error attaching D1 persistent memory:", err);
+      console.warn("[D1-ENHANCEMENT] Note attaching training sessions:", err);
     }
   }
 
-  const systemPrompt = `${basePrompt}${learnedContext}`;
-  return { systemPrompt, recalledMemories, lessonCount };
+  const combinedKnowledge = `${retrieval.formattedKnowledge}${sessionContext}`.trim();
+  const systemPrompt = buildSteveSystemPrompt(combinedKnowledge, userSystemOverride);
+
+  return {
+    systemPrompt,
+    recalledMemories: retrieval.memories,
+    lessonCount: retrieval.lessons.length,
+    recalledLessons: retrieval.lessons,
+    detectedEmotion: retrieval.detectedEmotion,
+    identifiedDomains: retrieval.identifiedDomains,
+  };
 }
 
 app.post("/api/chat", requireAuth, async (c) => {
@@ -633,7 +630,14 @@ app.post("/api/chat", requireAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
-    const { systemPrompt, recalledMemories, lessonCount } = await buildEnhancedSteveDirective(
+    const {
+      systemPrompt,
+      recalledMemories,
+      lessonCount,
+      recalledLessons,
+      detectedEmotion,
+      identifiedDomains,
+    } = await buildEnhancedSteveDirective(
       db,
       c.env.KV_MEMORY,
       latestMsg,
@@ -675,11 +679,20 @@ app.post("/api/chat", requireAuth, async (c) => {
 
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
 
-    const { emotion, cleanReply } = parseEmotionFromReply(result.text);
+    const { emotion: parsedEmotion, cleanReply } = parseEmotionFromReply(result.text);
+    const finalEmotion = parsedEmotion || detectedEmotion || "happy";
+
+    // Non-blocking background memory reflection
+    const bgMemoryTask = autoExtractUserMemory(db, geminiKey, latestMsg, cleanReply);
+    if ((c as any).executionCtx?.waitUntil) {
+      (c as any).executionCtx.waitUntil(bgMemoryTask);
+    } else {
+      bgMemoryTask.catch(() => {});
+    }
 
     return c.json({
       reply: cleanReply,
-      emotion,
+      emotion: finalEmotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
       model: geminiKey
@@ -688,13 +701,14 @@ app.post("/api/chat", requireAuth, async (c) => {
         ? "Anthropic Claude (claude-3-5-sonnet)"
         : "Steve Edge AI (Gemma/Llama)",
       recalledMemories: recalledMemories.length,
-      lessonCount,
-      recalledLessons: lessonCount,
+      lessonCount: recalledLessons.length,
+      recalledLessons: recalledLessons,
       memories: recalledMemories.map((m: any) => ({
         id: m.id,
         category: m.category,
         fact: m.fact,
       })),
+      domains: identifiedDomains,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -798,12 +812,25 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
-    const { systemPrompt } = await buildEnhancedSteveDirective(
+    const {
+      systemPrompt,
+      recalledLessons,
+      recalledMemories,
+      identifiedDomains,
+    } = await buildEnhancedSteveDirective(
       db,
       c.env.KV_MEMORY,
       latestMsg,
       systemOverride
     );
+
+    // Queue post-chat auto memory extraction in background
+    const bgMemoryTask = autoExtractUserMemory(db, geminiKey, latestMsg);
+    if ((c as any).executionCtx?.waitUntil) {
+      (c as any).executionCtx.waitUntil(bgMemoryTask);
+    } else {
+      bgMemoryTask.catch(() => {});
+    }
 
     const effectiveEscalationConfig = {
       allowEscalation:
@@ -822,7 +849,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
-    return await askSteveStream(
+    const streamRes = await askSteveStream(
       engineUrl,
       {
         messages,
@@ -837,6 +864,47 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       },
       effectiveEnv
     );
+
+    // Prepend initial SSE event containing recalled lessons and domains
+    const initialPayload = `data: ${JSON.stringify({
+      type: "recalled_context",
+      lessons: recalledLessons,
+      memories: recalledMemories,
+      domains: identifiedDomains,
+    })}\n\n`;
+
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const encoder = new TextEncoder();
+
+    (async () => {
+      try {
+        await writer.write(encoder.encode(initialPayload));
+        if (streamRes.body) {
+          const reader = streamRes.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            await writer.write(value);
+          }
+        }
+      } catch (pipeErr) {
+        console.warn("[STREAM-TRANSFORM] Error piping stream:", pipeErr);
+      } finally {
+        await writer.close().catch(() => {});
+      }
+    })();
+
+    return new Response(readable, {
+      status: streamRes.status,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+        "X-Recalled-Lessons-Count": String(recalledLessons.length),
+      },
+    });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Failed to initialize stream", details: errorMsg }, 500);
@@ -1551,9 +1619,12 @@ app.get("/api/train/dataset", requireAuth, async (c) => {
 });
 
 // ----------------------------------------------------
-// Autonomous Daily AI Mentor Self-Training Engine
-// ----------------------------------------------------
-import { executeAutonomousTrainingSession, executeBatchCurriculumTraining, MASTER_CURRICULUM } from "./mentor";
+import {
+  executeAutonomousTrainingSession,
+  executeBatchCurriculumTraining,
+  MASTER_CURRICULUM,
+  getDomainForTopic,
+} from "./mentor";
 
 app.post("/api/train/run", async (c) => {
   try {
@@ -1701,6 +1772,129 @@ app.get("/api/train/sessions", async (c) => {
   } catch (err: unknown) {
     console.warn("[TRAIN] Error querying training_sessions:", err);
     return c.json([]);
+  }
+});
+
+// ----------------------------------------------------
+// Neural Brain Telemetry & Mastery Matrix (Phase 10)
+// ----------------------------------------------------
+app.get("/api/brain/telemetry", async (c) => {
+  const db = c.env.STEVE_DB || c.env.DB;
+
+  const DOMAIN_ICONS: Record<string, string> = {
+    "Full Stack Development": "💻",
+    "Cybersecurity": "🛡️",
+    "Problem-Solving & Troubleshooting": "🔍",
+    "Operating Systems & Navigation": "🐧",
+    "Office Productivity Tools": "📊",
+    "Artificial Intelligence & Machine Learning": "🤖",
+    "DevOps": "⚙️",
+    "Data Analysis": "📈",
+    "Cloud Computing": "☁️",
+    "Systems & Networks": "🌐",
+    "Programming & Scripting": "📝",
+    "Business & Executive Strategy": "💼",
+  };
+
+  if (!db) {
+    const emptyMatrix = Object.keys(MASTER_CURRICULUM).map((domain) => ({
+      domain,
+      icon: DOMAIN_ICONS[domain] || "⚡",
+      lessonCount: 0,
+      totalTopics: MASTER_CURRICULUM[domain]?.length || 4,
+      completionPercent: 0,
+      status: "Unmastered",
+    }));
+
+    return c.json({
+      success: true,
+      totalLessons: 0,
+      totalMemories: 0,
+      totalSessions: 0,
+      overallMasteryPercent: 0,
+      masteryMatrix: emptyMatrix,
+      latestSession: null,
+      cronSchedule: "0 */6 * * *",
+    });
+  }
+
+  try {
+    const [lessonsRes, memoriesRes, sessionsRes] = await Promise.all([
+      db.prepare("SELECT directive, task_query, created_at FROM lessons").all().catch(() => ({ results: [] })),
+      db.prepare("SELECT id, fact, category FROM memories").all().catch(() => ({ results: [] })),
+      db.prepare("SELECT id, topic, mentor_used, created_at FROM training_sessions ORDER BY created_at DESC LIMIT 5").all().catch(() => ({ results: [] })),
+    ]);
+
+    const allLessons = lessonsRes?.results || [];
+    const allMemories = memoriesRes?.results || [];
+    const recentSessions = sessionsRes?.results || [];
+
+    // Map each lesson to its domain
+    const domainCounts: Record<string, number> = {};
+    for (const d of Object.keys(MASTER_CURRICULUM)) {
+      domainCounts[d] = 0;
+    }
+
+    allLessons.forEach((l: any) => {
+      const topicStr = l.directive || l.task_query || "";
+      const domain = getDomainForTopic(topicStr);
+      if (domainCounts[domain] !== undefined) {
+        domainCounts[domain]++;
+      } else {
+        const found = Object.keys(MASTER_CURRICULUM).find(
+          (k) => k.toLowerCase() === domain.toLowerCase() || domain.toLowerCase().includes(k.toLowerCase())
+        );
+        if (found) domainCounts[found]++;
+      }
+    });
+
+    let totalPercentSum = 0;
+    const masteryMatrix = Object.entries(MASTER_CURRICULUM).map(([domain, topics]) => {
+      const count = domainCounts[domain] || 0;
+      const totalTopics = topics.length;
+      const completionPercent = Math.min(100, Math.round((count / totalTopics) * 100));
+      totalPercentSum += completionPercent;
+
+      let status = "Unmastered";
+      if (completionPercent >= 100) status = "Mastered";
+      else if (completionPercent >= 50) status = "Proficient";
+      else if (completionPercent > 0) status = "Developing";
+
+      return {
+        domain,
+        icon: DOMAIN_ICONS[domain] || "⚡",
+        lessonCount: count,
+        totalTopics,
+        completionPercent,
+        status,
+      };
+    });
+
+    const overallMasteryPercent = Math.round(totalPercentSum / Object.keys(MASTER_CURRICULUM).length);
+
+    return c.json({
+      success: true,
+      totalLessons: allLessons.length,
+      totalMemories: allMemories.length,
+      totalSessions: recentSessions.length,
+      overallMasteryPercent,
+      masteryMatrix,
+      latestSession: recentSessions[0] || null,
+      cronSchedule: "0 */6 * * *",
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.warn("[TELEMETRY] Error generating telemetry:", errorMsg);
+    return c.json({
+      success: false,
+      error: errorMsg,
+      totalLessons: 0,
+      totalMemories: 0,
+      totalSessions: 0,
+      overallMasteryPercent: 0,
+      masteryMatrix: [],
+      cronSchedule: "0 */6 * * *",
+    }, 500);
   }
 });
 

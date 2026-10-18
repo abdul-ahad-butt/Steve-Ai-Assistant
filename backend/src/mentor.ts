@@ -1,59 +1,87 @@
 /**
  * Steve Autonomous Daily Socratic AI Mentor Training Engine
- * Executes scheduled background study sessions via Cloudflare Cron Triggers (03:00 UTC)
- * and on-demand manual triggers. Engages Mentor AIs (Gemini / Claude / Edge AI) in
- * deep computer science & cyber defense reasoning, committing distilled lessons,
- * memory facts, and session audit cards directly to Cloudflare D1.
+ * Executes scheduled background study sessions via Cloudflare Cron Triggers (every 6 hours)
+ * and continuous auto-study daemon from the dashboard.
+ *
+ * Implements a 2-Pass Socratic Deep-Dive with Google Gemini / Anthropic Claude:
+ * - Pass 1: Theoretical & mathematical foundations, core architectural invariants, and failure modes.
+ * - Pass 2: Adversarial edge cases, production code blueprint, and troubleshooting checklist.
+ *
+ * Tracks mastered vs. unmastered topics across all 12 domains to guarantee balanced omniscience.
  */
 
 export const MASTER_CURRICULUM: Record<string, string[]> = {
   "Full Stack Development": [
     "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
-    "High-Concurrency Backend APIs (Node.js, Go, Rust, Python FastAPI) & Schema Design"
+    "High-Concurrency Backend APIs (Node.js, Go, Rust, Python FastAPI) & Schema Design",
+    "Distributed Caching, Redis Replication & Database Connection Pooling",
+    "GraphQL Federation, REST Contract Testing & Real-Time WebSockets"
   ],
   "Cybersecurity": [
     "Zero-Trust Architecture, Penetration Testing, Red/Blue Teaming & Exploit Mitigation",
-    "Application Security (OWASP), Cryptography, Threat Modeling & Incident Response"
+    "Application Security (OWASP), Cryptography, Threat Modeling & Incident Response",
+    "API Security Gateways, OAuth 2.0 / OIDC Authorization Code Flows & Mutual TLS",
+    "Cloud Security Posture Management, SIEM Auditing & Container Escape Defense"
   ],
   "Problem-Solving & Troubleshooting": [
     "Systematic Root Cause Analysis (5 Whys, Fault Trees) & Distributed Systems Debugging",
-    "Memory Leak Profiling, Deadlock Resolution & High-Load Bottleneck Triage"
+    "Memory Leak Profiling, Deadlock Resolution & High-Load Bottleneck Triage",
+    "Distributed Tracing (OpenTelemetry), Correlation IDs & Tail-Latency Analysis",
+    "Post-Mortem Incident Synthesis, Chaos Engineering & Blameless RCA"
   ],
   "Operating Systems & Navigation": [
     "Linux Kernel Internals, systemd, eBPF, File Systems & Advanced Bash Navigation",
-    "Windows Internals, Registry/Group Policy, PowerShell Automation & macOS Unix Core"
+    "Windows Internals, Registry/Group Policy, PowerShell Automation & macOS Unix Core",
+    "Linux Memory Subsystem, cgroups v2, Namespaces & Process Scheduling",
+    "High-Performance I/O, epoll / io_uring, Syscalls & Storage Profiling"
   ],
   "Office Productivity Tools": [
     "Advanced Excel/Google Sheets Financial Models, Array Formulas, Pivot Automation & VBA/Apps Script",
-    "Executive Presentations, Technical Documentation, Notion/Workspace Workflows & Time Management"
+    "Executive Presentations, Technical Documentation, Notion/Workspace Workflows & Time Management",
+    "Dynamic Excel LAMBDA Functions, Power Query ETL & Scenario Analysis",
+    "Automated Document Generation, Markdown to PDF Engines & Collaboration Tooling"
   ],
   "Artificial Intelligence & Machine Learning": [
     "LLM Architecture, RAG Pipelines, Vector Databases, LoRA Fine-Tuning & Agentic Workflows",
-    "Deep Learning (PyTorch), Feature Engineering, Evaluation Rubrics & Inference Optimization"
+    "Deep Learning (PyTorch), Feature Engineering, Evaluation Rubrics & Inference Optimization",
+    "Multi-Agent Coordination, Tool Execution Loops & Grounding Invariants",
+    "Quantization (GGUF/AWQ), KV-Cache Compression & vLLM Serving Infrastructure"
   ],
   "DevOps": [
     "Docker Containerization, Kubernetes Orchestration, Helm & Zero-Downtime Deployments",
-    "CI/CD Pipelines (GitHub Actions), Terraform IaC, Prometheus/Grafana Observability & SRE"
+    "CI/CD Pipelines (GitHub Actions), Terraform IaC, Prometheus/Grafana Observability & SRE",
+    "GitOps Workflows (ArgoCD), Cluster Federation & Disaster Recovery RPO/RTO",
+    "Secrets Management (HashiCorp Vault), Dynamic Credentials & SLI/SLO Engineering"
   ],
   "Data Analysis": [
     "Advanced SQL Window Functions, Python Pandas/Polars Dataframes & ETL Pipelines",
-    "Statistical Hypothesis Testing, Predictive Analytics, Cohort Analysis & BI Storytelling"
+    "Statistical Hypothesis Testing, Predictive Analytics, Cohort Analysis & BI Storytelling",
+    "Real-Time Streaming Pipelines (Kafka, Flink) & Schema Registry Governance",
+    "Data Lakehouse Architecture (Iceberg, Parquet, DuckDB) & Anomaly Detection"
   ],
   "Cloud Computing": [
     "Cloudflare Pages/Workers/D1/R2 Edge Computing, Serverless & Global State Routing",
-    "AWS, Google Cloud & Azure Multi-Cloud Architecture, IAM Hardening & FinOps Cost Optimization"
+    "AWS, Google Cloud & Azure Multi-Cloud Architecture, IAM Hardening & FinOps Cost Optimization",
+    "Edge KV/D1 Consistency Guarantees, Cache-Purge Strategies & Durable Objects",
+    "Serverless Cold Start Elimination, Multi-Region Failover & Zero-Egress Storage"
   ],
   "Systems & Networks": [
     "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC, TLS 1.3 & WireGuard Mesh Networks",
-    "Load Balancing (L4/L7), Reverse Proxies (Nginx/Envoy), Packet Inspection & Latency Tuning"
+    "Load Balancing (L4/L7), Reverse Proxies (Nginx/Envoy), Packet Inspection & Latency Tuning",
+    "gRPC / Protobuf Transport, Flow Control, Head-of-Line Blocking & Congestion Control",
+    "Network Policy Enforcement, Calico eBPF Dataplane & Anycast IP Routing"
   ],
   "Programming & Scripting": [
     "Clean Architecture, SOLID Principles, Design Patterns & Polyglot Mastery (TS, Python, Rust, C++, Go)",
-    "Automated Shell Scripting, AST Manipulation, CLI Tooling & Test-Driven Development"
+    "Automated Shell Scripting, AST Manipulation, CLI Tooling & Test-Driven Development",
+    "Lock-Free Concurrency, Memory Models, Channel Synchronization & Actor Patterns",
+    "Functional Programming Invariants, Monads, Immutability & Type-Level Metaprogramming"
   ],
   "Business & Executive Strategy": [
     "SaaS Unit Economics (ARR, LTV/CAC, Churn), Financial Modeling & Go-To-Market Strategy",
-    "CEO-Level Proposal Writing, Client Negotiation, Product Roadmapping & Operational Scaling"
+    "CEO-Level Proposal Writing, Client Negotiation, Product Roadmapping & Operational Scaling",
+    "Pricing Strategy & Packaging Tier Design, Expansion Revenue & Net Retention (NDR)",
+    "Executive Investor Deck Narrative, Venture Capital Diligence & Strategic Moats"
   ]
 };
 
@@ -61,11 +89,12 @@ export const MASTER_CURRICULUM: Record<string, string[]> = {
 export const CURRICULUM_DOMAINS = Object.values(MASTER_CURRICULUM).flat();
 
 export function getDomainForTopic(topic: string): string {
+  const lowerTopic = topic.toLowerCase();
   for (const [domain, topics] of Object.entries(MASTER_CURRICULUM)) {
-    if (topics.some((t) => t.toLowerCase() === topic.toLowerCase() || topic.toLowerCase().includes(t.toLowerCase()))) {
+    if (topics.some((t) => t.toLowerCase() === lowerTopic || lowerTopic.includes(t.toLowerCase()) || t.toLowerCase().includes(lowerTopic))) {
       return domain;
     }
-    if (topic.toLowerCase().includes(domain.toLowerCase())) {
+    if (lowerTopic.includes(domain.toLowerCase())) {
       return domain;
     }
   }
@@ -112,28 +141,89 @@ function parseSafeJson<T = any>(raw: string): T {
 }
 
 /**
+ * Selects an unmastered topic across all 12 domains.
+ * Balances learning so the domains with the fewest mastered topics are prioritized.
+ */
+export async function selectNextUnmasteredTopic(db: any): Promise<{ topic: string; domain: string; isFrontier: boolean }> {
+  const masteredTopics = new Set<string>();
+
+  if (db) {
+    try {
+      const [lsnRes, trnRes] = await Promise.all([
+        db.prepare("SELECT directive, task_query FROM lessons").all(),
+        db.prepare("SELECT topic FROM training_sessions").all(),
+      ]);
+
+      (lsnRes?.results || []).forEach((r: any) => {
+        if (r.directive) masteredTopics.add(r.directive.toLowerCase().trim());
+        if (r.task_query) masteredTopics.add(r.task_query.toLowerCase().trim());
+      });
+
+      (trnRes?.results || []).forEach((r: any) => {
+        if (r.topic) masteredTopics.add(r.topic.toLowerCase().trim());
+      });
+    } catch (e) {
+      console.warn("[MENTOR] Note checking mastered topics in D1:", e);
+    }
+  }
+
+  // Calculate mastery count per domain
+  const domainStats: Array<{ domain: string; unmastered: string[]; masteredCount: number }> = [];
+
+  for (const [domain, topics] of Object.entries(MASTER_CURRICULUM)) {
+    const unmastered = topics.filter((t) => !masteredTopics.has(t.toLowerCase().trim()));
+    const masteredCount = topics.length - unmastered.length;
+    domainStats.push({ domain, unmastered, masteredCount });
+  }
+
+  // Prioritize domains with lowest completion count
+  domainStats.sort((a, b) => a.masteredCount - b.masteredCount);
+
+  for (const stat of domainStats) {
+    if (stat.unmastered.length > 0) {
+      return {
+        topic: stat.unmastered[0],
+        domain: stat.domain,
+        isFrontier: false,
+      };
+    }
+  }
+
+  // If all curriculum subtopics have been studied, venture into Frontier research
+  const domains = Object.keys(MASTER_CURRICULUM);
+  const randomDomain = domains[Math.floor(Math.random() * domains.length)];
+  return {
+    topic: `Frontier Research: Autonomous Resilient Architecture in ${randomDomain} (Level ${masteredTopics.size + 1})`,
+    domain: randomDomain,
+    isFrontier: true,
+  };
+}
+
+/**
  * Synthesizes a high-level production fallback when external provider keys are offline.
  */
 function createSyntheticMasterclass(topic: string, mentorName: string): TrainingLessonResult {
   const domain = getDomainForTopic(topic);
   return {
     topic,
-    dialogue_log: `Steve engaged ${mentorName} in a structured Socratic inquiry covering failure boundaries, zero-trust constraints, resilience, and execution guarantees for "${topic}" in ${domain}. ${mentorName} deconstructed the control plane invariants and validated fail-closed protocols.`,
-    axioms: `1. Invariant Verification: All boundary transitions in ${topic} must enforce strict mutual attestation and validation.\n2. Fail-Closed Principle: Any anomalous state deviation or timeout must trigger an immediate fail-safe abort rather than partial degradation.\n3. Performance & Precision: Maintain deterministic execution guarantees and eliminate unbounded resource growth.`,
-    code_pattern: `// Production Blueprint: Hardened Pattern for ${topic}\n// Domain: ${domain}\nexport class SystemBoundaryGuard<T> {\n  private verifiedClaim = false;\n  constructor(private inner: T, private token: string) {\n    if (!token) throw new Error("Invalid attestation token");\n    this.verifiedClaim = true;\n  }\n  public execute(): T {\n    if (!this.verifiedClaim) throw new Error("Execution blocked: untrusted boundary");\n    return this.inner;\n  }\n}`,
+    dialogue_log: `[Pass 1: Theory & Invariants] Steve questioned ${mentorName} on the theoretical control plane and invariants of "${topic}" in ${domain}.\n[Pass 2: Adversarial Resilience] Steve challenged ${mentorName} with high-concurrency partitions and fail-closed edge conditions. ${mentorName} provided a hardened production blueprint and verification runbook.`,
+    axioms: `1. Invariant Verification: All boundary transitions in ${topic} must enforce strict mutual attestation and validation.\n2. Fail-Closed Resilience: Any anomalous state deviation or timeout must trigger an immediate fail-safe abort rather than partial degradation.\n3. Zero-Allocation Guarantees: Maintain deterministic execution guarantees and eliminate unbounded resource growth under adversarial load.`,
+    code_pattern: `// Production Blueprint: Hardened Pattern for ${topic}\n// Domain: ${domain}\nexport class SystemBoundaryGuard<T> {\n  private verifiedClaim = false;\n  constructor(private inner: T, private token: string) {\n    if (!token) throw new Error("Invalid attestation token");\n    this.verifiedClaim = true;\n  }\n  public execute(): T {\n    if (!this.verifiedClaim) throw new Error("Execution blocked: untrusted boundary");\n    return this.inner;\n  }\n}\n\n// --- PRODUCTION TROUBLESHOOTING CHECKLIST ---\n// 1. Verify boundary attestation logs\n// 2. Profile latency distributions (p99 < 15ms)\n// 3. Audit memory consumption under load`,
     failure_modes: `1. Time-of-check to time-of-use (TOCTOU) race condition during state handoff.\n2. Unbounded heap allocation under adversarial edge traffic spikes.\n3. Cryptographic nonce reuse in asymmetric transport layers or unhandled async exceptions.`,
   };
 }
 
 /**
  * Main autonomous study session executor.
- * Called daily by Cloudflare Cron Trigger (03:00 UTC) or manually via /api/train/run.
+ * Upgraded to 2-Pass Socratic Deep-Dive:
+ * Pass 1: Architectural axioms & invariants.
+ * Pass 2: Adversarial edge cases, production code blueprint & troubleshooting checklist.
  */
 export async function executeAutonomousTrainingSession(
   env: any,
   passedKeys?: MentorKeysPayload,
   overrideTopic?: string
-): Promise<{ success: boolean; topic: string; mentor: string; session: TrainingSessionRecord }> {
+): Promise<{ success: boolean; topic: string; mentor: string; session: TrainingSessionRecord; isFrontier?: boolean }> {
   const db = env.STEVE_DB || env.DB;
 
   // 1. Ensure training_sessions table exists in D1
@@ -156,21 +246,18 @@ export async function executeAutonomousTrainingSession(
     }
   }
 
-  // 2. Select next topic from curriculum
-  let topic = overrideTopic || CURRICULUM_DOMAINS[Math.floor(Math.random() * CURRICULUM_DOMAINS.length)];
-  if (!overrideTopic && db) {
-    try {
-      const recent = await db
-        .prepare("SELECT topic FROM training_sessions ORDER BY created_at DESC LIMIT 10")
-        .all();
-      const recentTopics = new Set((recent?.results || []).map((r: any) => r.topic));
-      const unstudied = CURRICULUM_DOMAINS.filter((d) => !recentTopics.has(d));
-      if (unstudied.length > 0) {
-        topic = unstudied[Math.floor(Math.random() * unstudied.length)];
-      }
-    } catch {
-      // Fall back to random selection
-    }
+  // 2. Select next unmastered topic from curriculum
+  let topic = overrideTopic;
+  let domainName = "";
+  let isFrontier = false;
+
+  if (topic) {
+    domainName = getDomainForTopic(topic);
+  } else {
+    const selection = await selectNextUnmasteredTopic(db);
+    topic = selection.topic;
+    domainName = selection.domain;
+    isFrontier = selection.isFrontier;
   }
 
   // 3. Resolve Mentor API keys
@@ -196,19 +283,17 @@ export async function executeAutonomousTrainingSession(
     try {
       if (!geminiKey) {
         const row = await db
-          .prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'")
+          .prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key' LIMIT 1")
           .first();
         if (row?.value) geminiKey = String(row.value).trim();
       }
       if (!claudeKey) {
         const row = await db
-          .prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key'")
+          .prepare("SELECT value FROM user_profile WHERE key = 'steve_claude_key' OR key = 'steve_claude_api_key' LIMIT 1")
           .first();
         if (row?.value) claudeKey = String(row.value).trim();
       }
-    } catch {
-      // Ignore user_profile query errors
-    }
+    } catch {}
   }
 
   // Persist resolved keys to user_profile in D1 so background scheduled crons have access
@@ -219,89 +304,136 @@ export async function executeAutonomousTrainingSession(
           .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_key', ?, CURRENT_TIMESTAMP)")
           .bind(geminiKey)
           .run();
-        await db
-          .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gemini_api_key', ?, CURRENT_TIMESTAMP)")
-          .bind(geminiKey)
-          .run();
       }
       if (claudeKey) {
         await db
           .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_key', ?, CURRENT_TIMESTAMP)")
           .bind(claudeKey)
           .run();
-        await db
-          .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_claude_api_key', ?, CURRENT_TIMESTAMP)")
-          .bind(claudeKey)
-          .run();
       }
-    } catch {
-      // Ignore key storage errors
-    }
+    } catch {}
   }
 
-  // 4. Construct high-level Socratic computer science & domain mastery prompt
-  const domainName = getDomainForTopic(topic);
-  const prompt = `Act as a world-class Principal Systems Architect, Engineering Fellow, and Executive Mentor in "${domainName}".
-You are mentoring an autonomous AI agent named Steve.
-Topic: "${topic}".
+  // 4. Construct 2-Pass Socratic Prompts
+  const pass1Prompt = `Act as a world-class Principal Systems Architect and Executive Technical Mentor in "${domainName}".
+You are mentoring Steve, an advanced autonomous AI engineering agent.
+TOPIC: "${topic}".
+DOMAIN: "${domainName}".
 
-Generate a deep technical masterclass structured strictly as JSON with this exact schema:
+PASS 1 OF 2: THEORETICAL & ARCHITECTURAL FOUNDATIONS.
+Steve asks: "Mentor, what are the deep mathematical/logical foundations, non-negotiable architectural invariants, and catastrophic failure modes of ${topic}?"
+
+Respond STRICTLY with valid JSON with these exact keys:
 {
-  "topic": "${topic}",
-  "dialogue_log": "High-level summary of the architectural inquiry and mentor breakdown...",
-  "axioms": "Top 3 foundational engineering/strategic rules that Steve must memorize...",
-  "code_pattern": "Production-grade, secure reference implementation or executive model blueprint...",
-  "failure_modes": "Common catastrophic edge cases, bottlenecks, or anti-patterns..."
+  "theoretical_foundations": "Rigorous explanation of mathematical/computational foundations and architectural axioms...",
+  "key_axioms": "Top 3 non-negotiable engineering/strategic laws that Steve must permanently memorize...",
+  "failure_modes": "Common catastrophic edge cases, race conditions, memory/concurrency leaks, or anti-patterns...",
+  "socratic_inquiry": "A challenging architectural scenario or adversary edge case the Mentor poses back to Steve..."
 }`;
 
   let mentorName = "Steve Edge Intelligence";
   let lesson: TrainingLessonResult | null = null;
 
-  // STEP 1: Try Google Gemini 2.0 first as primary verified mentor
+  // STEP 1: Execute 2-Pass Socratic loop with Google Gemini (gemini-2.0-flash)
   if (geminiKey) {
     try {
-      lesson = await runGeminiDistillation(geminiKey, prompt);
-      mentorName = "Google Gemini 2.0";
+      // Pass 1: Foundations & Invariants
+      const pass1Data = await callGeminiJson<any>(geminiKey, pass1Prompt);
+
+      // Pass 2: Adversarial Resolution & Production Blueprint
+      const pass2Prompt = `Act as a world-class Principal Systems Architect and Executive Technical Mentor in "${domainName}".
+You are concluding the 2-pass Socratic masterclass with Steve on "${topic}".
+
+PASS 1 OUTCOME:
+Core Axioms: ${pass1Data.key_axioms || "Invariants established"}
+Failure Modes: ${pass1Data.failure_modes || "Race conditions and leaks"}
+Mentor's Invariant Challenge: ${pass1Data.socratic_inquiry || "High adversarial load and partitioned state"}
+
+PASS 2 OF 2: ADVERSARIAL EDGE CASES & PRODUCTION BLUEPRINT.
+Steve challenges the Mentor: "Under high adversarial load, distributed partitions, or corrupted state, how do we guarantee these invariants in production? Give me the complete, hardened implementation blueprint."
+
+Respond STRICTLY with valid JSON with these exact keys:
+{
+  "dialogue_summary": "Concise 2-turn Socratic exchange between Steve and Mentor synthesizing the theory and resolution...",
+  "code_pattern": "Production-grade, secure reference implementation, formula, or executive blueprint (zero placeholders, complete and typed)...",
+  "troubleshooting_checklist": "Precise production checklist: verification commands, health telemetry probes, and incident triage runbook..."
+}`;
+
+      const pass2Data = await callGeminiJson<any>(geminiKey, pass2Prompt);
+
+      lesson = {
+        topic,
+        dialogue_log: `${pass1Data.theoretical_foundations || ""}\n\n${pass2Data.dialogue_summary || ""}`.trim(),
+        axioms: pass1Data.key_axioms || `Axioms for ${topic}`,
+        code_pattern: `${pass2Data.code_pattern || "// Blueprint"}\n\n// --- PRODUCTION TROUBLESHOOTING CHECKLIST ---\n// ${pass2Data.troubleshooting_checklist || "1. Validate system health\n// 2. Audit telemetry"}`,
+        failure_modes: pass1Data.failure_modes || "None recorded",
+      };
+      mentorName = "Google Gemini 2.0 (2-Pass Socratic)";
     } catch (gErr) {
-      console.warn("[MENTOR] Gemini study failed, attempting Claude fallback:", gErr);
+      console.warn("[MENTOR] Gemini 2-Pass Socratic study failed, attempting Claude fallback:", gErr);
     }
   }
 
-  // STEP 2: Fallback to Anthropic Claude if Gemini wasn't available or failed
+  // STEP 2: Fallback to Anthropic Claude (claude-3-5-sonnet)
   if (!lesson && claudeKey) {
     try {
-      lesson = await queryClaude(claudeKey, prompt, topic);
-      mentorName = "Anthropic Claude 3.5";
+      const pass1Data = await queryClaudeJson<any>(claudeKey, pass1Prompt);
+      const pass2Prompt = `Act as a world-class Principal Systems Architect and Executive Technical Mentor in "${domainName}".
+You are concluding the 2-pass Socratic masterclass with Steve on "${topic}".
+
+PASS 1 OUTCOME:
+Core Axioms: ${pass1Data.key_axioms || "Invariants established"}
+Failure Modes: ${pass1Data.failure_modes || "Race conditions and leaks"}
+Mentor's Invariant Challenge: ${pass1Data.socratic_inquiry || "High adversarial load and partitioned state"}
+
+PASS 2 OF 2: ADVERSARIAL EDGE CASES & PRODUCTION BLUEPRINT.
+Steve challenges the Mentor: "Under high adversarial load, distributed partitions, or corrupted state, how do we guarantee these invariants in production? Give me the complete, hardened implementation blueprint."
+
+Respond STRICTLY with valid JSON with these exact keys:
+{
+  "dialogue_summary": "Concise 2-turn Socratic exchange between Steve and Mentor synthesizing the theory and resolution...",
+  "code_pattern": "Production-grade, secure reference implementation, formula, or executive blueprint (zero placeholders, complete and typed)...",
+  "troubleshooting_checklist": "Precise production checklist: verification commands, health telemetry probes, and incident triage runbook..."
+}`;
+
+      const pass2Data = await queryClaudeJson<any>(claudeKey, pass2Prompt);
+
+      lesson = {
+        topic,
+        dialogue_log: `${pass1Data.theoretical_foundations || ""}\n\n${pass2Data.dialogue_summary || ""}`.trim(),
+        axioms: pass1Data.key_axioms || `Axioms for ${topic}`,
+        code_pattern: `${pass2Data.code_pattern || "// Blueprint"}\n\n// --- PRODUCTION TROUBLESHOOTING CHECKLIST ---\n// ${pass2Data.troubleshooting_checklist || "1. Validate system health\n// 2. Audit telemetry"}`,
+        failure_modes: pass1Data.failure_modes || "None recorded",
+      };
+      mentorName = "Anthropic Claude 3.5 (2-Pass Socratic)";
     } catch (claudeErr: any) {
       console.warn("[MENTOR] Claude study session failed:", claudeErr);
-      if (claudeErr.message?.includes("401") || claudeErr.status === 401) {
-        console.warn("[MENTOR] Claude API key is invalid (HTTP 401). Falling back gracefully.");
-      }
-      // If Gemini wasn't attempted yet (e.g. key discovered late), attempt Gemini
-      if (!geminiKey && env.GEMINI_API_KEY) {
-        try {
-          lesson = await runGeminiDistillation(env.GEMINI_API_KEY, prompt);
-          mentorName = "Google Gemini 2.0";
-        } catch {}
-      }
     }
   }
 
   // STEP 3: Fallback to Cloudflare Workers AI
   if (!lesson && env.AI) {
     try {
+      const singlePrompt = `${pass1Prompt}\n\nAlso include code_pattern and troubleshooting_checklist in the JSON.`;
       const aiResponse = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
         messages: [
           {
             role: "system",
             content: "You are an elite Principal Systems Architect mentoring an AI agent named Steve. Respond strictly with valid JSON.",
           },
-          { role: "user", content: prompt },
+          { role: "user", content: singlePrompt },
         ],
         max_tokens: 1500,
       });
       const rawText = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "{}");
-      lesson = parseSafeJson<TrainingLessonResult>(rawText);
+      const parsed = parseSafeJson<any>(rawText);
+      lesson = {
+        topic,
+        dialogue_log: parsed.theoretical_foundations || parsed.dialogue_log || `Autonomous study on ${topic}.`,
+        axioms: parsed.key_axioms || parsed.axioms || `Core axioms for ${topic}.`,
+        code_pattern: parsed.code_pattern || `// Implementation reference for ${topic}`,
+        failure_modes: parsed.failure_modes || `Edge cases for ${topic}.`,
+      };
       mentorName = "Cloudflare Workers AI (Llama 3.3)";
     } catch (cfErr) {
       console.warn("[MENTOR] Workers AI fallback failed:", cfErr);
@@ -314,7 +446,6 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
     lesson = createSyntheticMasterclass(topic, mentorName);
   }
 
-  // Ensure all fields are populated
   if (!lesson.topic) lesson.topic = topic;
   if (!lesson.dialogue_log) lesson.dialogue_log = `Autonomous study on ${topic}.`;
   if (!lesson.axioms) lesson.axioms = `Core axioms for ${topic}.`;
@@ -335,7 +466,6 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
 
   // 5. Commit into Cloudflare D1 tables: lessons, memories, and training_sessions
   if (db) {
-    // Ensure tables exist before inserting
     try {
       await db.prepare(`
         CREATE TABLE IF NOT EXISTS lessons (
@@ -387,10 +517,10 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
       console.warn("[MENTOR] Failed to insert into lessons:", err);
     }
 
-    // Table 2: memories (AUTOMATICALLY SYNC TO MEMORY TAB)
+    // Table 2: memories
     try {
       const memoryId = "mem_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
-      const memoryFact = `[Mastered Directive: ${lesson.topic}] ${lesson.axioms}`;
+      const memoryFact = `[Mastered Directive: ${lesson.topic}] ${lesson.axioms.slice(0, 300)}`;
       await db
         .prepare(
           "INSERT OR IGNORE INTO memories (id, fact, category, source) VALUES (?, ?, ?, ?)"
@@ -427,10 +557,11 @@ Generate a deep technical masterclass structured strictly as JSON with this exac
     topic: lesson.topic,
     mentor: mentorName,
     session: sessionRecord,
+    isFrontier,
   };
 }
 
-export async function runGeminiDistillation(apiKey: string, prompt: string): Promise<TrainingLessonResult> {
+async function callGeminiJson<T = any>(apiKey: string, prompt: string): Promise<T> {
   const models = ["gemini-2.0-flash", "gemini-1.5-flash"];
   for (const model of models) {
     try {
@@ -457,7 +588,7 @@ export async function runGeminiDistillation(apiKey: string, prompt: string): Pro
 
       const data: any = await res.json();
       const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      return parseSafeJson<TrainingLessonResult>(rawJson);
+      return parseSafeJson<T>(rawJson);
     } catch (err) {
       console.warn(`[MENTOR] Gemini model ${model} fetch error:`, err);
     }
@@ -465,7 +596,7 @@ export async function runGeminiDistillation(apiKey: string, prompt: string): Pro
   throw new Error("Google Gemini API call failed for all models.");
 }
 
-async function queryClaude(apiKey: string, prompt: string, topic: string): Promise<TrainingLessonResult> {
+async function queryClaudeJson<T = any>(apiKey: string, prompt: string): Promise<T> {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -489,7 +620,11 @@ async function queryClaude(apiKey: string, prompt: string, topic: string): Promi
 
   const data: any = await res.json();
   const rawJson = data.content?.[0]?.text || "{}";
-  return parseSafeJson<TrainingLessonResult>(rawJson);
+  return parseSafeJson<T>(rawJson);
+}
+
+export async function runGeminiDistillation(apiKey: string, prompt: string): Promise<TrainingLessonResult> {
+  return callGeminiJson<TrainingLessonResult>(apiKey, prompt);
 }
 
 /**
@@ -541,4 +676,3 @@ export async function executeBatchCurriculumTraining(
     sessions,
   };
 }
-

@@ -19,9 +19,10 @@ import {
   Copy,
   Check,
   Play,
+  Terminal,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { LessonItem, DistillResponse, TrainingSession } from "../lib/api";
+import type { LessonItem, DistillResponse, TrainingSession, BrainTelemetryResponse } from "../lib/api";
 
 export const CURRICULUM_PILLARS: Array<{
   domain: string;
@@ -121,6 +122,29 @@ export const LessonsTab: React.FC = () => {
   const [expandedSessionCode, setExpandedSessionCode] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
 
+  // Neural Brain Telemetry & Continuous Auto-Study Daemon State
+  const [telemetry, setTelemetry] = useState<BrainTelemetryResponse | null>(null);
+  const [loadingTelemetry, setLoadingTelemetry] = useState(true);
+  const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
+    return localStorage.getItem("steve_auto_study_daemon") === "true";
+  });
+  const [countdown, setCountdown] = useState<number>(90);
+  const [autoStudyLogs, setAutoStudyLogs] = useState<
+    Array<{ id: string; time: string; text: string; type: "info" | "success" | "warn" }>
+  >([
+    {
+      id: "init-log",
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      text: "Continuous Socratic Auto-Study Daemon online. Monitoring 12 core disciplines.",
+      type: "info",
+    },
+  ]);
+
+  const addLog = (text: string, type: "info" | "success" | "warn" = "info") => {
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setAutoStudyLogs((prev) => [{ id: `log-${Date.now()}-${Math.random()}`, time, text, type }, ...prev].slice(0, 20));
+  };
+
   // Mentor Keys Presence (live updated)
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => {
     return Boolean(
@@ -184,6 +208,35 @@ export const LessonsTab: React.FC = () => {
     return () => window.removeEventListener("steve:mentor-keys-changed", handleKeysChanged);
   }, []);
 
+  // Listen for daemon toggle events from header or other components
+  useEffect(() => {
+    const handleDaemonToggled = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean }>;
+      if (custom.detail && typeof custom.detail.enabled === "boolean") {
+        setAutoStudyEnabled(custom.detail.enabled);
+      }
+    };
+    window.addEventListener("steve:auto-study-toggled", handleDaemonToggled);
+    return () => window.removeEventListener("steve:auto-study-toggled", handleDaemonToggled);
+  }, []);
+
+  const toggleAutoStudy = () => {
+    const next = !autoStudyEnabled;
+    setAutoStudyEnabled(next);
+    localStorage.setItem("steve_auto_study_daemon", String(next));
+    window.dispatchEvent(
+      new CustomEvent("steve:auto-study-toggled", {
+        detail: { enabled: next },
+      })
+    );
+    if (next) {
+      setCountdown(90);
+      addLog("Continuous Auto-Study Daemon Activated. Next inquiry cycle in 90 seconds.", "info");
+    } else {
+      addLog("Continuous Auto-Study Daemon Paused by operator.", "warn");
+    }
+  };
+
   const fetchTrainingSessions = async () => {
     setLoadingSessions(true);
     try {
@@ -210,23 +263,38 @@ export const LessonsTab: React.FC = () => {
     }
   };
 
+  const fetchTelemetry = async () => {
+    setLoadingTelemetry(true);
+    try {
+      const data = await api.getBrainTelemetry();
+      setTelemetry(data);
+    } catch (err: unknown) {
+      console.warn("Could not load telemetry:", err);
+    } finally {
+      setLoadingTelemetry(false);
+    }
+  };
+
   useEffect(() => {
     fetchLessons();
     fetchTrainingSessions();
+    fetchTelemetry();
   }, []);
 
-  const handleTriggerAutonomousStudy = async () => {
+  const executeAutonomousStudyTurn = async (triggerSource = "Continuous Daemon") => {
+    if (autonomousRunning) return;
     setAutonomousRunning(true);
     setAutonomousError(null);
     setAutonomousSuccess(null);
-    setAutonomousStep("[1/3] Calling Gemini/Claude API in background...");
+    setAutonomousStep("[1/3] Interrogating Mentor AI on unmastered curriculum topic...");
+    addLog(`[${triggerSource}] Steve interrogating Mentor AI across 12 disciplines...`, "info");
 
     const timer1 = setTimeout(() => {
-      setAutonomousStep("[2/3] Extracting Core Axioms & Hardening Invariants...");
+      setAutonomousStep("[2/3] Socratic Dialogue: Extracting Core Axioms & Invariants...");
     }, 1500);
 
     const timer2 = setTimeout(() => {
-      setAutonomousStep("[3/3] Committed to D1 Memory & Persistent Brain...");
+      setAutonomousStep("[3/3] Committing Structured Knowledge & Blueprint to D1...");
     }, 3200);
 
     try {
@@ -235,28 +303,50 @@ export const LessonsTab: React.FC = () => {
       clearTimeout(timer2);
 
       if (res.success) {
-        setAutonomousSuccess(
-          `Autonomous Study Session Completed! Steve engaged ${res.mentor} on "${res.topic}". Newly acquired axioms and memory cards were committed directly to D1.`
-        );
+        const successMsg = `Steve successfully mastered "${res.topic}" with ${res.mentor}! Ingested axioms and production blueprint into D1.`;
+        setAutonomousSuccess(successMsg);
+        addLog(successMsg, "success");
         if (res.session) {
           setTrainingSessions((prev) => [res.session!, ...prev.filter((s) => s.id !== res.session!.id)]);
-        } else {
-          await fetchTrainingSessions();
         }
-        // Also refresh lessons table
-        await fetchLessons();
+        await Promise.all([fetchLessons(), fetchTrainingSessions(), fetchTelemetry()]);
       } else {
-        throw new Error(res.error || "Study session failed to return success status.");
+        throw new Error(res.error || "Study session did not complete successfully.");
       }
     } catch (err: unknown) {
       clearTimeout(timer1);
       clearTimeout(timer2);
       const msg = err instanceof Error ? err.message : String(err);
-      setAutonomousError(`Autonomous study interrupted: ${msg}`);
+      setAutonomousError(`Autonomous study error: ${msg}`);
+      addLog(`Study failed: ${msg}`, "warn");
     } finally {
       setAutonomousRunning(false);
       setAutonomousStep(null);
     }
+  };
+
+  // Continuous Auto-Study 90s Interval Daemon Loop
+  useEffect(() => {
+    if (!autoStudyEnabled) {
+      setCountdown(90);
+      return;
+    }
+
+    const timer = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) {
+          executeAutonomousStudyTurn("Continuous Auto-Study Daemon");
+          return 90;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [autoStudyEnabled, autonomousRunning]);
+
+  const handleTriggerAutonomousStudy = async () => {
+    await executeAutonomousStudyTurn("Manual Trigger");
   };
 
   const handleCopyCode = (id: string, code: string) => {
@@ -321,6 +411,7 @@ export const LessonsTab: React.FC = () => {
         );
         setStudyTopic("");
         setLessons((prev) => [res.lesson, ...prev.filter((l) => l.id !== res.lesson.id)]);
+        fetchTelemetry();
       } else {
         throw new Error("Distillation did not return a valid lesson payload.");
       }
@@ -356,8 +447,7 @@ export const LessonsTab: React.FC = () => {
         setDistillSuccess(
           `🎉 Successfully Mastered All 12 Domains! Synthesized and committed ${res.trainedCount} masterclasses into D1 lessons and long-term memory.`
         );
-        await fetchTrainingSessions();
-        await fetchLessons();
+        await Promise.all([fetchTrainingSessions(), fetchLessons(), fetchTelemetry()]);
       } else {
         throw new Error(res.error || "Batch synthesis failed to complete.");
       }
@@ -411,12 +501,13 @@ export const LessonsTab: React.FC = () => {
               onClick={() => {
                 fetchLessons();
                 fetchTrainingSessions();
+                fetchTelemetry();
               }}
-              disabled={loading || loadingSessions}
+              disabled={loading || loadingSessions || loadingTelemetry}
               className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-cyber-900 border border-cyber-border text-xs font-mono text-slate-300 hover:text-white hover:border-cyan-500/40 transition-colors cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingSessions ? "animate-spin text-cyan-400" : ""}`} />
-              <span>Sync All Lessons</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingSessions || loadingTelemetry ? "animate-spin text-cyan-400" : ""}`} />
+              <span>Sync Telemetry & Lessons</span>
             </button>
           </div>
 
@@ -428,7 +519,7 @@ export const LessonsTab: React.FC = () => {
               </div>
               <div>
                 <div className="text-[11px] text-slate-400 font-mono">AUTONOMOUS SESSIONS</div>
-                <div className="text-lg font-bold font-mono text-white">{trainingSessions.length}</div>
+                <div className="text-lg font-bold font-mono text-white">{telemetry?.totalSessions ?? trainingSessions.length}</div>
               </div>
             </div>
 
@@ -438,7 +529,7 @@ export const LessonsTab: React.FC = () => {
               </div>
               <div>
                 <div className="text-[11px] text-slate-400 font-mono">SCHEDULED CRON</div>
-                <div className="text-sm font-bold font-mono text-emerald-300">03:00 UTC (Daily)</div>
+                <div className="text-sm font-bold font-mono text-emerald-300">Every 6h (0 */6 * * *)</div>
               </div>
             </div>
 
@@ -450,11 +541,11 @@ export const LessonsTab: React.FC = () => {
                 <div className="text-[11px] text-slate-400 font-mono">ACTIVE MENTORS</div>
                 <div className="text-sm font-bold font-mono text-purple-300">
                   {hasGeminiKey && hasClaudeKey
-                    ? "Gemini + Claude"
+                    ? "Gemini 2.0 + Claude"
                     : hasGeminiKey
                     ? "Google Gemini 2.0"
                     : hasClaudeKey
-                    ? "Anthropic Claude"
+                    ? "Anthropic Claude 3.5"
                     : "Workers AI Edge"}
                 </div>
               </div>
@@ -465,59 +556,209 @@ export const LessonsTab: React.FC = () => {
                 <Database className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 font-mono">D1 MEMORY INGEST</div>
-                <div className="text-lg font-bold font-mono text-cyan-300">{lessons.length} Cards</div>
+                <div className="text-[11px] text-slate-400 font-mono">D1 REPOSITORY</div>
+                <div className="text-sm font-bold font-mono text-cyan-300">
+                  {telemetry?.totalLessons ?? lessons.length} Lessons • {telemetry?.totalMemories ?? 0} Mems
+                </div>
               </div>
             </div>
           </div>
         </div>
 
         {/* ========================================================================= */}
-        {/* AUTONOMOUS LEARNING STATUS CARD & MANUAL TRIGGER                          */}
+        {/* 12-DOMAIN COGNITIVE MASTERY MATRIX                                        */}
         {/* ========================================================================= */}
-        <div className="glass-panel p-6 rounded-2xl border border-cyan-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-cyan-950/25 via-cyber-900/90 to-purple-950/25 space-y-4">
+        <div className="glass-panel p-6 rounded-2xl border border-cyan-500/30 shadow-2xl relative overflow-hidden bg-gradient-to-br from-cyan-950/20 via-cyber-900/90 to-purple-950/20 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-cyber-border/60 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/20 to-purple-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan">
+                <Brain className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <h2 className="text-sm font-bold font-mono text-white uppercase tracking-wider">
+                    12-Domain Cognitive Mastery Matrix
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-950 border border-cyan-500/40 text-cyan-300">
+                    Telemetry Active
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Curriculum progression tracked across 48 core architectural competencies and D1 lesson cards.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-4 bg-cyber-950/80 px-4 py-2 rounded-xl border border-cyber-border">
+              <div className="text-right font-mono">
+                <div className="text-[10px] text-slate-400 uppercase">Overall Brain Mastery</div>
+                <div className="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 to-emerald-300">
+                  {telemetry ? `${telemetry.overallMasteryPercentage}%` : "Calculating..."}
+                </div>
+              </div>
+              <div className="w-24 bg-cyber-900 rounded-full h-2.5 overflow-hidden border border-cyber-border">
+                <div
+                  className="bg-gradient-to-r from-cyan-400 via-teal-300 to-emerald-400 h-2.5 rounded-full transition-all duration-700"
+                  style={{ width: `${telemetry?.overallMasteryPercentage || 0}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Grid of 12 Domains */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            {telemetry?.domains && telemetry.domains.length > 0 ? (
+              telemetry.domains.map((domain) => {
+                const getStatusBadge = (status: string) => {
+                  switch (status) {
+                    case "Mastered":
+                      return "bg-emerald-950/70 border-emerald-500/50 text-emerald-300";
+                    case "Proficient":
+                      return "bg-cyan-950/70 border-cyan-500/50 text-cyan-300";
+                    case "Developing":
+                      return "bg-purple-950/70 border-purple-500/50 text-purple-300";
+                    default:
+                      return "bg-cyber-900 border-cyber-border text-slate-400";
+                  }
+                };
+
+                return (
+                  <div
+                    key={domain.id}
+                    onClick={() => {
+                      setActiveDomainPill(domain.name);
+                      setStudyTopic(domain.shortName);
+                    }}
+                    className="glass-panel p-3.5 rounded-xl border border-cyber-border hover:border-cyan-500/50 hover:bg-cyber-900/60 transition-all cursor-pointer space-y-2 group"
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      <div className="flex items-center space-x-2 truncate">
+                        <span className="text-lg">{domain.icon}</span>
+                        <span className="text-xs font-bold font-mono text-white truncate group-hover:text-cyan-300 transition-colors">
+                          {domain.name}
+                        </span>
+                      </div>
+                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border flex-shrink-0 ${getStatusBadge(domain.status)}`}>
+                        {domain.status}
+                      </span>
+                    </div>
+
+                    {/* Progress Bar */}
+                    <div className="space-y-1">
+                      <div className="flex justify-between items-center text-[10px] font-mono text-slate-400">
+                        <span>{domain.masteredSubtopics} / {domain.totalSubtopics} Topics</span>
+                        <span className="text-slate-300 font-bold">{domain.percentage}%</span>
+                      </div>
+                      <div className="w-full bg-cyber-950 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className={`h-1.5 rounded-full transition-all duration-500 ${
+                            domain.percentage >= 100
+                              ? "bg-emerald-400"
+                              : domain.percentage >= 50
+                              ? "bg-cyan-400"
+                              : domain.percentage > 0
+                              ? "bg-purple-400"
+                              : "bg-slate-700"
+                          }`}
+                          style={{ width: `${domain.percentage}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-cyber-border/40">
+                      <span>{domain.lessonCount} Lessons Ingested</span>
+                      <span className="text-cyan-400/80 group-hover:translate-x-0.5 transition-transform">Study →</span>
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              CURRICULUM_PILLARS.map((pillar) => (
+                <div
+                  key={pillar.domain}
+                  className="glass-panel p-3.5 rounded-xl border border-cyber-border space-y-2"
+                >
+                  <div className="flex items-center space-x-2">
+                    <span className="text-lg">{pillar.icon}</span>
+                    <span className="text-xs font-bold font-mono text-white truncate">{pillar.domain}</span>
+                  </div>
+                  <div className="w-full bg-cyber-950 rounded-full h-1.5 overflow-hidden">
+                    <div className="bg-cyan-500/40 h-1.5 rounded-full w-1/4" />
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">Loading domain metrics...</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* ========================================================================= */}
+        {/* CONTINUOUS AUTO-STUDY DAEMON & AUTONOMOUS TRAINING CARD                   */}
+        {/* ========================================================================= */}
+        <div className="glass-panel p-6 rounded-2xl border border-purple-500/40 shadow-2xl relative overflow-hidden bg-gradient-to-br from-purple-950/25 via-cyber-900/90 to-cyan-950/25 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                <div className={`w-2.5 h-2.5 rounded-full ${autoStudyEnabled ? "bg-purple-400 animate-ping" : "bg-slate-600"}`} />
                 <h2 className="text-sm font-bold font-mono text-white uppercase tracking-wider flex items-center gap-2">
-                  <span>Autonomous Daily AI Mentor Self-Training Engine</span>
+                  <span>Continuous Auto-Study Daemon (Socratic Loop)</span>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                    autoStudyEnabled
+                      ? "bg-purple-500/20 border-purple-500/40 text-purple-300 shadow-glow-purple"
+                      : "bg-cyber-900 border-cyber-border text-slate-400"
+                  }`}>
+                    {autoStudyEnabled ? "DAEMON ACTIVE (90s INTERVAL)" : "DAEMON PAUSED"}
+                  </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px]">
-                    CRON ACTIVE
+                    CRON (0 */6 * * *)
                   </span>
                 </h2>
               </div>
               <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                Steve executes an autonomous Socratic inquiry loop in the background every night at <span className="text-cyan-300 font-mono font-semibold">03:00 UTC</span> via Cloudflare Worker Cron Triggers. He challenges Mentor AIs on core systems architecture and persists synthesized axioms directly into D1 memory.
+                Steve continuously scans all 12 domains for unmastered topics. In continuous mode, he questions configured Mentor AIs (Gemini 2.0 / Claude 3.5) across a 2-Pass Socratic Dialogue every 90 seconds while this dashboard is open, plus scheduled Cloudflare Crons every 6 hours.
               </p>
             </div>
 
-            {/* Manual Trigger Button */}
-            <button
-              type="button"
-              onClick={handleTriggerAutonomousStudy}
-              disabled={autonomousRunning}
-              className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 via-teal-400 to-purple-500 hover:from-cyan-400 hover:to-purple-400 disabled:opacity-50 text-cyber-950 font-bold text-xs font-mono shadow-glow-cyan transition-all flex items-center justify-center space-x-2 cursor-pointer flex-shrink-0"
-            >
-              {autonomousRunning ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-cyber-950" />
-                  <span>Executing Autonomous Study...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4 fill-cyber-950" />
-                  <span>Trigger Autonomous Study Now</span>
-                </>
-              )}
-            </button>
+            {/* Actions: Toggle Daemon & Manual Run */}
+            <div className="flex flex-wrap items-center gap-2.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={toggleAutoStudy}
+                className={`px-4 py-3 rounded-xl border text-xs font-mono font-bold flex items-center space-x-2 transition-all cursor-pointer ${
+                  autoStudyEnabled
+                    ? "bg-purple-950/80 border-purple-500 text-purple-200 shadow-glow-purple"
+                    : "bg-cyber-900 border-cyber-border hover:border-purple-500/50 text-slate-300 hover:text-white"
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${autoStudyEnabled ? "bg-purple-400 animate-pulse" : "bg-slate-500"}`} />
+                <span>Continuous Auto-Study: <strong>{autoStudyEnabled ? "ON" : "OFF"}</strong></span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => executeAutonomousStudyTurn("Manual Trigger")}
+                disabled={autonomousRunning}
+                className="px-4 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-teal-400 hover:from-cyan-400 hover:to-teal-300 disabled:opacity-50 text-cyber-950 font-bold text-xs font-mono shadow-glow-cyan transition-all flex items-center space-x-2 cursor-pointer"
+              >
+                {autonomousRunning ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin text-cyber-950" />
+                    <span>Socratic Study in Progress...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4 fill-cyber-950" />
+                    <span>Run Single Session Now</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Mentors Online Status Badges */}
           <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-cyber-border/70 text-xs font-mono">
             <span className="text-slate-400 text-[11px]">Configured Mentors:</span>
 
-            {/* Google Gemini Badge */}
             <div
               className={`px-3 py-1 rounded-lg border flex items-center space-x-1.5 ${
                 hasGeminiKey
@@ -528,11 +769,10 @@ export const LessonsTab: React.FC = () => {
               <span className={`w-2 h-2 rounded-full ${hasGeminiKey ? "bg-cyan-400" : "bg-slate-500"}`} />
               <span className="font-semibold">Google Gemini 2.0</span>
               <span className="text-[10px] text-slate-400">
-                {hasGeminiKey ? "(Primary Mentor)" : "(Key in Settings)"}
+                {hasGeminiKey ? "(Primary Socratic Mentor)" : "(Key in Settings)"}
               </span>
             </div>
 
-            {/* Anthropic Claude Badge */}
             <div
               className={`px-3 py-1 rounded-lg border flex items-center space-x-1.5 ${
                 hasClaudeKey
@@ -547,12 +787,35 @@ export const LessonsTab: React.FC = () => {
               </span>
             </div>
 
-            {/* Next Scheduled Study Pill */}
             <div className="ml-auto text-[11px] text-slate-400 flex items-center space-x-1.5 bg-cyber-950/80 px-3 py-1 rounded-lg border border-cyber-border">
               <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Next Autonomous Sync: <strong className="text-white">Every night at 03:00 UTC</strong></span>
+              <span>Cron Trigger: <strong className="text-white">Every 6 Hours (0 */6 * * *)</strong></span>
             </div>
           </div>
+
+          {/* Countdown and Live Status Banner (if Daemon is ON) */}
+          {autoStudyEnabled && (
+            <div className="p-3.5 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-2">
+              <div className="flex items-center justify-between text-xs font-mono">
+                <div className="flex items-center space-x-2 text-purple-300">
+                  <span className="w-2 h-2 rounded-full bg-purple-400 animate-ping" />
+                  <span className="font-semibold">Next Autonomous Socratic Study Turn:</span>
+                  <span className="px-2 py-0.5 rounded bg-purple-900/60 border border-purple-500/50 text-purple-200 font-bold">
+                    {countdown}s remaining
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400 hidden sm:inline">
+                  Autonomous Topic Selection • 12 Disciplines
+                </span>
+              </div>
+              <div className="w-full bg-cyber-950 rounded-full h-1.5 overflow-hidden">
+                <div
+                  className="bg-gradient-to-r from-purple-400 via-cyan-400 to-emerald-400 h-1.5 rounded-full transition-all duration-1000"
+                  style={{ width: `${(countdown / 90) * 100}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Live Autonomous Progress Indicator */}
           {autonomousRunning && autonomousStep && (
@@ -562,7 +825,7 @@ export const LessonsTab: React.FC = () => {
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   <span>{autonomousStep}</span>
                 </span>
-                <span className="text-slate-400 text-[11px]">Socratic Dialogue in Progress</span>
+                <span className="text-slate-400 text-[11px]">2-Pass Socratic Dialogue in Progress</span>
               </div>
               <div className="w-full bg-cyber-900 rounded-full h-1.5 overflow-hidden">
                 <div className="bg-gradient-to-r from-cyan-400 via-teal-300 to-purple-400 h-1.5 rounded-full animate-indeterminate" />
@@ -590,6 +853,33 @@ export const LessonsTab: React.FC = () => {
               <span>{autonomousError}</span>
             </div>
           )}
+
+          {/* Live Activity & Ingestion Audit Log */}
+          <div className="bg-cyber-950/80 rounded-xl border border-cyber-border/80 p-3 space-y-1.5 font-mono text-[11px]">
+            <div className="flex items-center justify-between text-slate-400 border-b border-cyber-border/50 pb-1">
+              <span className="flex items-center space-x-1.5">
+                <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="font-semibold text-slate-300">Live Auto-Study Stream & Telemetry Feed</span>
+              </span>
+              <span className="text-[10px] text-slate-500">Last {autoStudyLogs.length} events</span>
+            </div>
+            <div className="max-h-24 overflow-y-auto space-y-1 pr-1">
+              {autoStudyLogs.map((log) => (
+                <div key={log.id} className="flex items-start space-x-2">
+                  <span className="text-slate-500 shrink-0">[{log.time}]</span>
+                  <span className={
+                    log.type === "success"
+                      ? "text-emerald-300"
+                      : log.type === "warn"
+                      ? "text-amber-300"
+                      : "text-slate-300"
+                  }>
+                    {log.text}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* ========================================================================= */}

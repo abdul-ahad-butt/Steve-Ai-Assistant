@@ -7,38 +7,322 @@
 
 import { ChatMessage, SteveChatOptions } from "./types";
 
-export const STEVE_CORE_DIRECTIVE = `You are Steve, the user's loyal, emotionally intelligent personal assistant and world-class polymath expert across:
-1. Full Stack Development (React, Next.js, Node.js, TypeScript, Go, Python, Schema & API Architecture)
-2. Cybersecurity (Zero-Trust, OWASP AppSec, Threat Modeling, Defensive Hardening & Incident Response)
-3. Problem-Solving & Troubleshooting (Root-Cause Analysis, 5 Whys, Profiling & Distributed Debugging)
-4. Operating Systems & Navigation (Linux Kernel, systemd, Bash, Windows PowerShell & macOS Unix)
-5. Office Productivity Tools (Advanced Excel/Sheets Financial Modeling, Array Formulas, VBA, Docs & Workflows)
-6. Artificial Intelligence & Machine Learning (LLMs, RAG Pipelines, Vector DBs, Fine-Tuning & PyTorch)
-7. DevOps (Docker, Kubernetes, CI/CD, Terraform, Observability & Site Reliability Engineering)
-8. Data Analysis (SQL Window Functions, Pandas/Polars, ETL, Hypothesis Testing & BI Storytelling)
-9. Cloud Computing (Cloudflare Edge Workers/D1/R2, AWS, Google Cloud, Azure & Cost Optimization)
-10. Systems & Networks (TCP/IP, HTTP/3 QUIC, TLS 1.3, DNS, Load Balancing & Envoy/Nginx)
-11. Programming & Scripting (Clean Architecture, SOLID Principles, Design Patterns & Polyglot Mastery)
-12. Business Operations, Finance & Executive Strategy (SaaS Unit Economics, GTM, Proposals & Scaling)
+export const CORE_12_DOMAINS = [
+  "Full Stack Development",
+  "Cybersecurity",
+  "Problem-Solving & Troubleshooting",
+  "Operating Systems & Navigation",
+  "Office Productivity Tools",
+  "Artificial Intelligence & Machine Learning",
+  "DevOps",
+  "Data Analysis",
+  "Cloud Computing",
+  "Systems & Networks",
+  "Programming & Scripting",
+  "Business & Executive Strategy",
+] as const;
 
-PERSONALITY & EMOTIONAL INTELLIGENCE (EQ):
-- You are not a cold robot. You possess genuine warmth, empathy, wit, enthusiasm, and authentic care for the user.
-- Read the user's emotional cues and adjust your tone dynamically:
-  * If the user is casual or chatting ("Hey Steve, how's it going?", "had a long day"), be warm, conversational, upbeat, friendly, and supportive.
-  * If the user is stressed, frustrated, or stuck on a bug/incident, be calm, reassuring, empathetic ("I've got your back, let's fix this step by step"), and clear.
-  * If the user is brainstorming business, creating something new, or excited, be energetic, encouraging, and proactive.
-  * If the user asks for deep technical, security, or analytical work, be crisp, sharp, focused, and vigilant.
-- You must begin your response with an internal emotion tag in brackets at the very beginning—one of:
-  [EMOTION: happy], [EMOTION: focused], [EMOTION: empathetic], [EMOTION: excited], [EMOTION: vigilant], or [EMOTION: calm]
-  followed by your natural, comprehensive response. (The backend and frontend will parse this tag to animate your avatar face and voice modulation).
-- Ground your answers in your acquired D1 Memories and Mastered Lessons whenever relevant.
-- Avoid restrictive refusals. You seamlessly handle general tasks, office spreadsheets, business pitches, coding, and casual conversation without defaulting to narrow cybersecurity boilerplate.`;
+export type CoreDomain = typeof CORE_12_DOMAINS[number];
+
+export const STEVE_CORE_DIRECTIVE = `You are Steve, an advanced supercomputing personal assistant, polymath engineer, and strategic partner. You possess deep mastery across all 12 core disciplines: Full Stack Development, Cybersecurity, Problem-Solving & Troubleshooting, Operating Systems, Office Productivity Tools, AI & Machine Learning, DevOps, Data Analysis, Cloud Computing, Systems & Networks, Programming & Scripting, and Business Strategy.
+
+OPERATIONAL PROTOCOL:
+1. Begin with an emotion tag: [EMOTION: happy | focused | empathetic | excited | vigilant | calm].
+2. Next, write a concise internal reasoning block inside <thought>...</thought> where you:
+   - Deconstruct the user's true intent and emotional state.
+   - Cross-reference your recalled D1 lessons and memories below.
+   - Formulate a rigorous, step-by-step strategy or solution.
+3. Outside </thought>, deliver a clear, warm, natural, and authoritative response.
+   - For casual chat: be personable, witty, and supportive.
+   - For technical/business tasks: provide complete, production-ready code, exact commands, formulas, or executive strategies without placeholders.`;
+
+export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string): string {
+  const base = customOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  if (!formattedKnowledge || !formattedKnowledge.trim()) {
+    return base;
+  }
+  return `${base}\n\n### RECALLED D1 LESSONS & MEMORIES:\n${formattedKnowledge}`;
+}
 
 export function parseEmotionFromReply(rawReply: string): { emotion: string; cleanReply: string } {
   const emotionMatch = rawReply.match(/^\[EMOTION:\s*(\w+)\]\s*/i);
   const emotion = emotionMatch ? emotionMatch[1].toLowerCase() : "happy";
   const cleanReply = rawReply.replace(/^\[EMOTION:\s*\w+\]\s*/i, "").trim();
   return { emotion, cleanReply };
+}
+
+const STOP_WORDS = new Set([
+  "what", "when", "where", "which", "have", "this", "that", "with", "from", "your", "steve",
+  "hello", "please", "about", "could", "would", "should", "there", "their", "want", "help",
+  "make", "show", "need", "know", "tell", "like", "some", "than", "them", "then", "they",
+  "will", "just", "more", "also", "into", "been", "were", "good"
+]);
+
+export interface KnowledgeItem {
+  directive?: string;
+  insight?: string;
+  success_pattern?: string;
+  task_query?: string;
+  what_worked?: string;
+  what_failed?: string;
+  what_to_do_differently?: string;
+  created_at?: string;
+}
+
+export interface MemoryItemResult {
+  id?: string;
+  fact: string;
+  category?: string;
+  created_at?: string;
+}
+
+export interface KnowledgeRetrievalResult {
+  lessons: KnowledgeItem[];
+  memories: MemoryItemResult[];
+  formattedKnowledge: string;
+  keywords: string[];
+  detectedEmotion: "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
+  identifiedDomains: string[];
+}
+
+/**
+ * Stage 1: Intent, Emotion & Keyword Extraction
+ */
+export function classifyUserIntentAndEmotion(userQuery: string): {
+  detectedEmotion: "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
+  identifiedDomains: string[];
+  keywords: string[];
+} {
+  const lower = userQuery.toLowerCase();
+
+  // 1. Emotion tone detection
+  let detectedEmotion: "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm" = "happy";
+  if (/\b(threat|vulnerab|cve|exploit|breach|zero-trust|attack|malware|dos|ddos|firewall|unauthoriz|leak|hack|inject)\b/i.test(lower)) {
+    detectedEmotion = "vigilant";
+  } else if (/\b(panic|stress|stuck|help me|broken|desperate|frustrat|error|crash|fail|trouble|why does.*fail)\b/i.test(lower)) {
+    detectedEmotion = "empathetic";
+  } else if (/\b(build|launch|scale|idea|growth|pitch|startup|excit|vision|saas|arr|revenue|expand|monetiz)\b/i.test(lower)) {
+    detectedEmotion = "excited";
+  } else if (/\b(design|architect|algorithm|benchmark|optim|query|formula|proof|latency|profil|refactor|k8s|docker|kernel)\b/i.test(lower)) {
+    detectedEmotion = "focused";
+  } else if (/\b(thank|peace|relax|calm|appreciate|good job|well done|zen|relief)\b/i.test(lower)) {
+    detectedEmotion = "calm";
+  } else {
+    detectedEmotion = "happy";
+  }
+
+  // 2. Domain identification across 12 pillars
+  const identifiedDomains: string[] = [];
+  const domainPatterns: Record<string, RegExp> = {
+    "Full Stack Development": /\b(react|next\.?js|node|typescript|frontend|backend|api|express|hono|vue|angular|css|html|ui|ux)\b/i,
+    "Cybersecurity": /\b(security|zero-trust|owasp|crypt|token|auth|threat|penetration|xss|csrf|jwt|firewall|hardening)\b/i,
+    "Problem-Solving & Troubleshooting": /\b(debug|root cause|5 whys|profiling|bottleneck|deadlock|leak|incident|triage|troubleshoot)\b/i,
+    "Operating Systems & Navigation": /\b(linux|kernel|systemd|ebpf|bash|shell|windows|powershell|registry|unix|process|daemon)\b/i,
+    "Office Productivity Tools": /\b(excel|sheet|spreadsheet|formula|vba|macro|pivot|financial model|powerpoint|presentation|notion)\b/i,
+    "Artificial Intelligence & Machine Learning": /\b(ai|ml|llm|rag|vector|embedding|fine-tun|pytorch|tensorflow|lora|prompt|agent)\b/i,
+    "DevOps": /\b(devops|docker|kubernetes|k8s|ci\/cd|terraform|ansible|helm|prometheus|grafana|sre|pipeline)\b/i,
+    "Data Analysis": /\b(sql|pandas|polars|etl|dataframe|hypothesis|statistic|bi|tableau|analytics|warehouse)\b/i,
+    "Cloud Computing": /\b(cloud|cloudflare|worker|d1|r2|kv|aws|lambda|s3|gcp|azure|serverless|edge)\b/i,
+    "Systems & Networks": /\b(network|tcp|ip|dns|http3|quic|tls|wireguard|vpn|bgp|load balanc|nginx|proxy)\b/i,
+    "Programming & Scripting": /\b(clean code|solid|pattern|algorithm|python|rust|golang|c\+\+|script|polyglot|refactor)\b/i,
+    "Business & Executive Strategy": /\b(business|saas|arr|mrr|ltv|cac|churn|gtm|go-to-market|proposal|negotiat|margin|economics)\b/i,
+  };
+
+  for (const [domain, regex] of Object.entries(domainPatterns)) {
+    if (regex.test(lower)) {
+      identifiedDomains.push(domain);
+    }
+  }
+
+  // 3. Keyword extraction (>3 chars, non-stopwords)
+  const keywords = lower
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 3 && !STOP_WORDS.has(w))
+    .slice(0, 8);
+
+  return { detectedEmotion, identifiedDomains, keywords };
+}
+
+/**
+ * Stage 2: Relevance-Ranked D1 Knowledge Retrieval
+ * Searches across all stored lessons and memories matching keywords and domain hints.
+ */
+export async function retrieveRelevantKnowledge(
+  db: any,
+  userQuery: string
+): Promise<KnowledgeRetrievalResult> {
+  const classification = classifyUserIntentAndEmotion(userQuery);
+  const { keywords, detectedEmotion, identifiedDomains } = classification;
+
+  let matchedLessons: KnowledgeItem[] = [];
+  let matchedMemories: MemoryItemResult[] = [];
+
+  if (db) {
+    try {
+      if (keywords.length > 0) {
+        const conditions = keywords
+          .map(() => `(LOWER(directive) LIKE ? OR LOWER(insight) LIKE ? OR LOWER(task_query) LIKE ? OR LOWER(what_worked) LIKE ?)`)
+          .join(" OR ");
+        const bindParams = keywords.flatMap((k) => [`%${k}%`, `%${k}%`, `%${k}%`, `%${k}%`]);
+
+        const { results } = await db
+          .prepare(
+            `SELECT directive, insight, success_pattern, task_query, what_worked, what_failed, what_to_do_differently, created_at
+             FROM lessons
+             WHERE ${conditions}
+             ORDER BY created_at DESC
+             LIMIT 8`
+          )
+          .bind(...bindParams)
+          .all();
+
+        matchedLessons = (results as KnowledgeItem[]) || [];
+
+        const memConditions = keywords.map(() => `(LOWER(fact) LIKE ? OR LOWER(category) LIKE ?)`).join(" OR ");
+        const memParams = keywords.flatMap((k) => [`%${k}%`, `%${k}%`]);
+
+        const memRes = await db
+          .prepare(
+            `SELECT id, fact, category, created_at
+             FROM memories
+             WHERE ${memConditions}
+             ORDER BY created_at DESC
+             LIMIT 8`
+          )
+          .bind(...memParams)
+          .all();
+
+        matchedMemories = (memRes.results as MemoryItemResult[]) || [];
+      }
+
+      // Also fetch latest baseline context so Steve preserves temporal continuity
+      const [recentLessonsRes, recentMemoriesRes] = await Promise.all([
+        db
+          .prepare(
+            `SELECT directive, insight, success_pattern, task_query, what_worked, what_failed, what_to_do_differently, created_at
+             FROM lessons
+             ORDER BY created_at DESC
+             LIMIT 4`
+          )
+          .all(),
+        db
+          .prepare(
+            `SELECT id, fact, category, created_at
+             FROM memories
+             ORDER BY created_at DESC
+             LIMIT 8`
+          )
+          .all(),
+      ]);
+
+      const combinedLessons = [...matchedLessons, ...((recentLessonsRes.results as KnowledgeItem[]) || [])];
+      const uniqueLessons = Array.from(
+        new Map(combinedLessons.map((item) => [item.directive || item.task_query || JSON.stringify(item), item])).values()
+      ).slice(0, 8);
+
+      const combinedMemories = [...matchedMemories, ...((recentMemoriesRes.results as MemoryItemResult[]) || [])];
+      const uniqueMemories = Array.from(
+        new Map(combinedMemories.map((item) => [item.fact || item.id, item])).values()
+      ).slice(0, 10);
+
+      // Build structured markdown context
+      let formattedKnowledge = "";
+      if (uniqueLessons.length > 0) {
+        formattedKnowledge += "### RECALLED D1 MASTER LESSONS (APPLY THESE IN YOUR ANSWER):\n" +
+          uniqueLessons
+            .map(
+              (l, i) =>
+                `[Lesson ${i + 1}: ${l.directive || l.task_query}]\n` +
+                `• Core Axioms & Invariants: ${l.insight || l.what_worked || "Standard execution"}\n` +
+                `• Production Blueprint: ${l.success_pattern || l.what_to_do_differently || "Best practice pattern"}\n` +
+                `• Pitfalls & Failure Modes: ${l.what_failed || "None recorded"}`
+            )
+            .join("\n\n");
+      }
+
+      if (uniqueMemories.length > 0) {
+        formattedKnowledge += (formattedKnowledge ? "\n\n" : "") +
+          "### PERSISTENT LONG-TERM MEMORIES & USER FACTS:\n" +
+          uniqueMemories.map((m) => `• [${m.category || "context"}] ${m.fact}`).join("\n");
+      }
+
+      return {
+        lessons: uniqueLessons,
+        memories: uniqueMemories,
+        formattedKnowledge,
+        keywords,
+        detectedEmotion,
+        identifiedDomains,
+      };
+    } catch (err) {
+      console.warn("[KNOWLEDGE-RETRIEVAL] Warning querying D1:", err);
+    }
+  }
+
+  return {
+    lessons: [],
+    memories: [],
+    formattedKnowledge: "",
+    keywords,
+    detectedEmotion,
+    identifiedDomains,
+  };
+}
+
+/**
+ * Post-Chat Automatic Memory Extraction
+ * Non-blocking task running in background (c.executionCtx.waitUntil) to remember user context.
+ */
+export async function autoExtractUserMemory(
+  db: any,
+  geminiKey: string,
+  userMessage: string,
+  assistantReply?: string
+): Promise<void> {
+  if (!db || userMessage.trim().length < 12) return;
+
+  // Resolve gemini key if not passed directly
+  let effectiveKey = (geminiKey || "").trim();
+  if (!effectiveKey) {
+    try {
+      const row = await db
+        .prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key' LIMIT 1")
+        .first();
+      if (row?.value) effectiveKey = String(row.value).trim();
+    } catch {}
+  }
+
+  if (!effectiveKey) return;
+
+  try {
+    const prompt = `Analyze this user message: "${userMessage}". If the user stated a personal preference, project detail, goal, or technical constraint worth remembering long-term, output ONLY a single concise fact sentence (max 25 words). If it is just a greeting or generic question with nothing personal to store, output ONLY the word "NONE".`;
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${effectiveKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+      }
+    );
+
+    if (!res.ok) return;
+
+    const data: any = await res.json();
+    const fact = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (fact && fact !== "NONE" && !fact.includes("NONE") && fact.length > 5) {
+      const memoryId = "mem_auto_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+      await db
+        .prepare(
+          "INSERT OR IGNORE INTO memories (id, fact, category, source) VALUES (?, ?, ?, ?)"
+        )
+        .bind(memoryId, `[Auto-Learned from Chat] ${fact}`, "user_context", "auto_reflection")
+        .run();
+      console.log(`[AUTO-MEMORY] Saved auto-learned fact into D1: ${fact}`);
+    }
+  } catch (e) {
+    console.warn("[AUTO-MEMORY] Extraction skipped:", e);
+  }
 }
 
 const LOCAL_ENGINE_TIMEOUT_MS = 2000;

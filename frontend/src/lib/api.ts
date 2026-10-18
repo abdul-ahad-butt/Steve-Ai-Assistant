@@ -40,6 +40,7 @@ export type StreamEvent =
   | { type: "tool_result"; tool: string; result: unknown; success?: boolean; step?: number }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
+  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[] }
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string };
 
@@ -48,7 +49,9 @@ export type SteveEmotion = "happy" | "focused" | "empathetic" | "excited" | "vig
 export interface ChatResponse {
   reply: string;
   emotion?: SteveEmotion;
-  recalledLessons?: number;
+  recalledLessons?: LessonItem[] | number;
+  lessonCount?: number;
+  recalledMemories?: number;
   latencyMs: number;
   model: string;
   usage?: {
@@ -56,6 +59,8 @@ export interface ChatResponse {
     completion_tokens: number;
     total_tokens: number;
   };
+  memories?: Array<{ id: string; category: string; fact: string }>;
+  domains?: string[];
 }
 
 export interface HealthResponse {
@@ -707,6 +712,12 @@ export const api = {
       { method: "GET" }
     );
   },
+
+  async getBrainTelemetry(): Promise<BrainTelemetryResponse> {
+    return this.request<BrainTelemetryResponse>("/api/brain/telemetry", {
+      method: "GET",
+    });
+  },
 };
 
 export async function startKnowledgeDistillation(
@@ -714,6 +725,27 @@ export async function startKnowledgeDistillation(
   mentors: string[] = ["gemini"]
 ): Promise<DistillResponse> {
   return api.distillLesson(topic, mentors);
+}
+
+export interface DomainMasteryItem {
+  domain: string;
+  icon: string;
+  lessonCount: number;
+  totalTopics: number;
+  completionPercent: number;
+  status: "Mastered" | "Proficient" | "Developing" | "Unmastered";
+}
+
+export interface BrainTelemetryResponse {
+  success: boolean;
+  totalLessons: number;
+  totalMemories: number;
+  totalSessions: number;
+  overallMasteryPercent: number;
+  masteryMatrix: DomainMasteryItem[];
+  latestSession?: TrainingSession | null;
+  cronSchedule: string;
+  error?: string;
 }
 
 export interface TrainingSession {

@@ -24,6 +24,7 @@ import {
   Volume2,
   VolumeX,
   Mic,
+  BookOpen,
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
@@ -53,6 +54,9 @@ interface DisplayMessage extends ChatMessage {
     feedback: string;
     rubric: Record<string, number>;
   };
+  recalledLessons?: any[];
+  recalledMemories?: any[];
+  domains?: string[];
 }
 
 // Helper: Split raw content into <thought>, final response, and extracted [EMOTION: <state>]
@@ -279,6 +283,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     "initial-steve": false,
   });
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
+  const [expandedLessons, setExpandedLessons] = useState<Record<string, boolean>>({});
   const [approvalStates, setApprovalStates] = useState<
     Record<
       string,
@@ -560,7 +565,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           signal: abortController.signal,
           escalationConfig,
           onEvent: (event) => {
-            if (event.type === "thought") {
+            if (event.type === "recalled_context") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === asstMessageId
+                    ? {
+                        ...msg,
+                        recalledLessons: event.lessons || [],
+                        recalledMemories: event.memories || [],
+                        domains: event.domains || [],
+                      }
+                    : msg
+                )
+              );
+            } else if (event.type === "thought") {
               setMessages((prev) =>
                 prev.map((msg) =>
                   msg.id === asstMessageId
@@ -1187,6 +1205,70 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 )}
 
+                {/* Recalled D1 Grounding Lessons & Axioms Accordion */}
+                {isSteve && msg.recalledLessons && msg.recalledLessons.length > 0 && (
+                  <div className="mb-3.5 rounded-xl border border-cyan-500/40 bg-cyan-950/20 overflow-hidden font-mono text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedLessons((prev) => ({
+                          ...prev,
+                          [msg.id]: !prev[msg.id],
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 flex items-center justify-between bg-cyan-950/40 hover:bg-cyan-950/60 transition-colors text-cyan-300 cursor-pointer"
+                    >
+                      <div className="flex items-center space-x-2">
+                        <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+                        <span className="font-semibold tracking-wide">
+                          Recalled D1 Grounding Lessons ({msg.recalledLessons.length})
+                        </span>
+                        {msg.domains && msg.domains.length > 0 && (
+                          <span className="hidden sm:inline-flex items-center space-x-1 text-[10px] px-1.5 py-0.5 rounded bg-cyan-900/60 text-cyan-200 border border-cyan-500/30">
+                            <span>Domain:</span>
+                            <span className="capitalize">{msg.domains[0]}</span>
+                          </span>
+                        )}
+                      </div>
+                      {expandedLessons[msg.id] ? (
+                        <ChevronUp className="w-4 h-4 text-cyan-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-cyan-400" />
+                      )}
+                    </button>
+
+                    {expandedLessons[msg.id] && (
+                      <div className="p-3 border-t border-cyan-500/20 space-y-2.5 bg-cyber-950/80">
+                        {msg.recalledLessons.map((item: any, idx: number) => (
+                          <div
+                            key={idx}
+                            className="p-3 rounded-xl bg-cyber-900/90 border border-cyan-500/20 space-y-1.5"
+                          >
+                            <div className="flex items-center space-x-2">
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40">
+                                AXIOM {idx + 1}
+                              </span>
+                              <span className="text-white font-semibold text-xs truncate">
+                                "{item.directive || item.task_query}"
+                              </span>
+                            </div>
+                            {item.insight && (
+                              <p className="text-slate-300 text-[11px] leading-relaxed">
+                                <strong className="text-emerald-400">Insight:</strong> {item.insight}
+                              </p>
+                            )}
+                            {item.success_pattern && (
+                              <p className="text-slate-400 text-[10px] font-mono leading-relaxed">
+                                <strong className="text-cyan-400">Success Pattern:</strong> {item.success_pattern}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Compact Tool Activity Timeline */}
                 {isSteve && msg.toolActivities && msg.toolActivities.length > 0 && (
                   <div className="mb-3.5 rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-2.5 font-mono text-xs">
@@ -1445,14 +1527,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {isSteve && !msg.isStreaming && (
                   <div className="mt-3 pt-2.5 border-t border-cyber-border/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                     <div className="flex items-center space-x-2">
-                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[11px] shadow-sm">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (msg.recalledLessons && msg.recalledLessons.length > 0) {
+                            setExpandedLessons((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                          }
+                        }}
+                        className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border text-[11px] shadow-sm transition-all ${
+                          msg.recalledLessons && msg.recalledLessons.length > 0
+                            ? "bg-cyan-950/80 border-cyan-500/50 text-cyan-300 hover:border-cyan-400 cursor-pointer"
+                            : "bg-cyan-950/60 border-cyan-500/30 text-cyan-400"
+                        }`}
+                      >
                         <span>🧠</span>
-                        <span className="font-semibold">Recalled D1 Memories & Lessons</span>
+                        <span className="font-semibold">
+                          {msg.recalledLessons && msg.recalledLessons.length > 0
+                            ? `Recalled ${msg.recalledLessons.length} D1 Axioms`
+                            : "Recalled D1 Memories & Lessons"}
+                        </span>
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      </span>
-                      <span className="text-[10px] text-slate-400 hidden sm:inline">
-                        Zero-Trust Persistent Storage Linked
-                      </span>
+                      </button>
+                      {msg.domains && msg.domains.length > 0 ? (
+                        <span className="text-[10px] text-cyan-400/90 hidden sm:inline font-mono">
+                          Pillar: {msg.domains[0]}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 hidden sm:inline">
+                          Zero-Trust Persistent Storage Linked
+                        </span>
+                      )}
                     </div>
                     <div className="text-[10px] text-slate-500 flex items-center space-x-2">
                       <span>Cloudflare D1 • Active</span>

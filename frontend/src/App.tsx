@@ -23,6 +23,32 @@ export function App() {
   const [activeTab, setActiveTab] = useState<"chat" | "memory" | "lessons" | "telegram">("chat");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
+    return localStorage.getItem("steve_auto_study_daemon") === "true";
+  });
+
+  // Listen for auto study daemon state changes
+  useEffect(() => {
+    const handleToggled = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean }>;
+      if (custom.detail && typeof custom.detail.enabled === "boolean") {
+        setAutoStudyEnabled(custom.detail.enabled);
+      }
+    };
+    window.addEventListener("steve:auto-study-toggled", handleToggled);
+    return () => window.removeEventListener("steve:auto-study-toggled", handleToggled);
+  }, []);
+
+  const toggleAutoStudyDaemon = () => {
+    const nextState = !autoStudyEnabled;
+    setAutoStudyEnabled(nextState);
+    localStorage.setItem("steve_auto_study_daemon", String(nextState));
+    window.dispatchEvent(
+      new CustomEvent("steve:auto-study-toggled", {
+        detail: { enabled: nextState },
+      })
+    );
+  };
 
   // Check auth session on load
   useEffect(() => {
@@ -161,6 +187,23 @@ export function App() {
 
           {/* Status Badges & Controls */}
           <div className="flex items-center space-x-2 sm:space-x-3">
+            {/* Live Continuous Auto-Study Daemon Toggle */}
+            <button
+              type="button"
+              onClick={toggleAutoStudyDaemon}
+              className={`hidden md:flex items-center space-x-1.5 px-3 py-1 rounded-full text-[11px] font-mono border transition-all cursor-pointer ${
+                autoStudyEnabled
+                  ? "bg-purple-950/70 border-purple-500/50 text-purple-200 shadow-glow-purple"
+                  : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-slate-200"
+              }`}
+              title="Toggle Autonomous Background Socratic Study Daemon"
+            >
+              <span className={`w-2 h-2 rounded-full ${autoStudyEnabled ? "bg-purple-400 animate-ping" : "bg-slate-600"}`} />
+              <span className="font-semibold">
+                Auto-Study: <span className={autoStudyEnabled ? "text-purple-300 font-bold" : "text-slate-400"}>{autoStudyEnabled ? "ON" : "OFF"}</span>
+              </span>
+            </button>
+
             {/* Clean Edge AI Active Indicator */}
             <div className="flex items-center space-x-2 px-3 py-1 rounded-full text-[11px] font-mono bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 shadow-glow-sm">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-glow-cyan" />
