@@ -8,9 +8,16 @@ import {
   Sparkles,
   Zap,
   X,
+  Globe,
 } from "lucide-react";
 import { SteveAvatar, type AvatarStatus } from "./SteveAvatar";
-import { speakAsSteve, getSteveMaleVoice, type VoiceProfile } from "../hooks/useVoice";
+import {
+  speakAsSteve,
+  getSteveMaleVoice,
+  type VoiceProfile,
+  type VoiceLanguage,
+  VOICE_LANGUAGES,
+} from "../hooks/useVoice";
 import { api, type ChatMessage } from "../lib/api";
 
 interface VoiceRoomModalProps {
@@ -41,6 +48,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     return "natural_male";
   });
   const [activeVoiceName, setActiveVoiceName] = useState<string>("Male Engine");
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() => {
+    if (typeof window !== "undefined") {
+      return (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto";
+    }
+    return "auto";
+  });
 
   // Web Speech & Audio references
   const recognitionRef = useRef<any>(null);
@@ -65,7 +78,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   useEffect(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const updateVoiceDisplay = () => {
-        const v = getSteveMaleVoice(voiceProfile);
+        const v = getSteveMaleVoice(voiceProfile, voiceLang);
         if (v) {
           setActiveVoiceName(v.name.replace(/Microsoft |Google |Online \(Natural\)/gi, "").trim() || "Natural Male");
         }
@@ -80,11 +93,24 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         setVoiceProfile(custom.detail);
       }
     };
+
+    const handleVoiceLangChange = (e: Event) => {
+      const custom = e as CustomEvent<VoiceLanguage>;
+      if (custom.detail) {
+        setVoiceLang(custom.detail);
+        if (recognitionRef.current) {
+          recognitionRef.current.lang = custom.detail === "auto" ? "en-US" : custom.detail;
+        }
+      }
+    };
+
     window.addEventListener("steve:voice-profile-changed", handleVoiceProfileChange);
+    window.addEventListener("steve:voice-lang-changed", handleVoiceLangChange);
     return () => {
       window.removeEventListener("steve:voice-profile-changed", handleVoiceProfileChange);
+      window.removeEventListener("steve:voice-lang-changed", handleVoiceLangChange);
     };
-  }, [voiceProfile]);
+  }, [voiceProfile, voiceLang]);
 
   // Audio waveform animation / microphone analyser
   useEffect(() => {
@@ -226,7 +252,9 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               }, 120);
             }
           },
-          voiceProfile
+          voiceProfile,
+          undefined,
+          voiceLang
         );
       } catch (err: any) {
         console.error("[VOICE ROOM] Speech query error:", err);
@@ -248,12 +276,35 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               }, 120);
             }
           },
-          voiceProfile
+          voiceProfile,
+          undefined,
+          voiceLang
         );
       }
     },
-    [systemPrompt, onMessageLogged, voiceProfile]
+    [systemPrompt, onMessageLogged, voiceProfile, voiceLang]
   );
+
+  const handleLanguageChange = (lang: VoiceLanguage) => {
+    setVoiceLang(lang);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("steve_voice_lang", lang);
+      window.dispatchEvent(new CustomEvent("steve:voice-lang-changed", { detail: lang }));
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.lang = lang === "auto" ? "en-US" : lang;
+        if (callStatusRef.current === "listening" && !isMutedRef.current) {
+          recognitionRef.current.stop();
+          setTimeout(() => {
+            try {
+              recognitionRef.current.start();
+            } catch {}
+          }, 120);
+        }
+      } catch {}
+    }
+  };
 
   /**
    * Set up continuous Web Speech Recognition
@@ -272,7 +323,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-US";
+    recognition.lang = voiceLang === "auto" ? "en-US" : voiceLang;
 
     recognition.onstart = () => {
       if (callStatusRef.current !== "thinking" && callStatusRef.current !== "speaking") {
@@ -365,7 +416,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         window.speechSynthesis.cancel();
       }
     };
-  }, [isOpen, dispatchPromptToSteve]);
+  }, [isOpen, dispatchPromptToSteve, voiceLang]);
 
   // Keyboard shortcut: Escape ends call
   useEffect(() => {
@@ -481,14 +532,33 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleEndCall}
-            className="p-2 rounded-xl bg-[#131e30] border border-[#1f314f] text-slate-400 hover:text-white hover:bg-rose-950/40 hover:border-rose-500/40 transition-colors cursor-pointer"
-            title="Close Voice Room"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center space-x-2">
+            {/* Dynamic Multilingual Selector */}
+            <div className="flex items-center space-x-1.5 bg-[#131e30] border border-[#233757] rounded-xl px-2.5 py-1.5 shadow-sm">
+              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+              <select
+                aria-label="Language Mode"
+                value={voiceLang}
+                onChange={(e) => handleLanguageChange(e.target.value as VoiceLanguage)}
+                className="bg-transparent text-xs text-slate-200 outline-none cursor-pointer font-sans"
+              >
+                {VOICE_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} className="bg-[#0a111e] text-slate-100">
+                    {l.flag} {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleEndCall}
+              className="p-2 rounded-xl bg-[#131e30] border border-[#1f314f] text-slate-400 hover:text-white hover:bg-rose-950/40 hover:border-rose-500/40 transition-colors cursor-pointer"
+              title="Close Voice Room"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Center: Avatar & Sound Wave Pulsar */}

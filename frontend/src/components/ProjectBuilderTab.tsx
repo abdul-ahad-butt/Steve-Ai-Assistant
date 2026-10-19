@@ -1,0 +1,825 @@
+import React, { useState, useEffect, useMemo } from "react";
+import {
+  Folder,
+  FileCode,
+  FileText,
+  Smartphone,
+  Monitor,
+  Play,
+  Download,
+  Terminal,
+  Check,
+  Copy,
+  Plus,
+  Trash2,
+  Laptop,
+  CheckCircle2,
+  HardDrive,
+  Eye,
+} from "lucide-react";
+import { downloadZip } from "../lib/zip";
+
+// Pre-packaged Starter Templates
+const STARTER_TEMPLATES: Record<
+  string,
+  { name: string; type: string; description: string; files: Record<string, string> }
+> = {
+  pwa_expense_tracker: {
+    name: "Mobile Expense Tracker",
+    type: "PWA (No Android Studio Needed)",
+    description: "Installable Mobile Expense Tracker with offline service worker & touch gestures.",
+    files: {
+      "index.html": `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0f1d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.json">
+  <title>Expense Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="mobile-frame">
+    <header class="app-header">
+      <div class="header-brand">
+        <span class="status-pulse"></span>
+        <h1>Steve Expenses</h1>
+      </div>
+      <span class="pwa-badge">PWA Ready</span>
+    </header>
+
+    <main class="app-body">
+      <!-- Balance Card -->
+      <section class="balance-card">
+        <span class="card-subtitle">Total Net Balance</span>
+        <h2 id="totalBalance">$2,840.50</h2>
+        <div class="metrics-grid">
+          <div class="metric"><span class="badge income">↓ +$3,400</span> Income</div>
+          <div class="metric"><span class="badge expense">↑ -$559.50</span> Spent</div>
+        </div>
+      </section>
+
+      <!-- Transaction Form -->
+      <section class="form-card">
+        <h3>+ New Expense</h3>
+        <form id="expenseForm">
+          <input type="text" id="desc" placeholder="Expense title (e.g. Server hosting)" required>
+          <div class="split-inputs">
+            <input type="number" id="amount" placeholder="Amount ($)" step="0.01" required>
+            <select id="category">
+              <option value="💻 Tech">💻 Tech</option>
+              <option value="🍔 Food">🍔 Food</option>
+              <option value="🚗 Travel">🚗 Travel</option>
+              <option value="⚡ Utilities">⚡ Utilities</option>
+            </select>
+          </div>
+          <button type="submit" class="primary-btn">Record Transaction</button>
+        </form>
+      </section>
+
+      <!-- Transactions List -->
+      <section class="activity-section">
+        <h3>Recent Transactions</h3>
+        <ul id="txList" class="tx-list"></ul>
+      </section>
+    </main>
+
+    <!-- Mobile Navigation Bar -->
+    <nav class="bottom-bar">
+      <button class="bar-btn active">📊 Vault</button>
+      <button class="bar-btn">📈 Analytics</button>
+      <button class="bar-btn">⚙️ Settings</button>
+    </nav>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>`,
+      "style.css": `:root {
+  --bg-dark: #070b14;
+  --bg-card: #0f172a;
+  --cyan: #00f0ff;
+  --emerald: #10b981;
+  --rose: #f43f5e;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --border: rgba(0, 240, 255, 0.15);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+body { background: var(--bg-dark); color: var(--text); min-height: 100vh; display: flex; justify-content: center; }
+.mobile-frame { width: 100%; max-width: 440px; min-height: 100vh; background: var(--bg-dark); display: flex; flex-direction: column; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+.app-header { display: flex; justify-content: space-between; align-items: center; padding: 1.25rem; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+.header-brand { display: flex; align-items: center; gap: 0.5rem; }
+.status-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+.app-header h1 { font-size: 1.15rem; font-weight: 700; color: #fff; }
+.pwa-badge { font-size: 0.7rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 9999px; background: rgba(0, 240, 255, 0.1); border: 1px solid var(--cyan); color: var(--cyan); }
+.app-body { padding: 1.25rem; flex: 1; display: flex; flex-direction: column; gap: 1.25rem; }
+.balance-card { background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); border: 1px solid rgba(0, 240, 255, 0.25); border-radius: 1.25rem; padding: 1.5rem; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
+.card-subtitle { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
+.balance-card h2 { font-size: 2.3rem; font-weight: 800; color: var(--cyan); margin: 0.5rem 0 1rem; }
+.metrics-grid { display: flex; gap: 1rem; }
+.metric { font-size: 0.85rem; color: var(--muted); }
+.badge.income { color: var(--emerald); font-weight: 700; }
+.badge.expense { color: var(--rose); font-weight: 700; }
+.form-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 1.25rem; padding: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
+.form-card h3 { font-size: 0.95rem; color: #fff; }
+.form-card input, .form-card select { background: #070b14; border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem 1rem; color: var(--text); font-size: 0.9rem; outline: none; }
+.split-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.primary-btn { background: linear-gradient(135deg, var(--cyan), #0284c7); color: #040811; font-weight: 700; border: none; border-radius: 0.75rem; padding: 0.85rem; font-size: 0.95rem; cursor: pointer; transition: transform 0.1s ease; }
+.primary-btn:active { transform: scale(0.98); }
+.activity-section h3 { font-size: 0.95rem; color: var(--muted); margin-bottom: 0.75rem; }
+.tx-list { list-style: none; display: flex; flex-direction: column; gap: 0.5rem; }
+.tx-item { background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.85rem 1rem; display: flex; justify-content: space-between; align-items: center; }
+.tx-title { font-weight: 600; font-size: 0.9rem; }
+.tx-meta { font-size: 0.75rem; color: var(--muted); }
+.tx-amount { font-weight: 700; color: var(--rose); }
+.bottom-bar { display: flex; justify-content: space-around; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(12px); border-top: 1px solid var(--border); padding: 0.85rem; position: sticky; bottom: 0; }
+.bar-btn { background: none; border: none; color: var(--muted); font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.bar-btn.active { color: var(--cyan); }`,
+      "app.js": `let items = JSON.parse(localStorage.getItem('steve_expenses') || '[]');
+
+if (items.length === 0) {
+  items = [
+    { desc: "Cloudflare Edge Deployment", amount: 20.00, category: "💻 Tech", date: new Date().toISOString() },
+    { desc: "Domain Registration (.dev)", amount: 14.50, category: "💻 Tech", date: new Date().toISOString() },
+    { desc: "Espresso & Team Lunch", amount: 35.00, category: "🍔 Food", date: new Date().toISOString() }
+  ];
+}
+
+const form = document.getElementById('expenseForm');
+const txList = document.getElementById('txList');
+const totalBalance = document.getElementById('totalBalance');
+
+function render() {
+  txList.innerHTML = '';
+  let sum = 0;
+  items.forEach((item, index) => {
+    sum += Number(item.amount);
+    const li = document.createElement('li');
+    li.className = 'tx-item';
+    li.innerHTML = \`
+      <div>
+        <div class="tx-title">\${item.desc}</div>
+        <div class="tx-meta">\${item.category} • \${new Date(item.date).toLocaleDateString()}</div>
+      </div>
+      <div class="tx-amount">-\$\${Number(item.amount).toFixed(2)}</div>
+    \`;
+    txList.appendChild(li);
+  });
+
+  const net = 3400 - sum;
+  totalBalance.textContent = \`$\${net.toFixed(2)}\`;
+  localStorage.setItem('steve_expenses', JSON.stringify(items));
+}
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const desc = document.getElementById('desc').value.trim();
+  const amount = parseFloat(document.getElementById('amount').value);
+  const category = document.getElementById('category').value;
+  if (!desc || isNaN(amount)) return;
+
+  items.unshift({ desc, amount, category, date: new Date().toISOString() });
+  form.reset();
+  render();
+});
+
+render();`,
+      "manifest.json": `{
+  "name": "Steve Mobile Expense Tracker",
+  "short_name": "Expenses",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#00f0ff",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}`,
+      "sw.js": `const CACHE_NAME = 'steve-pwa-v1';
+self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('fetch', e => e.respondWith(fetch(e.request).catch(() => caches.match(e.request))));`,
+      "package.json": `{
+  "name": "steve-mobile-expense-tracker",
+  "version": "1.0.0",
+  "description": "Progressive Web App - No Android Studio Required",
+  "scripts": {
+    "start": "npx serve ."
+  }
+}`
+    }
+  },
+  portfolio_website: {
+    name: "Modern Polymath Portfolio",
+    type: "Web Application (Vite / HTML5)",
+    description: "Cyberpunk high-contrast developer portfolio with animated neon accents.",
+    files: {
+      "index.html": `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Steve Polymath Portfolio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="nav">
+    <div class="brand">⚡ STEVE ARCHITECT</div>
+    <div class="links">
+      <a href="#about">About</a>
+      <a href="#projects">Projects</a>
+      <a href="#security">Security</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="status-pill">● System Online • Autonomous Agent Platform</div>
+    <h1>Full-Stack & Security Engineering</h1>
+    <p>Zero-downtime edge architecture, automated bug-bounty assessment, and multi-modal AI telepresence.</p>
+    <div class="actions">
+      <button class="btn glow" onclick="alert('Viewing Featured Projects')">Explore Projects</button>
+      <button class="btn outline" onclick="alert('Connecting via WebCrypto')">Contact Terminal</button>
+    </div>
+  </header>
+
+  <section id="projects" class="container">
+    <h2>Active Architectures</h2>
+    <div class="cards-grid">
+      <div class="project-card">
+        <h3>Cloudflare Edge Engine</h3>
+        <p>Hono + WebCrypto authenticated gateway handling streaming SSE tokens with 12ms latency.</p>
+        <div class="tags"><span>Workers</span><span>D1</span><span>KV</span></div>
+      </div>
+      <div class="project-card">
+        <h3>Bug-Bounty Recon Suite</h3>
+        <p>Automated CSP, HSTS, and CORS inspector with OWASP Top 10 vulnerability remediation.</p>
+        <div class="tags"><span>Security</span><span>Zero-Trust</span></div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>`,
+      "style.css": `* { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system, sans-serif; }
+body { background:#030712; color:#f8fafc; line-height:1.6; }
+.nav { display:flex; justify-content:space-between; padding:1.25rem 2rem; border-bottom:1px solid rgba(0,240,255,0.15); background:rgba(3,7,18,0.85); backdrop-filter:blur(10px); position:sticky; top:0; }
+.brand { font-weight:800; color:#00f0ff; letter-spacing:0.05em; }
+.links a { color:#94a3b8; text-decoration:none; margin-left:1.5rem; transition:color 0.2s; }
+.links a:hover { color:#00f0ff; }
+.hero { text-align:center; padding:6rem 2rem 4rem; max-width:800px; margin:0 auto; }
+.status-pill { display:inline-block; font-size:0.75rem; font-weight:700; color:#10b981; background:rgba(16,185,129,0.1); border:1px solid #10b981; padding:0.3rem 0.8rem; border-radius:9999px; margin-bottom:1.5rem; }
+.hero h1 { font-size:3rem; font-weight:800; margin-bottom:1rem; letter-spacing:-0.03em; }
+.hero p { color:#94a3b8; font-size:1.15rem; margin-bottom:2rem; }
+.actions { display:flex; gap:1rem; justify-content:center; }
+.btn { padding:0.85rem 1.75rem; border-radius:0.75rem; font-weight:700; cursor:pointer; border:none; }
+.btn.glow { background:#00f0ff; color:#020617; box-shadow:0 0 25px rgba(0,240,255,0.4); }
+.btn.outline { background:transparent; border:1px solid rgba(255,255,255,0.2); color:#fff; }
+.container { max-width:1000px; margin:0 auto; padding:3rem 2rem; }
+.container h2 { font-size:1.8rem; color:#00f0ff; margin-bottom:2rem; text-align:center; }
+.cards-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:1.5rem; }
+.project-card { background:#0b1324; border:1px solid rgba(0,240,255,0.15); border-radius:1rem; padding:1.75rem; transition:transform 0.2s; }
+.project-card:hover { transform:translateY(-4px); }
+.project-card h3 { font-size:1.25rem; margin-bottom:0.75rem; }
+.project-card p { color:#94a3b8; font-size:0.95rem; margin-bottom:1.25rem; }
+.tags span { display:inline-block; background:rgba(0,240,255,0.1); color:#00f0ff; font-size:0.75rem; padding:0.25rem 0.6rem; border-radius:0.3rem; margin-right:0.5rem; font-weight:600; }`,
+      "package.json": `{\n  "name": "steve-portfolio",\n  "version": "1.0.0",\n  "scripts": { "start": "npx serve ." }\n}`
+    }
+  }
+};
+
+export const ProjectBuilderTab: React.FC = () => {
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<string>("pwa_expense_tracker");
+  const [projectName, setProjectName] = useState<string>("mobile-expense-tracker");
+  const [files, setFiles] = useState<Record<string, string>>(
+    STARTER_TEMPLATES["pwa_expense_tracker"].files
+  );
+  const [activeFile, setActiveFile] = useState<string>("index.html");
+  const [editorContent, setEditorContent] = useState<string>(
+    STARTER_TEMPLATES["pwa_expense_tracker"].files["index.html"] || ""
+  );
+
+  // Viewport mode: desktop vs iphone vs android
+  const [viewportMode, setViewportMode] = useState<"desktop" | "iphone" | "android">("iphone");
+
+  // Local Engine Terminal execution states
+  const [engineTunnelUrl] = useState<string>("http://127.0.0.1:8000");
+  const [shellCommand, setShellCommand] = useState<string>("npm run start");
+  const [isExecutingShell, setIsExecutingShell] = useState<boolean>(false);
+  const [shellOutput, setShellOutput] = useState<{ stdout?: string; stderr?: string; exitCode?: number } | null>(null);
+  const [isWritingToDisk, setIsWritingToDisk] = useState<boolean>(false);
+  const [writeDiskResult, setWriteDiskResult] = useState<string | null>(null);
+  const [copiedFile, setCopiedFile] = useState<boolean>(false);
+
+  // Sync editor content with active file
+  useEffect(() => {
+    setEditorContent(files[activeFile] || "");
+  }, [activeFile, files]);
+
+  // Update file content in state
+  const handleEditorChange = (newVal: string) => {
+    setEditorContent(newVal);
+    setFiles((prev) => ({
+      ...prev,
+      [activeFile]: newVal,
+    }));
+  };
+
+  // Switch template
+  const handleSelectTemplate = (key: string) => {
+    setSelectedTemplateKey(key);
+    const tmpl = STARTER_TEMPLATES[key];
+    if (tmpl) {
+      setFiles(tmpl.files);
+      const firstKey = Object.keys(tmpl.files)[0] || "index.html";
+      setActiveFile(firstKey);
+      setEditorContent(tmpl.files[firstKey]);
+      setProjectName(key.replace(/_/g, "-"));
+    }
+  };
+
+  // Add new file
+  const handleAddFile = () => {
+    const name = prompt("Enter new filename (e.g. utils.js, components/Header.jsx):");
+    if (!name) return;
+    const cleanName = name.trim();
+    if (files[cleanName] !== undefined) {
+      alert("A file with this name already exists.");
+      return;
+    }
+    setFiles((prev) => ({ ...prev, [cleanName]: "// " + cleanName + "\n" }));
+    setActiveFile(cleanName);
+  };
+
+  // Delete current file
+  const handleDeleteFile = (fileName: string) => {
+    if (Object.keys(files).length <= 1) {
+      alert("Cannot delete the only file in the project.");
+      return;
+    }
+    if (confirm(`Are you sure you want to delete ${fileName}?`)) {
+      setFiles((prev) => {
+        const next = { ...prev };
+        delete next[fileName];
+        return next;
+      });
+      const remaining = Object.keys(files).filter((k) => k !== fileName);
+      if (activeFile === fileName) {
+        setActiveFile(remaining[0]);
+      }
+    }
+  };
+
+  // Generate live preview HTML bundle
+  const livePreviewHtml = useMemo(() => {
+    const html = files["index.html"] || "<h1>No index.html found</h1>";
+    const css = files["style.css"] || "";
+    const js = files["app.js"] || "";
+
+    // Inject live CSS and JS directly into the iframe bundle
+    let bundled = html;
+    if (css) {
+      bundled = bundled.replace("</head>", `<style>${css}</style></head>`);
+    }
+    if (js) {
+      bundled = bundled.replace("</body>", `<script>${js}</script></body>`);
+    }
+    return bundled;
+  }, [files]);
+
+  // Download Project (.zip)
+  const handleDownloadZip = () => {
+    downloadZip(files, `${projectName}.zip`);
+  };
+
+  // Write Project to local disk via engine/app.py
+  const handleWriteToLocalDisk = async () => {
+    setIsWritingToDisk(true);
+    setWriteDiskResult(null);
+
+    const endpoints = [
+      `${engineTunnelUrl.replace(/\/+$/, "")}/api/local/write-project`,
+      `http://127.0.0.1:8000/api/local/write-project`,
+    ];
+
+    let success = false;
+    let detailMsg = "";
+
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            project_name: projectName,
+            files: files,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          detailMsg = `Successfully wrote ${data.written_count} files into ${data.project_path}`;
+          success = true;
+          break;
+        }
+      } catch {}
+    }
+
+    setIsWritingToDisk(false);
+    if (success) {
+      setWriteDiskResult(detailMsg);
+    } else {
+      setWriteDiskResult(
+        "Could not connect to local engine at " + engineTunnelUrl + ". Verify start_steve.bat is running."
+      );
+    }
+  };
+
+  // Run command in PowerShell via engine/app.py
+  const handleRunPowerShell = async () => {
+    setIsExecutingShell(true);
+    setShellOutput(null);
+
+    const endpoints = [
+      `${engineTunnelUrl.replace(/\/+$/, "")}/api/local/exec-shell`,
+      `http://127.0.0.1:8000/api/local/exec-shell`,
+    ];
+
+    let completed = false;
+
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            command: shellCommand,
+            project_name: projectName,
+            confirmed: true,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setShellOutput({
+            stdout: data.stdout,
+            stderr: data.stderr,
+            exitCode: data.exit_code,
+          });
+          completed = true;
+          break;
+        }
+      } catch {}
+    }
+
+    setIsExecutingShell(false);
+    if (!completed) {
+      setShellOutput({
+        stderr: "Failed to communicate with local engine. Ensure engine/app.py is running on port 8000.",
+        exitCode: 1,
+      });
+    }
+  };
+
+  const handleCopyCode = () => {
+    navigator.clipboard.writeText(editorContent);
+    setCopiedFile(true);
+    setTimeout(() => setCopiedFile(false), 2000);
+  };
+
+  // Get file icon helper
+  const getFileIcon = (filename: string) => {
+    if (filename.endsWith(".html")) return <FileCode className="w-4 h-4 text-orange-400" />;
+    if (filename.endsWith(".css")) return <FileCode className="w-4 h-4 text-cyan-400" />;
+    if (filename.endsWith(".js") || filename.endsWith(".ts") || filename.endsWith(".jsx") || filename.endsWith(".tsx")) {
+      return <FileCode className="w-4 h-4 text-yellow-400" />;
+    }
+    if (filename.endsWith(".json")) return <FileCode className="w-4 h-4 text-emerald-400" />;
+    return <FileText className="w-4 h-4 text-slate-400" />;
+  };
+
+  return (
+    <div className="flex-1 w-full flex flex-col bg-cyber-950 overflow-hidden">
+      {/* Top Action & Template Bar */}
+      <div className="glass-panel border-b border-cyber-border px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center space-x-3">
+          <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 shadow-glow-cyan">
+            <Laptop className="w-5 h-5 text-cyan-400" />
+          </div>
+          <div>
+            <div className="flex items-center space-x-2">
+              <h2 className="text-sm font-bold text-white tracking-wide">Autonomous App & Web Builder</h2>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
+                PWA / Expo Ready (No Android Studio)
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Scaffold full multi-file architectures, preview interactively on mobile frames, and export ready-to-run code.
+            </p>
+          </div>
+        </div>
+
+        {/* Template Quick Switcher & Actions */}
+        <div className="flex items-center space-x-2.5">
+          <select
+            value={selectedTemplateKey}
+            onChange={(e) => handleSelectTemplate(e.target.value)}
+            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer hover:border-cyan-500/50"
+          >
+            <option value="pwa_expense_tracker">📱 Mobile Expense Tracker (PWA)</option>
+            <option value="portfolio_website">🌐 Modern Portfolio Website</option>
+          </select>
+
+          {/* Download Zip Button */}
+          <button
+            type="button"
+            onClick={handleDownloadZip}
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer"
+            title="Download full project as a single .zip archive"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download Project (.zip)</span>
+          </button>
+
+          {/* Write to Local Disk Button */}
+          <button
+            type="button"
+            onClick={handleWriteToLocalDisk}
+            disabled={isWritingToDisk}
+            className="px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 hover:bg-emerald-900/80 text-emerald-300 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
+            title="Write generated files to ./workspace_projects/ via local engine"
+          >
+            <HardDrive className="w-3.5 h-3.5" />
+            <span>{isWritingToDisk ? "Writing..." : "Write to Disk"}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Builder Grid: Left File Tree, Center Code Editor, Right Live Viewport */}
+      <div className="flex-1 w-full flex flex-col lg:flex-row overflow-hidden">
+        {/* Left: File Explorer Tree */}
+        <div className="w-full lg:w-60 border-r border-cyber-border bg-[#080d19] flex flex-col shrink-0">
+          <div className="p-3 border-b border-cyber-border/70 flex items-center justify-between text-xs font-mono text-slate-400">
+            <span className="flex items-center space-x-1.5 font-bold uppercase tracking-wider text-slate-300">
+              <Folder className="w-4 h-4 text-cyan-400" />
+              <span>Project Files</span>
+            </span>
+            <button
+              type="button"
+              onClick={handleAddFile}
+              className="p-1 rounded hover:bg-cyan-950/60 text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
+              title="Add New File"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 p-2 space-y-1 overflow-y-auto">
+            {Object.keys(files).map((fileName) => {
+              const isActive = fileName === activeFile;
+              return (
+                <div
+                  key={fileName}
+                  onClick={() => setActiveFile(fileName)}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer group ${
+                    isActive
+                      ? "bg-cyan-950/60 border border-cyan-500/40 text-cyan-200 font-semibold"
+                      : "text-slate-400 hover:bg-cyber-900 hover:text-slate-200"
+                  }`}
+                >
+                  <div className="flex items-center space-x-2 truncate min-w-0 pr-1">
+                    {getFileIcon(fileName)}
+                    <span className="truncate">{fileName}</span>
+                  </div>
+                  {Object.keys(files).length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteFile(fileName);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-rose-400 transition-opacity"
+                      title="Delete file"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Project Details Footer */}
+          <div className="p-3 border-t border-cyber-border/70 bg-[#060a14] text-[11px] font-mono text-slate-400 space-y-1">
+            <div className="flex justify-between">
+              <span>Total Files:</span>
+              <span className="text-cyan-300 font-bold">{Object.keys(files).length}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Environment:</span>
+              <span className="text-emerald-300">Browser / PWA</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Center: Code Editor & Viewer */}
+        <div className="flex-1 flex flex-col bg-[#050914] overflow-hidden border-r border-cyber-border">
+          {/* Editor Header Bar */}
+          <div className="px-4 py-2 border-b border-cyber-border/60 bg-[#090f1f] flex items-center justify-between text-xs font-mono">
+            <div className="flex items-center space-x-2 text-slate-300">
+              {getFileIcon(activeFile)}
+              <span className="font-semibold text-cyan-300">{activeFile}</span>
+            </div>
+            <div className="flex items-center space-x-2">
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="px-2.5 py-1 rounded bg-[#131e33] border border-[#213352] text-slate-300 hover:text-white flex items-center space-x-1 text-[11px] transition-colors cursor-pointer"
+                title="Copy Active Code"
+              >
+                {copiedFile ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedFile ? "Copied" : "Copy"}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Code Editor Area */}
+          <div className="flex-1 relative overflow-hidden flex">
+            <textarea
+              value={editorContent}
+              onChange={(e) => handleEditorChange(e.target.value)}
+              spellCheck={false}
+              className="w-full h-full bg-[#050914] text-slate-200 font-mono text-xs sm:text-sm p-4 leading-relaxed outline-none resize-none overflow-y-auto selection:bg-cyan-500/30 border-none"
+            />
+          </div>
+
+          {/* Write Disk Status Banner */}
+          {writeDiskResult && (
+            <div className="px-4 py-2 bg-emerald-950/60 border-t border-emerald-500/40 text-xs font-mono text-emerald-300 flex items-center justify-between">
+              <span className="flex items-center space-x-1.5 truncate">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">{writeDiskResult}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setWriteDiskResult(null)}
+                className="text-slate-400 hover:text-white ml-2"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Live Interactive Web / Mobile App Viewport */}
+        <div className="w-full lg:w-[480px] bg-[#070b16] flex flex-col shrink-0 overflow-hidden">
+          {/* Viewport Frame Header Controls */}
+          <div className="px-4 py-2.5 border-b border-cyber-border/70 bg-[#090f1f] flex items-center justify-between text-xs font-mono">
+            <span className="flex items-center space-x-1.5 font-bold text-slate-300">
+              <Eye className="w-4 h-4 text-cyan-400" />
+              <span>Live Preview</span>
+            </span>
+
+            {/* Viewport Device Mode Toggle */}
+            <div className="flex items-center bg-[#070b14] border border-[#1a2840] rounded-xl p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewportMode("iphone")}
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
+                  viewportMode === "iphone"
+                    ? "bg-cyan-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                title="iPhone Mobile Viewport"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>iPhone</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewportMode("android")}
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
+                  viewportMode === "android"
+                    ? "bg-cyan-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                title="Android Mobile Viewport"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Android</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewportMode("desktop")}
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
+                  viewportMode === "desktop"
+                    ? "bg-cyan-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                title="Desktop Viewport"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Full</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Viewport Canvas Container */}
+          <div className="flex-1 p-3 flex items-center justify-center overflow-auto bg-[#04070f]">
+            {viewportMode === "iphone" ? (
+              // Sleek iPhone Bezel Frame
+              <div className="relative w-[360px] h-[580px] bg-black rounded-[42px] border-[6px] border-[#252f44] shadow-2xl overflow-hidden flex flex-col ring-1 ring-cyan-500/20">
+                {/* iPhone Dynamic Island */}
+                <div className="absolute top-2.5 left-1/2 transform -translate-x-1/2 w-24 h-5 bg-black rounded-full z-20 flex items-center justify-end pr-2">
+                  <div className="w-2.5 h-2.5 rounded-full bg-[#111] ring-1 ring-emerald-500/50" />
+                </div>
+                {/* Live Sandbox Iframe */}
+                <iframe
+                  title="Mobile Preview"
+                  srcDoc={livePreviewHtml}
+                  sandbox="allow-scripts allow-modals"
+                  className="w-full h-full border-none bg-[#070b14]"
+                />
+                {/* Home Indicator Bar */}
+                <div className="absolute bottom-1.5 left-1/2 transform -translate-x-1/2 w-32 h-1 bg-white/40 rounded-full pointer-events-none" />
+              </div>
+            ) : viewportMode === "android" ? (
+              // Android Device Frame
+              <div className="relative w-[360px] h-[580px] bg-black rounded-[28px] border-[5px] border-[#1e293b] shadow-2xl overflow-hidden flex flex-col ring-1 ring-cyan-500/20">
+                {/* Hole punch camera */}
+                <div className="absolute top-2 left-1/2 transform -translate-x-1/2 w-3.5 h-3.5 bg-black rounded-full z-20 ring-1 ring-slate-800" />
+                <iframe
+                  title="Android Preview"
+                  srcDoc={livePreviewHtml}
+                  sandbox="allow-scripts allow-modals"
+                  className="w-full h-full border-none bg-[#070b14]"
+                />
+              </div>
+            ) : (
+              // Desktop Viewport
+              <div className="w-full h-full rounded-xl border border-cyber-border overflow-hidden bg-white shadow-xl flex flex-col">
+                <iframe
+                  title="Desktop Preview"
+                  srcDoc={livePreviewHtml}
+                  sandbox="allow-scripts allow-modals"
+                  className="w-full h-full border-none bg-white"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Terminal & PowerShell Runner Drawer */}
+          <div className="border-t border-cyber-border/70 bg-[#060a14] p-3 space-y-2 shrink-0">
+            <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+              <span className="flex items-center space-x-1.5 font-bold text-slate-300">
+                <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                <span>PowerShell Execution Bridge</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleRunPowerShell}
+                disabled={isExecutingShell}
+                className="px-2.5 py-1 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 hover:text-white text-[11px] font-semibold flex items-center space-x-1 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Play className="w-3 h-3 fill-cyan-400" />
+                <span>{isExecutingShell ? "Running..." : "Run in PowerShell"}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center space-x-1.5 bg-[#090f1d] border border-[#1e2d44] rounded-xl px-2.5 py-1">
+              <span className="text-cyan-400 font-mono text-xs font-bold">PS &gt;</span>
+              <input
+                type="text"
+                value={shellCommand}
+                onChange={(e) => setShellCommand(e.target.value)}
+                placeholder="Enter command (e.g. npx serve . or npm install)"
+                className="flex-1 bg-transparent text-slate-200 font-mono text-xs outline-none"
+              />
+            </div>
+
+            {/* Shell Output Display */}
+            {shellOutput && (
+              <div className="p-2.5 rounded-xl bg-[#04070e] border border-[#1a273c] font-mono text-[11px] max-h-24 overflow-y-auto space-y-1">
+                {shellOutput.stdout && (
+                  <pre className="text-emerald-300 whitespace-pre-wrap">{shellOutput.stdout}</pre>
+                )}
+                {shellOutput.stderr && (
+                  <pre className="text-rose-400 whitespace-pre-wrap">{shellOutput.stderr}</pre>
+                )}
+                <div className="text-[10px] text-slate-500 flex justify-between pt-1 border-t border-[#1a273c]">
+                  <span>Exit Code: {shellOutput.exitCode}</span>
+                  <span>Execution Complete</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ProjectBuilderTab;

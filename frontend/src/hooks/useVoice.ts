@@ -17,8 +17,37 @@ export interface SpeechRecognitionInstance extends EventTarget {
 
 export type VoiceProfile = "natural_male" | "deep_male" | "british_male" | "system_male";
 
+export type VoiceLanguage =
+  | "auto"
+  | "ur-PK"
+  | "pa-IN"
+  | "en-US"
+  | "fr-FR"
+  | "es-ES"
+  | "ar-SA"
+  | "hi-IN";
+
+export interface VoiceLanguageOption {
+  code: VoiceLanguage;
+  label: string;
+  nativeLabel: string;
+  flag: string;
+  speechLang: string;
+}
+
+export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
+  { code: "auto", label: "Auto (Roman Urdu & English)", nativeLabel: "خودکار / Roman Urdu", flag: "🌐", speechLang: "en-US" },
+  { code: "ur-PK", label: "Urdu (Pakistan)", nativeLabel: "اردو (پاکستان)", flag: "🇵🇰", speechLang: "ur-PK" },
+  { code: "pa-IN", label: "Punjabi (Gurmukhi / Shahmukhi)", nativeLabel: "ਪੰਜਾਬੀ / پنجابی", flag: "🌾", speechLang: "pa-IN" },
+  { code: "en-US", label: "English (US)", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
+  { code: "fr-FR", label: "French (France)", nativeLabel: "Français", flag: "🇫🇷", speechLang: "fr-FR" },
+  { code: "es-ES", label: "Spanish (Spain)", nativeLabel: "Español", flag: "🇪🇸", speechLang: "es-ES" },
+  { code: "ar-SA", label: "Arabic (Saudi)", nativeLabel: "العربية", flag: "🇸🇦", speechLang: "ar-SA" },
+  { code: "hi-IN", label: "Hindi (India)", nativeLabel: "हिन्दी", flag: "🇮🇳", speechLang: "hi-IN" },
+];
+
 /**
- * Filter out female voices to prevent Steve from defaulting to a female voice.
+ * Filter out female voices to enforce Steve's masculine identity.
  */
 function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
   const name = voice.name.toLowerCase();
@@ -39,6 +68,8 @@ function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
     name.includes("ava") ||
     name.includes("emma") ||
     name.includes("sonia") ||
+    name.includes("swara") ||
+    name.includes("neerja") ||
     (!name.includes("steffan") && name.includes("stephanie")) ||
     (name.includes("google us english") &&
       !name.includes("male") &&
@@ -69,10 +100,52 @@ if (typeof window !== "undefined" && "speechSynthesis" in window) {
 }
 
 /**
- * Prioritize and lock natural English male voices (Edge Neural, Chrome, Safari)
- * Matching the reference audio profile (English Male, crisp, calm, confident, professional).
+ * Detect script or language hints from text to pick the best TTS voice
  */
-export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male"): SpeechSynthesisVoice | null {
+export function detectTextLanguageHint(text: string): "ur" | "pa" | "roman_ur" | "roman_pa" | "fr" | "es" | "ar" | "hi" | "en" {
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return "ur"; // Urdu / Arabic script
+  }
+  if (/[\u0A00-\u0A7F]/.test(text)) {
+    return "pa"; // Gurmukhi Punjabi script
+  }
+  if (/[\u0900-\u097F]/.test(text)) {
+    return "hi"; // Devanagari script
+  }
+
+  const lower = text.toLowerCase();
+
+  // Roman Punjabi check
+  if (/\b(ki haal|haal aa|ik app|kive|kiven|tuhada|saada|paaji|veera|chahida|daso|changa|theek aa)\b/i.test(lower)) {
+    return "roman_pa";
+  }
+
+  // Roman Urdu check
+  if (/\b(kya haal|kaise ho|kaisay|mere liye|mera|meri|bhai|yaar|banao|bana do|kardo|kar do|chahiye|shukriya|theek|bilkul)\b/i.test(lower)) {
+    return "roman_ur";
+  }
+
+  // French
+  if (/\b(bonjour|merci|comment|vous|être|faire|avec|pour|salut)\b/i.test(lower)) {
+    return "fr";
+  }
+
+  // Spanish
+  if (/\b(hola|cómo estás|como estas|gracias|por favor|bueno|amigo|para)\b/i.test(lower)) {
+    return "es";
+  }
+
+  return "en";
+}
+
+/**
+ * Prioritize natural male voice matching profile, language, and phonetic characteristics
+ */
+export function getSteveMaleVoice(
+  profile: VoiceProfile | string = "natural_male",
+  preferredLang: VoiceLanguage = "auto",
+  sampleText = ""
+): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
   const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
@@ -81,16 +154,88 @@ export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male
   const nonFemaleVoices = voices.filter((v) => !isFemaleVoice(v));
   const candidatePool = nonFemaleVoices.length > 0 ? nonFemaleVoices : voices;
 
+  const detected = detectTextLanguageHint(sampleText);
+
+  // 1. Urdu / Arabic script
+  if (detected === "ur" || preferredLang === "ur-PK") {
+    const urduVoice = candidatePool.find(
+      (v) => v.lang.startsWith("ur") || v.lang.startsWith("ar") || v.name.toLowerCase().includes("urdu")
+    );
+    if (urduVoice) return urduVoice;
+
+    // Fallback for Urdu script: South Asian natural neural male voices handle Perso-Arabic phonetic loans smoothly
+    const southAsianMale = candidatePool.find(
+      (v) => (v.lang.startsWith("hi") || v.lang.startsWith("en-IN")) && !isFemaleVoice(v)
+    );
+    if (southAsianMale) return southAsianMale;
+  }
+
+  // 2. Punjabi (Gurmukhi or Roman Punjabi)
+  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN") {
+    const punjabiVoice = candidatePool.find(
+      (v) => v.lang.startsWith("pa") || v.name.toLowerCase().includes("punjabi")
+    );
+    if (punjabiVoice) return punjabiVoice;
+
+    // Fallback for Punjabi: Indian English/Hindi male voice gives authentic Punjabi inflection
+    const inVoice = candidatePool.find(
+      (v) => (v.lang.startsWith("hi") || v.lang.startsWith("en-IN")) && !isFemaleVoice(v)
+    );
+    if (inVoice) return inVoice;
+  }
+
+  // 3. Roman Urdu text (e.g. "Steve bhai, kya haal hai?")
+  // Use South Asian / Indian English or Hindi neural male voice so Roman Urdu syllables sound native & natural
+  if (detected === "roman_ur") {
+    const romanUrduVoice = candidatePool.find(
+      (v) =>
+        (v.lang === "en-IN" || v.lang.startsWith("hi") || v.name.toLowerCase().includes("india") || v.name.toLowerCase().includes("madhur") || v.name.toLowerCase().includes("prabhat")) &&
+        !isFemaleVoice(v)
+    );
+    if (romanUrduVoice) return romanUrduVoice;
+  }
+
+  // 4. French
+  if (detected === "fr" || preferredLang === "fr-FR") {
+    const frenchMale = candidatePool.find(
+      (v) => v.lang.startsWith("fr") && (v.name.toLowerCase().includes("male") || ["henri", "paul", "nicolas", "mathieu"].some(n => v.name.toLowerCase().includes(n)))
+    );
+    if (frenchMale) return frenchMale;
+    const frenchAny = candidatePool.find((v) => v.lang.startsWith("fr"));
+    if (frenchAny) return frenchAny;
+  }
+
+  // 5. Spanish
+  if (detected === "es" || preferredLang === "es-ES") {
+    const spanishMale = candidatePool.find(
+      (v) => v.lang.startsWith("es") && (v.name.toLowerCase().includes("male") || ["jorge", "alvaro", "diego", "manuel"].some(n => v.name.toLowerCase().includes(n)))
+    );
+    if (spanishMale) return spanishMale;
+    const spanishAny = candidatePool.find((v) => v.lang.startsWith("es"));
+    if (spanishAny) return spanishAny;
+  }
+
+  // 6. Arabic
+  if (detected === "ar" || preferredLang === "ar-SA") {
+    const arabicMale = candidatePool.find(
+      (v) => v.lang.startsWith("ar") && !isFemaleVoice(v)
+    );
+    if (arabicMale) return arabicMale;
+  }
+
+  // 7. Hindi
+  if (detected === "hi" || preferredLang === "hi-IN") {
+    const hindiMale = candidatePool.find(
+      (v) => v.lang.startsWith("hi") && !isFemaleVoice(v)
+    );
+    if (hindiMale) return hindiMale;
+  }
+
+  // 8. Standard English Male Profiles
   let keywords: string[] = [];
 
   if (profile === "british_male") {
-    keywords = [
-      "Daniel",
-      "Oliver",
-      "Google UK English Male",
-      "Microsoft George",
-      "en-GB",
-    ];
+    keywords = ["Daniel", "Oliver", "Google UK English Male", "Microsoft George", "en-GB"];
   } else if (profile === "deep_male") {
     keywords = [
       "Microsoft Guy Online (Natural)",
@@ -102,13 +247,7 @@ export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male
       "Male",
     ];
   } else if (profile === "system_male") {
-    keywords = [
-      "Microsoft David Desktop",
-      "Alex",
-      "Fred",
-      "David",
-      "Male",
-    ];
+    keywords = ["Microsoft David Desktop", "Alex", "Fred", "David", "Male"];
   } else {
     // Default: natural_male (Edge Neural, Google Natural Male, Daniel, Alex)
     keywords = [
@@ -128,23 +267,21 @@ export function getSteveMaleVoice(profile: VoiceProfile | string = "natural_male
     ];
   }
 
-  // 1. Search candidate pool with prioritized male keywords
   for (const kw of keywords) {
     const match = candidatePool.find((v) => v.name.toLowerCase().includes(kw.toLowerCase()));
     if (match) return match;
   }
 
-  // 2. Fallback: Any English voice containing 'male'
+  // Fallback: Any English voice containing 'male'
   const englishMale = candidatePool.find(
     (v) => v.lang.startsWith("en") && v.name.toLowerCase().includes("male")
   );
   if (englishMale) return englishMale;
 
-  // 3. Fallback: Any non-female English voice
+  // Fallback: Any non-female English voice
   const englishAny = candidatePool.find((v) => v.lang.startsWith("en"));
   if (englishAny) return englishAny;
 
-  // 4. Fallback to candidatePool first item
   return candidatePool[0] || voices[0];
 }
 
@@ -169,6 +306,20 @@ export function getCurrentUtterance(): SpeechSynthesisUtterance | null {
 }
 
 /**
+ * Phonetic smoothing for Roman Urdu & Roman Punjabi to eliminate robotic glitches.
+ */
+function smoothRomanPhonetics(raw: string): string {
+  return raw
+    .replace(/\b(kya)\b/gi, "kyaa")
+    .replace(/\b(hai)\b/gi, "hai")
+    .replace(/\b(hain)\b/gi, "hain")
+    .replace(/\b(bhai)\b/gi, "bhaai")
+    .replace(/\b(shukriya)\b/gi, "shukriya")
+    .replace(/\b(ki haal)\b/gi, "ki haal")
+    .replace(/\b(paaji)\b/gi, "paaji");
+}
+
+/**
  * Vocalize text as Steve with male voice tuning, pitch adjustment, and Markdown cleanup.
  */
 export function speakAsSteve(
@@ -176,10 +327,10 @@ export function speakAsSteve(
   onStart?: () => void,
   onEnd?: () => void,
   profile?: VoiceProfile | string,
-  emotion?: SteveEmotion
+  emotion?: SteveEmotion,
+  preferredLang: VoiceLanguage = "auto"
 ) {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    // Always wake up speech synthesis if Chrome suspended the audio pipeline
     if (window.speechSynthesis.paused) {
       window.speechSynthesis.resume();
     }
@@ -190,31 +341,36 @@ export function speakAsSteve(
     return;
   }
 
-  // Clean out markdown symbols, code blocks, emotion tags, and <thought> tags before vocalizing
-  const cleanText = text
+  // Clean out markdown, filepath blocks, code blocks, and <thought> tags before vocalizing
+  let cleanText = text
     .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
     .replace(/\[EMOTION:\s*\w+\]/gi, "")
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    .replace(/```filepath:[^\n]*\n[\s\S]*?```/gi, "Project files generated.")
     .replace(/```[\s\S]*?```/gi, "Code snippet omitted.")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/[*#_`~>]/g, "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // clean links [text](url) -> text
+    .replace(/[*#_`~>|]/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+
+  // If text is Roman Urdu/Punjabi, apply phonetic smoothing
+  const detected = detectTextLanguageHint(cleanText);
+  if (detected === "roman_ur" || detected === "roman_pa") {
+    cleanText = smoothRomanPhonetics(cleanText);
+  }
 
   if (!cleanText) {
     onEnd?.();
     return;
   }
 
-  // Clear previous timers & cancel prior utterances
   if (speechKeepaliveInterval) {
     clearInterval(speechKeepaliveInterval);
     speechKeepaliveInterval = null;
   }
   window.speechSynthesis.cancel();
 
-  // Short delay to let the browser audio pipeline flush
   setTimeout(() => {
     try {
       if (window.speechSynthesis.paused) {
@@ -230,27 +386,34 @@ export function speakAsSteve(
           ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
           : "natural_male");
 
-      const maleVoice = getSteveMaleVoice(activeProfile);
+      const activeLang =
+        preferredLang ||
+        (typeof window !== "undefined"
+          ? (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto"
+          : "auto");
+
+      const maleVoice = getSteveMaleVoice(activeProfile, activeLang, cleanText);
       if (maleVoice) {
         utterance.voice = maleVoice;
+        utterance.lang = maleVoice.lang;
       }
 
       // Voice acoustic parameters matching emotion & crisp, professional reference
       if (emotion === "excited" || emotion === "happy") {
-        utterance.pitch = 0.98; // warm and upbeat male voice
+        utterance.pitch = 0.98;
         utterance.rate = 1.04;
       } else if (emotion === "empathetic" || emotion === "calm") {
-        utterance.pitch = 0.92; // reassuring, steady male voice
+        utterance.pitch = 0.92;
         utterance.rate = 0.97;
       } else if (emotion === "focused" || emotion === "vigilant") {
-        utterance.pitch = 0.94; // crisp, executive male voice
+        utterance.pitch = 0.94;
         utterance.rate = 1.01;
       } else if (activeProfile === "deep_male") {
-        utterance.pitch = 0.85; // Lower, deeper male resonance
+        utterance.pitch = 0.85;
         utterance.rate = 1.0;
       } else {
-        utterance.pitch = 0.95; // Calm, authoritative male tone
-        utterance.rate = 1.0;   // Natural conversational tempo
+        utterance.pitch = 0.95;
+        utterance.rate = 1.0;
       }
 
       utterance.onstart = () => {
@@ -272,13 +435,11 @@ export function speakAsSteve(
           speechKeepaliveInterval = null;
         }
         currentUtterance = null;
-        // Ignore user-initiated cancels or pipeline flush interruptions
         if (e.error === "interrupted" || e.error === "canceled") return;
         console.warn("Speech synthesis error:", e);
         onEnd?.();
       };
 
-      // Chrome keeps long utterances alive by toggling pause/resume periodically
       speechKeepaliveInterval = setInterval(() => {
         if (!window.speechSynthesis.speaking) {
           clearInterval(speechKeepaliveInterval);
@@ -312,13 +473,19 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     }
     return "natural_male";
   });
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() => {
+    if (typeof window !== "undefined") {
+      return (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto";
+    }
+    return "auto";
+  });
   const [hasSTTSupport, setHasSTTSupport] = useState(false);
   const [hasTTSSupport, setHasTTSSupport] = useState(false);
   const [transcript, setTranscript] = useState("");
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
-  // Warm up voices and listen for profile changes
+  // Warm up voices and listen for profile & language changes
   useEffect(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       setHasTTSSupport(true);
@@ -334,13 +501,26 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         setVoiceProfile(custom.detail);
       }
     };
+
+    const handleLangChange = (e: Event) => {
+      const custom = e as CustomEvent<VoiceLanguage>;
+      if (custom.detail) {
+        setVoiceLang(custom.detail);
+        if (recognitionRef.current) {
+          recognitionRef.current.lang = custom.detail === "auto" ? "en-US" : custom.detail;
+        }
+      }
+    };
+
     window.addEventListener("steve:voice-profile-changed", handleProfileChange);
+    window.addEventListener("steve:voice-lang-changed", handleLangChange);
     return () => {
       window.removeEventListener("steve:voice-profile-changed", handleProfileChange);
+      window.removeEventListener("steve:voice-lang-changed", handleLangChange);
     };
   }, []);
 
-  // Initialize SpeechRecognition
+  // Initialize SpeechRecognition with locale binding
   useEffect(() => {
     if (typeof window !== "undefined") {
       const SpeechRecognition =
@@ -351,11 +531,10 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         const recognition = new SpeechRecognition() as SpeechRecognitionInstance;
         recognition.continuous = false;
         recognition.interimResults = true;
-        recognition.lang = "en-US";
+        recognition.lang = voiceLang === "auto" ? "en-US" : voiceLang;
 
         recognition.onstart = () => {
           setIsListening(true);
-          // If Steve is speaking, cancel speech immediately to listen to user
           if (window.speechSynthesis) {
             window.speechSynthesis.cancel();
             setIsSpeaking(false);
@@ -398,17 +577,18 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [onTranscriptReceived]);
+  }, [onTranscriptReceived, voiceLang]);
 
   const startListening = useCallback(() => {
     if (!recognitionRef.current) return;
     try {
       setTranscript("");
+      recognitionRef.current.lang = voiceLang === "auto" ? "en-US" : voiceLang;
       recognitionRef.current.start();
     } catch (e) {
       console.warn("Could not start speech recognition:", e);
     }
-  }, []);
+  }, [voiceLang]);
 
   const stopListening = useCallback(() => {
     if (!recognitionRef.current) return;
@@ -428,14 +608,10 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     }
   }, [isListening, startListening, stopListening]);
 
-  /**
-   * Speak response using Web Speech Synthesis locked to Steve's male voice profile.
-   */
   const speak = useCallback(
     (rawText: string, emotion?: SteveEmotion) => {
       if (!hasTTSSupport || typeof window === "undefined" || !autoRead) return;
 
-      // Ensure half-duplex switching: pause microphone before vocalizing
       if (recognitionRef.current && isListening) {
         try {
           recognitionRef.current.stop();
@@ -448,10 +624,11 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         () => setIsSpeaking(true),
         () => setIsSpeaking(false),
         voiceProfile,
-        emotion
+        emotion,
+        voiceLang
       );
     },
-    [hasTTSSupport, autoRead, voiceProfile, isListening]
+    [hasTTSSupport, autoRead, voiceProfile, voiceLang, isListening]
   );
 
   const stopSpeakingHandler = useCallback(() => {
@@ -480,6 +657,17 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     }
   }, []);
 
+  const updateVoiceLang = useCallback((lang: VoiceLanguage) => {
+    setVoiceLang(lang);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("steve_voice_lang", lang);
+      window.dispatchEvent(new CustomEvent("steve:voice-lang-changed", { detail: lang }));
+    }
+    if (recognitionRef.current) {
+      recognitionRef.current.lang = lang === "auto" ? "en-US" : lang;
+    }
+  }, []);
+
   return {
     isListening,
     isSpeaking,
@@ -488,7 +676,9 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     hasTTSSupport,
     transcript,
     voiceProfile,
+    voiceLang,
     updateVoiceProfile,
+    updateVoiceLang,
     startListening,
     stopListening,
     toggleListening,

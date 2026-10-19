@@ -29,6 +29,12 @@ import { SSRFError } from "./tools/ssrf";
 import { MemoryService, SensitiveDataError } from "./tools/memory";
 import { SelfImprovementService } from "./tools/self_improve";
 import { checkRateLimit } from "./ratelimit";
+import {
+  runSecurityHeaderAudit,
+  runStaticVulnScan,
+  runReconSurfaceMapper,
+  scaffoldMultiFileProject,
+} from "./tools";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -1035,6 +1041,66 @@ app.post("/api/tools/fetch", requireAuth, async (c) => {
     }
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Fetch failed", details: errorMsg }, 500);
+  }
+});
+
+// Authorized Cybersecurity & Bug-Bounty Assessment Toolset
+app.post("/api/tools/security-audit", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { targetUrl, code, language, type } = body;
+
+    if (!targetUrl && !code) {
+      return c.json({ error: "Either 'targetUrl' (for web audit) or 'code' (for static scan) is required." }, 400);
+    }
+
+    let headerAudit: any = null;
+    let reconAudit: any = null;
+    let staticScan: any = null;
+
+    if (targetUrl) {
+      headerAudit = await runSecurityHeaderAudit(targetUrl);
+      if (type === "recon" || type === "full") {
+        reconAudit = await runReconSurfaceMapper(targetUrl);
+      }
+    }
+
+    if (code) {
+      staticScan = runStaticVulnScan(code, language || "auto");
+    }
+
+    return c.json({
+      success: true,
+      headerAudit,
+      reconAudit,
+      staticScan,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Security audit execution failed", details: errorMsg }, 500);
+  }
+});
+
+// Autonomous Multi-File Project & Mobile App Scaffolder (No Android Studio)
+app.post("/api/tools/project", requireAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { type, projectName, description } = body;
+
+    const project = scaffoldMultiFileProject(
+      type || "pwa-mobile",
+      projectName || "steve-app",
+      description || "Modern application built with Steve"
+    );
+
+    return c.json({
+      success: true,
+      project,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Project scaffolding failed", details: errorMsg }, 500);
   }
 });
 

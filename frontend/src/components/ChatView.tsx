@@ -32,7 +32,7 @@ import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
 import { VoiceRoomModal } from "./VoiceRoomModal";
 import { VisionFeed } from "./VisionFeed";
-import { useVoice } from "../hooks/useVoice";
+import { useVoice, VOICE_LANGUAGES } from "../hooks/useVoice";
 import { useCamera } from "../hooks/useCamera";
 
 interface ChatViewProps {
@@ -424,6 +424,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     isListening,
     isSpeaking,
     autoRead,
+    voiceLang,
+    updateVoiceLang,
     toggleListening,
     speak,
     stopSpeaking,
@@ -1646,6 +1648,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Action Controls Right Dock */}
           <div className="flex items-center gap-2 shrink-0 pr-1">
+            {/* Multilingual Voice / Chat Language Selector */}
+            <div className="hidden sm:flex items-center space-x-1 bg-[#0e1726] border border-[#1e2d42] rounded-xl px-2 py-1.5 text-xs shadow-sm">
+              <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <select
+                aria-label="Language Mode"
+                value={voiceLang}
+                onChange={(e) => updateVoiceLang(e.target.value as any)}
+                className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer max-w-[130px] truncate"
+              >
+                {VOICE_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} className="bg-[#0b1320] text-slate-200">
+                    {l.flag} {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Dedicated Real-Time Voice Mode Button */}
             <button
               type="button"

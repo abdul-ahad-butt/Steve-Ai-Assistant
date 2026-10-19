@@ -22,7 +22,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { LessonItem, DistillResponse, TrainingSession, BrainTelemetryResponse } from "../lib/api";
+import type { LessonItem, DistillResponse, TrainingSession, BrainTelemetryResponse, DomainMasteryItem } from "../lib/api";
 
 export const CURRICULUM_PILLARS: Array<{
   domain: string;
@@ -496,19 +496,32 @@ export const LessonsTab: React.FC = () => {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                fetchLessons();
-                fetchTrainingSessions();
-                fetchTelemetry();
-              }}
-              disabled={loading || loadingSessions || loadingTelemetry}
-              className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-cyber-900 border border-cyber-border text-xs font-mono text-slate-300 hover:text-white hover:border-cyan-500/40 transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingSessions || loadingTelemetry ? "animate-spin text-cyan-400" : ""}`} />
-              <span>Sync Telemetry & Lessons</span>
-            </button>
+            <div className="flex items-center space-x-2">
+              <button
+                type="button"
+                onClick={handleTriggerAutonomousStudy}
+                disabled={autonomousRunning}
+                className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-purple-950/60 border border-purple-500/40 text-xs font-mono text-purple-200 hover:text-white hover:border-purple-400 transition-colors cursor-pointer"
+                title="Trigger immediate Socratic auto-study turn"
+              >
+                <Zap className="w-3.5 h-3.5 text-purple-400" />
+                <span>Run Study Turn</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  fetchLessons();
+                  fetchTrainingSessions();
+                  fetchTelemetry();
+                }}
+                disabled={loading || loadingSessions || loadingTelemetry}
+                className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-cyber-900 border border-cyber-border text-xs font-mono text-slate-300 hover:text-white hover:border-cyan-500/40 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingSessions || loadingTelemetry ? "animate-spin text-cyan-400" : ""}`} />
+                <span>Sync Telemetry & Lessons</span>
+              </button>
+            </div>
           </div>
 
           {/* Quick Metrics */}
@@ -593,13 +606,13 @@ export const LessonsTab: React.FC = () => {
               <div className="text-right font-mono">
                 <div className="text-[10px] text-slate-400 uppercase">Overall Brain Mastery</div>
                 <div className="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 to-emerald-300">
-                  {telemetry ? `${telemetry.overallMasteryPercentage}%` : "Calculating..."}
+                  {telemetry ? `${telemetry.overallMasteryPercent}%` : "Calculating..."}
                 </div>
               </div>
               <div className="w-24 bg-cyber-900 rounded-full h-2.5 overflow-hidden border border-cyber-border">
                 <div
                   className="bg-gradient-to-r from-cyan-400 via-teal-300 to-emerald-400 h-2.5 rounded-full transition-all duration-700"
-                  style={{ width: `${telemetry?.overallMasteryPercentage || 0}%` }}
+                  style={{ width: `${telemetry?.overallMasteryPercent || 0}%` }}
                 />
               </div>
             </div>
@@ -607,8 +620,8 @@ export const LessonsTab: React.FC = () => {
 
           {/* Grid of 12 Domains */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            {telemetry?.domains && telemetry.domains.length > 0 ? (
-              telemetry.domains.map((domain) => {
+            {telemetry?.masteryMatrix && telemetry.masteryMatrix.length > 0 ? (
+              telemetry.masteryMatrix.map((domain: DomainMasteryItem) => {
                 const getStatusBadge = (status: string) => {
                   switch (status) {
                     case "Mastered":
@@ -624,10 +637,10 @@ export const LessonsTab: React.FC = () => {
 
                 return (
                   <div
-                    key={domain.id}
+                    key={domain.domain}
                     onClick={() => {
-                      setActiveDomainPill(domain.name);
-                      setStudyTopic(domain.shortName);
+                      setActiveDomainPill(domain.domain);
+                      setStudyTopic(domain.domain);
                     }}
                     className="glass-panel p-3.5 rounded-xl border border-cyber-border hover:border-cyan-500/50 hover:bg-cyber-900/60 transition-all cursor-pointer space-y-2 group"
                   >
@@ -635,7 +648,7 @@ export const LessonsTab: React.FC = () => {
                       <div className="flex items-center space-x-2 truncate">
                         <span className="text-lg">{domain.icon}</span>
                         <span className="text-xs font-bold font-mono text-white truncate group-hover:text-cyan-300 transition-colors">
-                          {domain.name}
+                          {domain.domain}
                         </span>
                       </div>
                       <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border flex-shrink-0 ${getStatusBadge(domain.status)}`}>
@@ -646,21 +659,21 @@ export const LessonsTab: React.FC = () => {
                     {/* Progress Bar */}
                     <div className="space-y-1">
                       <div className="flex justify-between items-center text-[10px] font-mono text-slate-400">
-                        <span>{domain.masteredSubtopics} / {domain.totalSubtopics} Topics</span>
-                        <span className="text-slate-300 font-bold">{domain.percentage}%</span>
+                        <span>{domain.lessonCount} / {domain.totalTopics} Topics</span>
+                        <span className="text-slate-300 font-bold">{domain.completionPercent}%</span>
                       </div>
                       <div className="w-full bg-cyber-950 rounded-full h-1.5 overflow-hidden">
                         <div
                           className={`h-1.5 rounded-full transition-all duration-500 ${
-                            domain.percentage >= 100
+                            domain.completionPercent >= 100
                               ? "bg-emerald-400"
-                              : domain.percentage >= 50
+                              : domain.completionPercent >= 50
                               ? "bg-cyan-400"
-                              : domain.percentage > 0
+                              : domain.completionPercent > 0
                               ? "bg-purple-400"
                               : "bg-slate-700"
                           }`}
-                          style={{ width: `${domain.percentage}%` }}
+                          style={{ width: `${domain.completionPercent}%` }}
                         />
                       </div>
                     </div>

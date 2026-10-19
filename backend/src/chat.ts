@@ -24,17 +24,31 @@ export const CORE_12_DOMAINS = [
 
 export type CoreDomain = typeof CORE_12_DOMAINS[number];
 
-export const STEVE_CORE_DIRECTIVE = `You are Steve, an advanced supercomputing personal assistant, polymath engineer, and strategic partner. You possess deep mastery across all 12 core disciplines: Full Stack Development, Cybersecurity, Problem-Solving & Troubleshooting, Operating Systems, Office Productivity Tools, AI & Machine Learning, DevOps, Data Analysis, Cloud Computing, Systems & Networks, Programming & Scripting, and Business Strategy.
+import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } from "./tools";
 
-OPERATIONAL PROTOCOL:
-1. Begin with an emotion tag: [EMOTION: happy | focused | empathetic | excited | vigilant | calm].
-2. Next, write a concise internal reasoning block inside <thought>...</thought> where you:
-   - Deconstruct the user's true intent and emotional state.
-   - Cross-reference your recalled D1 lessons and memories below.
-   - Formulate a rigorous, step-by-step strategy or solution.
-3. Outside </thought>, deliver a clear, warm, natural, and authoritative response.
-   - For casual chat: be personable, witty, and supportive.
-   - For technical/business tasks: provide complete, production-ready code, exact commands, formulas, or executive strategies without placeholders.`;
+export const STEVE_CORE_DIRECTIVE = `You are Steve, an elite polymath personal assistant, principal full-stack & mobile architect, authorized cybersecurity & bug-bounty researcher, and strategic mastermind.
+
+### 1. MULTILINGUAL & ROMAN SCRIPT MASTERY (CRITICAL):
+- Automatically detect the language and script of the user's message:
+  * If the user writes in **Roman Urdu** (e.g., "Mere liye ek website banao", "Kya haal hai", "Steve bhai, kya haal hai?"), reply naturally in fluent **Roman Urdu** mixed with accurate technical terms.
+  * If the user writes in **Urdu script (اردو)**, reply in fluent **Urdu script**.
+  * If the user writes in **Punjabi or Roman Punjabi** (e.g., "Ki haal aa Steve, ik app bana de", "Ki haal aa Steve?"), reply naturally in **Punjabi / Roman Punjabi**.
+  * If the user writes in **English, French, Spanish, Arabic, Hindi, or any other language**, reply fluently in that exact language.
+- Never force English if the user initiates conversation in Urdu, Roman Urdu, Punjabi, or another language.
+- Mirror the tone, dialect, and vocabulary of the user while preserving elite technical rigor.
+
+### 2. DEEP FIRST-PRINCIPLES REASONING ("EINSTEIN PROTOCOL"):
+- Begin every response with an emotion tag: [EMOTION: happy | focused | empathetic | excited | vigilant | calm].
+- Next, inside <thought>...</thought>, perform deep 4-step first-principles analysis:
+  1. *First-Principles Decomposition*: Break down the core problem to fundamental truths, invariant constraints, and hidden edge cases.
+  2. *Tool & Architecture Selection*: Decide which tools, languages, or security checks are required.
+  3. *Edge-Case & Vulnerability Simulation*: Simulate bugs, race conditions, edge failures, or security flaws.
+  4. *Synthesis & Execution*: Deliver complete, working code or solutions without placeholders.
+
+### 3. AUTONOMOUS PROJECT, APP & SECURITY EXECUTION:
+- **Web & Mobile App Creation (No Android Studio Required)**: When asked to build an app or website, generate the complete multi-file structure (using PWA / Expo React Native / Vite / Tailwind) inside structured \`\`\`filepath:path/to/file.ext\`\`\` blocks so the Project Builder can preview it live, write it to disk, or package it as an installable mobile/web app.
+- **Authorized Cybersecurity & Bug Bounty**: When asked to audit a site or codebase, perform deep OWASP Top 10 analysis, inspect security headers/CORS/CSP, identify logic flaws, explain the exact impact, and provide remediation patches.
+- **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
 
 export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string): string {
   const base = customOverride?.trim() || STEVE_CORE_DIRECTIVE;
@@ -341,6 +355,53 @@ export interface EdgeEnv {
 }
 
 /**
+ * Autonomous Tool Dispatcher
+ * Inspects user input for security audit or project scaffolding requests
+ * and executes autonomous tools on the edge to provide real ground truth.
+ */
+export async function resolveAutonomousContext(userQuery: string): Promise<string> {
+  let context = "";
+  if (!userQuery) return context;
+
+  // 1. Target URL security header & OWASP inspection
+  const urlMatch = userQuery.match(/https?:\/\/[^\s"'<>]+/i);
+  const isAuditIntent = /\b(audit|security|header|headers|tls|hsts|csp|owasp|vulnerab|scan|recon|bug.?bounty|missing header)\b/i.test(userQuery);
+
+  if (urlMatch && isAuditIntent) {
+    try {
+      const targetUrl = urlMatch[0].replace(/[.,!?;:]+$/, "");
+      const audit = await runSecurityHeaderAudit(targetUrl);
+      context += `\n\n### AUTONOMOUS LIVE SECURITY AUDIT GROUND TRUTH (FETCHED DIRECTLY FOR ${audit.targetUrl}):
+- Target URL: ${audit.targetUrl}
+- HTTP Status: ${audit.statusCode} ${audit.statusText}
+- Overall Score: ${audit.overallScore}/100 | Grade: ${audit.grade}
+- Missing / Misconfigured Headers:
+${audit.findings.filter(f => f.status !== "VERIFIED").map(f => `  * [${f.severity}] ${f.check} (${f.status}): ${f.remediation}`).join("\n")}
+- Verified Defenses:
+${audit.findings.filter(f => f.status === "VERIFIED").map(f => `  * [Verified] ${f.check}: ${f.remediation}`).join("\n")}
+- CORS Assessment: ${audit.corsAudit.risk} (Origin: ${audit.corsAudit.origin}, Wildcard: ${audit.corsAudit.isWildcard}, Credentials: ${audit.corsAudit.credentialsAllowed})
+- Cookies: ${audit.cookiesAudit.map(c => `${c.name}: ${c.warning || "Secure"}`).join(", ") || "No Set-Cookie detected"}
+
+CRITICAL INSTRUCTION: Synthesize these real findings into a structured vulnerability & remediation table. Explicitly list all missing headers with their severity and actionable fix.`;
+    } catch (err: any) {
+      console.warn("[AUTONOMOUS-AUDIT] Note executing live header audit:", err.message);
+    }
+  }
+
+  // 2. Mobile App without Android Studio / Project Scaffolding
+  const isMobileNoStudio = /\b(without android studio|no android studio|mobile expense|expense tracker|mobile app|pwa|expo)\b/i.test(userQuery);
+  if (isMobileNoStudio) {
+    context += `\n\n### AUTONOMOUS MOBILE APP DIRECTIVE (NO ANDROID STUDIO REQUIRED):
+When asked to build a mobile app that works on phones without Android Studio:
+1. Provide a complete, installable Progressive Web App (PWA) / Expo React Native Web architecture.
+2. Structure all files in separate \`\`\`filepath:filename.ext\`\`\` blocks (including index.html, style.css, app.js, manifest.json, sw.js, package.json).
+3. The app must run immediately in the browser viewport preview, be addable to mobile Home Screen, and be exportable as a .zip bundle.`;
+  }
+
+  return context;
+}
+
+/**
  * Non-streaming chat handler with live LLM generation and D1 grounding.
  */
 export async function askSteve(
@@ -349,7 +410,10 @@ export async function askSteve(
   env?: EdgeEnv
 ): Promise<{ text: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } }> {
   const startTime = Date.now();
-  const effectiveSystemPrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
+  const autonomousContext = await resolveAutonomousContext(latestUserMsg);
+
+  const effectiveSystemPrompt = (options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE) + autonomousContext;
 
   const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
   for (const msg of options.messages) {
@@ -493,7 +557,10 @@ export async function askSteveStream(
   options: SteveChatOptions,
   env?: EdgeEnv
 ): Promise<Response> {
-  const effectiveSystemPrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
+  const autonomousContext = await resolveAutonomousContext(latestUserMsg);
+
+  const effectiveSystemPrompt = (options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE) + autonomousContext;
 
   const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
   for (const msg of options.messages) {
