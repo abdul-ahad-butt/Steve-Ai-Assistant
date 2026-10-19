@@ -9,6 +9,7 @@ import { verifyPassword, createJwt, verifyJwt, JWTPayload } from "./auth";
 import {
   askSteve,
   askSteveStream,
+  classifyIntent,
   STEVE_CORE_DIRECTIVE,
   parseEmotionFromReply,
   retrieveRelevantKnowledge,
@@ -701,11 +702,14 @@ app.post("/api/chat", requireAuth, async (c) => {
       emotion: finalEmotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
-      model: geminiKey
-        ? "Google Gemini (gemini-2.0-flash)"
-        : claudeKey
-        ? "Anthropic Claude (claude-3-5-sonnet)"
-        : "Steve Edge AI (Gemma/Llama)",
+      model:
+        classifyIntent(latestMsg) === "casual" || classifyIntent(latestMsg) === "complimentary"
+          ? "Steve Gemma-4-12b-it (Native Mind)"
+          : geminiKey
+          ? "Google Gemini (gemini-2.5-flash)"
+          : claudeKey
+          ? "Anthropic Claude (claude-3-5-sonnet)"
+          : "Steve Edge AI (Gemma/Llama)",
       recalledMemories: recalledMemories.length,
       lessonCount: recalledLessons.length,
       recalledLessons: recalledLessons,

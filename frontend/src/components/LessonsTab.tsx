@@ -953,6 +953,10 @@ export const LessonsTab: React.FC = () => {
                         <h3 className="text-sm font-bold font-mono text-white">
                           {session.topic}
                         </h3>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 font-semibold flex items-center space-x-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span>M2M_SYNAPSE_V4</span>
+                        </span>
                       </div>
 
                       <div className="flex items-center space-x-3 text-xs font-mono">
@@ -966,6 +970,15 @@ export const LessonsTab: React.FC = () => {
                           </span>
                         </div>
                       </div>
+                    </div>
+
+                    {/* Computerized M2M Telemetry Tensor Badge */}
+                    <div className="flex items-center justify-between bg-cyber-950/90 px-3 py-1.5 rounded-lg border border-cyan-500/30 text-[11px] font-mono text-cyan-300">
+                      <span className="flex items-center space-x-2">
+                        <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>[TX_OP_CODE: DISTILL_AXIOM_TENSOR] Node: GEMMA_4_12B_IT_CORE</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400">[RX_SYNAPSE_TENSOR: ACK_HEX]</span>
                     </div>
 
                     {/* Socratic Dialogue Summary */}

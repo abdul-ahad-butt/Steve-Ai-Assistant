@@ -138,35 +138,48 @@ async function queryDeepSeek(apiKey: string, topic: string): Promise<DistillLess
 }
 
 /**
- * Query Google Gemini 2.0 Flash API
+ * Query Google Gemini API (gemini-2.5-flash / gemini-2.0-flash) with M2M Protocol
  */
 async function queryGemini(apiKey: string, topic: string): Promise<DistillLessonOutput> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: DISTILL_SYSTEM_PROMPT }],
-      },
-      contents: [
-        {
-          parts: [{ text: `Distill technical mastery on: "${topic}"` }],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: 0.2,
-      },
-    }),
-  });
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Gemini API returned HTTP ${res.status}: ${err}`);
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  let lastErr = "";
+
+  for (const model of models) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: DISTILL_SYSTEM_PROMPT }],
+          },
+          contents: [
+            {
+              parts: [{ text: `[M2M_SYNAPSE_V4] OP_CODE: DISTILL_AXIOM_TENSOR. TARGET_VECTOR: "${topic}". RETURN STRICT JSON ONLY.` }],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.2,
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        lastErr = await res.text();
+        continue;
+      }
+
+      const data = (await res.json()) as any;
+      const content = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      return parseJsonSafe(content);
+    } catch (e: any) {
+      lastErr = e.message || String(e);
+    }
   }
-  const data = (await res.json()) as any;
-  const content = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  return parseJsonSafe(content);
+
+  throw new Error(`Google Gemini API returned error across all models: ${lastErr}`);
 }
 
 /**

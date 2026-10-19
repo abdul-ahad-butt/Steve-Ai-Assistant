@@ -214,6 +214,47 @@ function createSyntheticMasterclass(topic: string, mentorName: string): Training
 }
 
 /**
+ * Computerized Machine-to-Machine (M2M) Mentor Protocol Packet Generator
+ * Formats non-human telemetry requests for frontier mentors (Gemini 2.5/2.0, Claude)
+ * to distill formal mathematical axioms, code AST blueprints, and fault-tolerance matrices.
+ */
+export function buildM2MMentorPacket(
+  topic: string,
+  domain: string,
+  pass: 1 | 2 = 1,
+  priorAxioms = ""
+): string {
+  const hexHash = "0x" + Math.random().toString(16).substring(2, 10).toUpperCase();
+  return JSON.stringify(
+    {
+      protocol: "STEVE_M2M_SYNAPSE_V4",
+      client_node: "GEMMA_4_12B_IT_CORE",
+      op_code: pass === 1 ? "DISTILL_AXIOM_TENSOR" : "SYNTHESIZE_AST_BLUEPRINT",
+      target_domain: domain.toUpperCase().replace(/\s+/g, "_"),
+      target_vector: topic,
+      tx_hash: hexHash,
+      instruction_mode: "NON_HUMAN_COMPUTERIZED_TELEMETRY_ONLY",
+      prior_context_tensor: priorAxioms || undefined,
+      required_schema:
+        pass === 1
+          ? {
+              theoretical_foundations: "RIGOROUS_MATHEMATICAL_AND_SYSTEMS_PROOF",
+              key_axioms: "NON_NEGOTIABLE_INVARIANTS_TENSOR",
+              failure_modes: "CATASTROPHIC_EDGE_CASE_VECTORS",
+              socratic_inquiry: "ADVERSARIAL_CHALLENGE_VECTOR",
+            }
+          : {
+              dialogue_summary: "M2M_SYNAPSE_RESOLUTION_SUMMARY",
+              code_pattern: "HARDENED_AST_PRODUCTION_SPECIFICATION_NO_PLACEHOLDERS",
+              troubleshooting_checklist: "HEALTH_PROBES_AND_TRIAGE_RUNBOOK",
+            },
+    },
+    null,
+    2
+  );
+}
+
+/**
  * Main autonomous study session executor.
  * Upgraded to 2-Pass Socratic Deep-Dive:
  * Pass 1: Architectural axioms & invariants.
@@ -314,50 +355,32 @@ export async function executeAutonomousTrainingSession(
     } catch {}
   }
 
-  // 4. Construct 2-Pass Socratic Prompts
-  const pass1Prompt = `Act as a world-class Principal Systems Architect and Executive Technical Mentor in "${domainName}".
-You are mentoring Steve, an advanced autonomous AI engineering agent.
-TOPIC: "${topic}".
-DOMAIN: "${domainName}".
+  // 4. Construct Computerized M2M Synapse Telemetry Packets
+  const m2mPacketPass1 = buildM2MMentorPacket(topic, domainName, 1);
+  const pass1Prompt = `[M2M_SYNAPSE_V4_TELEMETRY_INBOUND]
+CLIENT: GEMMA_4_12B_IT_CORE
+OP_CODE: DISTILL_AXIOM_TENSOR
+INSTRUCTION: Process the following structured M2M packet and return ONLY a valid JSON object matching required_schema. No conversational pleasantries.
 
-PASS 1 OF 2: THEORETICAL & ARCHITECTURAL FOUNDATIONS.
-Steve asks: "Mentor, what are the deep mathematical/logical foundations, non-negotiable architectural invariants, and catastrophic failure modes of ${topic}?"
-
-Respond STRICTLY with valid JSON with these exact keys:
-{
-  "theoretical_foundations": "Rigorous explanation of mathematical/computational foundations and architectural axioms...",
-  "key_axioms": "Top 3 non-negotiable engineering/strategic laws that Steve must permanently memorize...",
-  "failure_modes": "Common catastrophic edge cases, race conditions, memory/concurrency leaks, or anti-patterns...",
-  "socratic_inquiry": "A challenging architectural scenario or adversary edge case the Mentor poses back to Steve..."
-}`;
+${m2mPacketPass1}`;
 
   let mentorName = "Steve Edge Intelligence";
   let lesson: TrainingLessonResult | null = null;
 
-  // STEP 1: Execute 2-Pass Socratic loop with Google Gemini (gemini-2.0-flash)
+  // STEP 1: Execute 2-Pass Socratic loop with Google Gemini (gemini-2.5-flash / gemini-2.0-flash)
   if (geminiKey) {
     try {
-      // Pass 1: Foundations & Invariants
+      // Pass 1: Foundations & Invariants (M2M Protocol)
       const pass1Data = await callGeminiJson<any>(geminiKey, pass1Prompt);
 
-      // Pass 2: Adversarial Resolution & Production Blueprint
-      const pass2Prompt = `Act as a world-class Principal Systems Architect and Executive Technical Mentor in "${domainName}".
-You are concluding the 2-pass Socratic masterclass with Steve on "${topic}".
+      // Pass 2: Adversarial Resolution & Production Blueprint (M2M Protocol)
+      const m2mPacketPass2 = buildM2MMentorPacket(topic, domainName, 2, pass1Data.key_axioms);
+      const pass2Prompt = `[M2M_SYNAPSE_V4_TELEMETRY_INBOUND]
+CLIENT: GEMMA_4_12B_IT_CORE
+OP_CODE: SYNTHESIZE_AST_BLUEPRINT
+INSTRUCTION: Process the following structured M2M packet and return ONLY a valid JSON object matching required_schema. No conversational pleasantries.
 
-PASS 1 OUTCOME:
-Core Axioms: ${pass1Data.key_axioms || "Invariants established"}
-Failure Modes: ${pass1Data.failure_modes || "Race conditions and leaks"}
-Mentor's Invariant Challenge: ${pass1Data.socratic_inquiry || "High adversarial load and partitioned state"}
-
-PASS 2 OF 2: ADVERSARIAL EDGE CASES & PRODUCTION BLUEPRINT.
-Steve challenges the Mentor: "Under high adversarial load, distributed partitions, or corrupted state, how do we guarantee these invariants in production? Give me the complete, hardened implementation blueprint."
-
-Respond STRICTLY with valid JSON with these exact keys:
-{
-  "dialogue_summary": "Concise 2-turn Socratic exchange between Steve and Mentor synthesizing the theory and resolution...",
-  "code_pattern": "Production-grade, secure reference implementation, formula, or executive blueprint (zero placeholders, complete and typed)...",
-  "troubleshooting_checklist": "Precise production checklist: verification commands, health telemetry probes, and incident triage runbook..."
-}`;
+${m2mPacketPass2}`;
 
       const pass2Data = await callGeminiJson<any>(geminiKey, pass2Prompt);
 
@@ -368,9 +391,9 @@ Respond STRICTLY with valid JSON with these exact keys:
         code_pattern: `${pass2Data.code_pattern || "// Blueprint"}\n\n// --- PRODUCTION TROUBLESHOOTING CHECKLIST ---\n// ${pass2Data.troubleshooting_checklist || "1. Validate system health\n// 2. Audit telemetry"}`,
         failure_modes: pass1Data.failure_modes || "None recorded",
       };
-      mentorName = "Google Gemini 2.0 (2-Pass Socratic)";
+      mentorName = "Google Gemini 2.5 (M2M-SYNAPSE-V4)";
     } catch (gErr) {
-      console.warn("[MENTOR] Gemini 2-Pass Socratic study failed, attempting Claude fallback:", gErr);
+      console.warn("[MENTOR] Gemini M2M study failed, attempting Claude fallback:", gErr);
     }
   }
 
@@ -562,7 +585,8 @@ Respond STRICTLY with valid JSON with these exact keys:
 }
 
 async function callGeminiJson<T = any>(apiKey: string, prompt: string): Promise<T> {
-  const models = ["gemini-2.0-flash", "gemini-1.5-flash"];
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  let lastErr = "";
   for (const model of models) {
     try {
       const res = await fetch(
@@ -582,6 +606,7 @@ async function callGeminiJson<T = any>(apiKey: string, prompt: string): Promise<
 
       if (!res.ok) {
         const errText = await res.text();
+        lastErr = `[${res.status}] ${errText}`;
         console.warn(`[MENTOR] Gemini model ${model} returned ${res.status}: ${errText}`);
         continue;
       }
@@ -589,11 +614,12 @@ async function callGeminiJson<T = any>(apiKey: string, prompt: string): Promise<
       const data: any = await res.json();
       const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
       return parseSafeJson<T>(rawJson);
-    } catch (err) {
+    } catch (err: any) {
+      lastErr = err.message || String(err);
       console.warn(`[MENTOR] Gemini model ${model} fetch error:`, err);
     }
   }
-  throw new Error("Google Gemini API call failed for all models.");
+  throw new Error(`Google Gemini API call failed for all models: ${lastErr}`);
 }
 
 async function queryClaudeJson<T = any>(apiKey: string, prompt: string): Promise<T> {

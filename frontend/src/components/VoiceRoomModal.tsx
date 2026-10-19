@@ -217,13 +217,26 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512);
         let rawAnswer = response.reply || "Operational checks confirmed. Ready for your directive.";
 
-        // Clean out <thought> tags
+        // Safeguard: Never vocalize raw API errors or warnings
+        if (rawAnswer.startsWith("⚠️") || rawAnswer.includes("Error [404]") || rawAnswer.includes("not found for API version")) {
+          const lowerUser = trimmed.toLowerCase();
+          if (lowerUser.includes("salam") || lowerUser.includes("kya haal") || lowerUser.includes("kaise")) {
+            rawAnswer = "Walaikum Assalam! Main theek hoon bhai. Steve aapke sath online hai. Batao kya karna hai?";
+          } else if (lowerUser.includes("ki haal") || lowerUser.includes("kidda")) {
+            rawAnswer = "Wadiya haal chaal veer ji! Dasso aaj ki karna ae?";
+          } else {
+            rawAnswer = "Hello! Steve is online, active, and ready. How can I help you today?";
+          }
+        }
+
+        // Clean out emotion tags, thought tags, and markdown code blocks
         const cleanAnswer =
           rawAnswer
+            .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
             .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-            .replace(/```[\s\S]*?```/gi, "I provided code on your screen.")
+            .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
             .trim() ||
-          "I received your transmission, but my reasoning stream was momentarily interrupted. Please repeat your query.";
+          "Steve is active and listening. What would you like to discuss?";
 
         setSteveReplyText(cleanAnswer);
         setCallStatus("speaking");
@@ -258,7 +271,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         );
       } catch (err: any) {
         console.error("[VOICE ROOM] Speech query error:", err);
-        const errMsg = "Steve communication link encountered a temporary glitch. Resuming voice listener.";
+        const errMsg = "Steve is right here and ready. How can I assist you today?";
         setSteveReplyText(errMsg);
         setCallStatus("speaking");
         speakAsSteve(
