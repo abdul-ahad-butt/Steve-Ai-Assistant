@@ -126,9 +126,9 @@ export const LessonsTab: React.FC = () => {
   const [telemetry, setTelemetry] = useState<BrainTelemetryResponse | null>(null);
   const [loadingTelemetry, setLoadingTelemetry] = useState(true);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
-    return localStorage.getItem("steve_auto_study_daemon") === "true";
+    return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
-  const [countdown, setCountdown] = useState<number>(90);
+  const [countdown, setCountdown] = useState<number>(60);
   const [autoStudyLogs, setAutoStudyLogs] = useState<
     Array<{ id: string; time: string; text: string; type: "info" | "success" | "warn" }>
   >([
@@ -325,10 +325,10 @@ export const LessonsTab: React.FC = () => {
     }
   };
 
-  // Continuous Auto-Study 90s Interval Daemon Loop
+  // Continuous Auto-Study 60s Interval Daemon Loop
   useEffect(() => {
     if (!autoStudyEnabled) {
-      setCountdown(90);
+      setCountdown(60);
       return;
     }
 
@@ -336,7 +336,7 @@ export const LessonsTab: React.FC = () => {
       setCountdown((prev) => {
         if (prev <= 1) {
           executeAutonomousStudyTurn("Continuous Auto-Study Daemon");
-          return 90;
+          return 60;
         }
         return prev - 1;
       });
@@ -720,15 +720,15 @@ export const LessonsTab: React.FC = () => {
                       ? "bg-purple-500/20 border-purple-500/40 text-purple-300 shadow-glow-purple"
                       : "bg-cyber-900 border-cyber-border text-slate-400"
                   }`}>
-                    {autoStudyEnabled ? "DAEMON ACTIVE (90s INTERVAL)" : "DAEMON PAUSED"}
+                    {autoStudyEnabled ? "DAEMON ACTIVE (60s INTERVAL)" : "DAEMON PAUSED"}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px]">
-                    CRON (0 */6 * * *)
+                    🟢 Gemma-4-12b-it 17GB Core + M2M Auto-Q&A Active
                   </span>
                 </h2>
               </div>
               <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                Steve continuously scans all 12 domains for unmastered topics. In continuous mode, he questions configured Mentor AIs (Gemini 2.0 / Claude 3.5) across a 2-Pass Socratic Dialogue every 90 seconds while this dashboard is open, plus scheduled Cloudflare Crons every 6 hours.
+                Steve continuously scans all 12 domains for unmastered topics. In continuous mode, he questions configured Mentor AIs (Gemini 2.5 / 2.0) across a computerized M2M Socratic Dialogue every 60 seconds while this dashboard is open, plus scheduled Cloudflare Crons every 6 hours.
               </p>
             </div>
 

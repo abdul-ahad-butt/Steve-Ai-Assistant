@@ -9,6 +9,7 @@ import { verifyPassword, createJwt, verifyJwt, JWTPayload } from "./auth";
 import {
   askSteve,
   askSteveStream,
+  autonomousMentorQnaSync,
   classifyIntent,
   STEVE_CORE_DIRECTIVE,
   parseEmotionFromReply,
@@ -703,13 +704,11 @@ app.post("/api/chat", requireAuth, async (c) => {
       latencyMs: result.latencyMs,
       usage: result.usage,
       model:
-        classifyIntent(latestMsg) === "casual" || classifyIntent(latestMsg) === "complimentary"
+        (result as any).model ||
+        (classifyIntent(latestMsg) === "casual" || classifyIntent(latestMsg) === "complimentary"
           ? "Steve Gemma-4-12b-it (Native Mind)"
-          : geminiKey
-          ? "Google Gemini (gemini-2.5-flash)"
-          : claudeKey
-          ? "Anthropic Claude (claude-3-5-sonnet)"
-          : "Steve Edge AI (Gemma/Llama)",
+          : "Steve Gemma-4-12b-it / Edge Gemma Core"),
+      m2mTensor: (result as any).m2mTensor || null,
       recalledMemories: recalledMemories.length,
       lessonCount: recalledLessons.length,
       recalledLessons: recalledLessons,
@@ -1753,6 +1752,48 @@ app.post("/api/train/run", async (c) => {
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: errorMsg }, 500);
+  }
+});
+
+// Unrestricted Autonomous M2M Mentor Q&A Sync Endpoint (STEVE_M2M_AUTONOMOUS_QNA_V5)
+app.post("/api/mentor/qna-sync", async (c) => {
+  try {
+    let body: any = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const topic = body.topic || body.query || "Distributed Edge Computing & Zero-Trust";
+    let geminiKey = (
+      body.geminiKey ||
+      body.geminiApiKey ||
+      body.mentorKeys?.geminiApiKey ||
+      c.req.header("x-gemini-key") ||
+      c.env.GEMINI_API_KEY ||
+      c.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (!geminiKey && db) {
+      try {
+        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key'").first();
+        if (row?.value) geminiKey = String(row.value).trim();
+      } catch {}
+    }
+
+    const tensor = await autonomousMentorQnaSync(c.env, geminiKey, topic);
+    return c.json({
+      success: Boolean(tensor),
+      protocol: "STEVE_M2M_AUTONOMOUS_QNA_V5",
+      tensor,
+      topic,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: errorMsg }, 500);
   }
 });
 

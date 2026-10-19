@@ -18,7 +18,7 @@ export function App() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
-    return localStorage.getItem("steve_auto_study_daemon") === "true";
+    return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
   // Listen for auto study daemon state changes

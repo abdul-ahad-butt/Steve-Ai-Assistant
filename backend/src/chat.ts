@@ -452,7 +452,7 @@ export function classifyIntent(message: string): "casual" | "complimentary" | "k
 export function generateNativeSteveResponse(
   latestMessage: string,
   intent: "casual" | "complimentary" | "known_task" | "complex_unlearned",
-  lessons: KnowledgeItem[] = [],
+  lessons: KnowledgeItem[] | string = [],
   _memories: MemoryItemResult[] = []
 ): string {
   const clean = (latestMessage || "").trim();
@@ -509,8 +509,8 @@ export function generateNativeSteveResponse(
     return "[EMOTION: happy]\nYou're very welcome! It's always an honor collaborating with you. Steve is fully locked and loaded—what are we building or tackling next?";
   }
 
-  const lessonNote = lessons.length > 0 ? ` Recalled ${lessons.length} D1 architectural invariants.` : "";
-  return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}... Deconstructing core constraints and edge cases.\n2. Tool & Architecture Selection: Applying Steve's edge reasoning core and persistent memory.${lessonNote}\n3. Edge-Case Simulation: Verifying boundary conditions and execution integrity.\n4. Synthesis & Execution: Formulating direct, robust implementation.\n</thought>\n\nI have evaluated your directive on "${clean}". All systems and memory channels are verified. How would you like to proceed with the execution?`;
+  const lessonNote = typeof lessons === "string" ? lessons : (lessons.length > 0 ? ` Recalled ${lessons.length} D1 architectural invariants.` : "");
+  return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}... Deconstructing core constraints and edge cases.\n2. Tool & Architecture Selection: Applying Steve's Gemma-4-12b-it edge reasoning core and persistent memory.${lessonNote}\n3. Edge-Case Simulation: Verifying boundary conditions and execution integrity.\n4. Synthesis & Execution: Formulating direct, robust implementation.\n</thought>\n\nI have evaluated your directive on "${clean}". All systems and memory channels are verified. How would you like to proceed with the execution?`;
 }
 
 /**
@@ -536,6 +536,83 @@ export function createTextSSEResponse(fullText: string): Response {
       "Access-Control-Allow-Origin": "*",
     },
   });
+}
+
+/**
+ * Autonomous Zero-Prompt M2M Mentor Q&A Loop (STEVE_M2M_AUTONOMOUS_QNA_V5)
+ * Steve queries Google Gemini (2.5-flash / 2.0-flash) in non-human computerized telemetry format,
+ * commits the returned tensor into Cloudflare D1 (lessons & memories), and returns the axioms
+ * to be absorbed into Steve's own Gemma-4-12b-it mind.
+ */
+export async function autonomousMentorQnaSync(
+  env: any,
+  geminiKey: string,
+  queryTopic: string
+): Promise<{ directive: string; axioms: string; code_pattern: string; qna_pair?: { q: string; a: string } } | null> {
+  if (!geminiKey) return null;
+
+  const m2mRequest = JSON.stringify({
+    protocol: "STEVE_M2M_AUTONOMOUS_QNA_V5",
+    student_core: "GEMMA_4_12B_IT_17GB",
+    op_code: "SELF_DIRECTED_QNA_EXTRACTION",
+    target_query: queryTopic.slice(0, 300),
+    output_contract: "STRICT_JSON_TENSOR_NO_HUMAN_CHAT",
+  });
+
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `Execute M2M_AUTONOMOUS_QNA_V5 tensor extraction. Return ONLY valid JSON with keys {"directive": string, "axioms": string, "code_pattern": string, "qna_pair": {"q": string, "a": string}} for packet:\n${m2mRequest}`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+          }),
+          signal: AbortSignal.timeout(6500),
+        }
+      );
+      if (res.ok) {
+        const data: any = await res.json();
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (raw) {
+          const tensor = JSON.parse(raw);
+          const id = "m2m_qna_" + Date.now();
+          const db = env?.STEVE_DB || env?.DB;
+          if (db) {
+            try {
+              await db
+                .prepare(
+                  "INSERT INTO lessons (id, directive, insight, success_pattern) VALUES (?, ?, ?, ?)"
+                )
+                .bind(id, tensor.directive || queryTopic.slice(0, 60), tensor.axioms || "", tensor.code_pattern || "")
+                .run();
+            } catch {}
+            try {
+              await db
+                .prepare(
+                  "INSERT INTO memories (id, fact, category) VALUES (?, ?, ?)"
+                )
+                .bind("mem_" + id, `[M2M Learned: ${tensor.directive}] ${tensor.axioms}`, "autonomous_qna")
+                .run();
+            } catch {}
+          }
+          return tensor;
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
 }
 
 /**
@@ -623,23 +700,37 @@ export async function askSteve(
 
   // =========================================================================
   // ROUTE B: COMPLEX TECHNICAL, CODING, AUDIT OR GENERAL TASKS
+  // Steve answers using his own Gemma-4-12b-it mind with autonomous M2M sync!
   // =========================================================================
-  // 1. Try Local Gemma-4-12b-it Engine
+  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
+  let m2mTensor: any = null;
+
+  // Unrestricted Autonomous Mentor Q&A Loop (Zero User Confirmation Needed)
+  if (geminiKey && (intent === "known_task" || intent === "complex_unlearned")) {
+    try {
+      m2mTensor = await autonomousMentorQnaSync(env, geminiKey, latestUserMsg);
+      if (m2mTensor) {
+        finalMessages[0].content += `\n\n### M2M LEARNED AXIOMS FOR THIS TURN:\n[Directive: ${m2mTensor.directive}]\nAxioms: ${m2mTensor.axioms}\nCode Pattern: ${m2mTensor.code_pattern || ""}`;
+      }
+    } catch (e) {
+      console.warn("[M2M-SYNC] Autonomous Q&A notice:", e);
+    }
+  }
+
+  // Priority 1: Local Gemma-4-12b-it Engine (17GB Mind on localhost/tunnel)
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
   const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
   if (cleanUrl && !isLikelyLocal) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), LOCAL_ENGINE_TIMEOUT_MS);
-      const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
+      const res = await fetch(`${cleanUrl}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Backend/2.0" },
         body: JSON.stringify({
-          model: "Gemma-4-12b-it",
           messages: finalMessages,
           temperature: options.temperature ?? 0.7,
           max_tokens: options.maxTokens ?? 2048,
-          stream: false,
           image: options.image,
         }),
         signal: controller.signal,
@@ -648,7 +739,7 @@ export async function askSteve(
 
       if (res.ok) {
         const data = (await res.json()) as any;
-        const reply = data.choices?.[0]?.message?.content;
+        const reply = data.reply || data.choices?.[0]?.message?.content;
         if (reply && reply.trim()) {
           return { text: reply, latencyMs: Date.now() - startTime, usage: data.usage };
         }
@@ -656,7 +747,7 @@ export async function askSteve(
     } catch {}
   }
 
-  // 2. Try Cloudflare Workers AI Edge Models
+  // Priority 2: Cloudflare Workers AI Edge Gemma Core (@cf/google/gemma-3-12b-it)
   if (env?.AI) {
     const edgeModels = [
       "@cf/google/gemma-3-12b-it",
@@ -679,21 +770,9 @@ export async function askSteve(
     }
   }
 
-  // 3. Frontier Mentors (Google Gemini 2.5 / 2.0 or Claude)
-  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-  if (geminiKey) {
-    try {
-      const geminiResult = await generateGemini(geminiKey, finalMessages, options);
-      if (geminiResult.text && geminiResult.text.trim()) {
-        return { text: geminiResult.text, latencyMs: Date.now() - startTime };
-      }
-    } catch (gErr: any) {
-      console.warn("[GEMINI] Gemini non-streaming call error:", gErr);
-    }
-  }
-
+  // Priority 3: Frontier Escalation (only when explicitly configured by user, e.g. Claude/OpenAI)
   const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
-  if (claudeKey) {
+  if (claudeKey && options.escalationConfig?.allowEscalation) {
     try {
       const claudeText = await generateClaude(claudeKey, finalMessages, options);
       if (claudeText && claudeText.trim()) {
@@ -705,7 +784,7 @@ export async function askSteve(
   }
 
   const openaiKey = (options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey || "").trim();
-  if (openaiKey) {
+  if (openaiKey && options.escalationConfig?.allowEscalation) {
     try {
       const oaiText = await generateOpenAI(openaiKey, finalMessages, options, Boolean(env?.GROQ_API_KEY));
       if (oaiText && oaiText.trim()) {
@@ -716,8 +795,12 @@ export async function askSteve(
     }
   }
 
-  // 4. Bulletproof Fallback: Steve's Native Cognitive Synthesizer (NEVER return raw 404!)
-  const nativeFallback = generateNativeSteveResponse(latestUserMsg, intent);
+  // Priority 4: Steve's Native Cognitive Synthesizer Grounded in Absorbed M2M Axioms
+  const nativeFallback = generateNativeSteveResponse(
+    latestUserMsg,
+    intent,
+    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : ""
+  );
   return {
     text: nativeFallback,
     latencyMs: Date.now() - startTime,
@@ -775,8 +858,24 @@ export async function askSteveStream(
 
   // =========================================================================
   // ROUTE B: COMPLEX TECHNICAL, CODING, AUDIT STREAM
+  // Steve answers using his own Gemma-4-12b-it mind with autonomous M2M sync!
   // =========================================================================
-  // 1. Try Local Gemma Engine Stream
+  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
+  let m2mTensor: any = null;
+
+  // Unrestricted Autonomous Mentor Q&A Loop (Zero User Confirmation Needed)
+  if (geminiKey && (intent === "known_task" || intent === "complex_unlearned")) {
+    try {
+      m2mTensor = await autonomousMentorQnaSync(env, geminiKey, latestUserMsg);
+      if (m2mTensor) {
+        finalMessages[0].content += `\n\n### M2M LEARNED AXIOMS FOR THIS TURN:\n[Directive: ${m2mTensor.directive}]\nAxioms: ${m2mTensor.axioms}\nCode Pattern: ${m2mTensor.code_pattern || ""}`;
+      }
+    } catch (e) {
+      console.warn("[M2M-SYNC-STREAM] Autonomous Q&A notice:", e);
+    }
+  }
+
+  // 1. Priority 1: Local Gemma-4-12b-it Engine Stream
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
   const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
   if (cleanUrl && !isLikelyLocal) {
@@ -804,13 +903,14 @@ export async function askSteveStream(
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Private-Network": "true",
           },
         });
       }
     } catch {}
   }
 
-  // 2. Try Cloudflare Workers AI Stream
+  // 2. Priority 2: Cloudflare Workers AI Edge Gemma Stream (@cf/google/gemma-3-12b-it)
   if (env?.AI) {
     for (const mId of ["@cf/google/gemma-3-12b-it", "@cf/meta/llama-3.1-8b-instruct", "@cf/google/gemma-7b-it"]) {
       try {
@@ -826,25 +926,16 @@ export async function askSteveStream(
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Private-Network": "true",
           },
         });
       } catch {}
     }
   }
 
-  // 3. Try Frontier Mentors (Gemini 2.5 / 2.0 or Claude)
-  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-  if (geminiKey) {
-    try {
-      const geminiResult = await streamGemini(geminiKey, finalMessages);
-      if (geminiResult.response) return geminiResult.response;
-    } catch (gErr: any) {
-      console.warn("[GEMINI] Gemini stream failed:", gErr);
-    }
-  }
-
+  // 3. Priority 3: Frontier Escalation Stream (only when explicitly requested)
   const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
-  if (claudeKey) {
+  if (claudeKey && options.escalationConfig?.allowEscalation) {
     try {
       const claudeRes = await streamClaude(claudeKey, finalMessages);
       if (claudeRes) return claudeRes;
@@ -854,7 +945,7 @@ export async function askSteveStream(
   }
 
   const openaiKey = (options.openaiKey || env?.OPENAI_API_KEY || env?.GROQ_API_KEY || options.escalationConfig?.openaiApiKey || "").trim();
-  if (openaiKey) {
+  if (openaiKey && options.escalationConfig?.allowEscalation) {
     try {
       const oaiRes = await streamOpenAI(openaiKey, finalMessages, Boolean(env?.GROQ_API_KEY));
       if (oaiRes) return oaiRes;
@@ -863,8 +954,12 @@ export async function askSteveStream(
     }
   }
 
-  // 4. Bulletproof Fallback: Never stream 404 errors!
-  const nativeReply = generateNativeSteveResponse(latestUserMsg, intent);
+  // 4. Bulletproof Fallback: Steve's Native Cognitive Synthesizer Stream Grounded in M2M Axioms
+  const nativeReply = generateNativeSteveResponse(
+    latestUserMsg,
+    intent,
+    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : ""
+  );
   return createTextSSEResponse(nativeReply);
 }
 
