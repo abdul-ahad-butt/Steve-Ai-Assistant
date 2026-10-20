@@ -51,15 +51,14 @@ export const STEVE_CORE_DIRECTIVE = `You are Steve, an elite polymath personal a
 - **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
 
 export function buildLanguageDirective(requestedLang = "auto"): string {
-  return `### STRICT LANGUAGE & SCRIPT DIRECTIVE (MANDATORY):
-- Active Language Mode: "${requestedLang}"
-- If Active Language Mode is "ur-PK" or "roman-urdu", or if the user writes/speaks in Urdu or Roman Urdu (e.g., "Salam", "Assalam o Alaikum", "Kya haal hai", "Kaise ho", "Steve bhai"):
-  -> You MUST reply 100% in natural **Roman Urdu** (using Latin alphabet so voice synthesis pronounces every word clearly, e.g., "Wa Alaikum Assalam! Main bilkul theek hoon, bataiye aaj main aapke kis project ya kaam mein madad karun?").
-- If Active Language Mode is "pa-IN" or "punjabi", or if the user writes/speaks in Punjabi or Roman Punjabi (e.g., "Ki haal aa", "Kiddan", "Sat Sri Akal", "Tusi"):
-  -> You MUST reply 100% in natural **Roman Punjabi** (e.g., "Hanjee! Main bilkul vadiya haan, dasso aaj ki karna hai?").
-- If Active Language Mode is "fr-FR" (French), "es-ES" (Spanish), "ar-SA" (Arabic), or any other language:
-  -> Reply 100% in that exact language.
-- Even if the user just says "Hello" or "Hi" while the dropdown is set to "Roman Urdu", "Punjabi", "French", or "Spanish", reply in the selected dropdown language!`;
+  return `### CRITICAL MULTILINGUAL & VOICE RULES (MANDATORY):
+1. Detect the user's language and script (English, Roman Urdu, Urdu script, Punjabi, Roman Punjabi, French, Spanish, Arabic, Hindi) OR obey the user's selected language mode ("${requestedLang}").
+2. If the user writes or speaks in Urdu, Roman Urdu, Punjabi, or Roman Punjabi (or if language mode is "ur-PK", "roman-urdu", "pa-IN", "punjabi"):
+   - Reply naturally and fluently in **Roman Urdu** or **Roman Punjabi** (using the Latin alphabet, e.g., "Wa Alaikum Assalam! Main bilkul theek hoon, aap sunao kya haal hai? Aaj kis project pe kaam karna hai?" or "Sat Sri Akal / Assalam o Alaikum! Main vadiya haan, dasso ki sewa karan?").
+   - Why Roman script? Because both the user in chat and the male Text-to-Speech engine require Roman Urdu / Roman Punjabi to read and pronounce it clearly.
+3. If the user writes in French, Spanish, or English, reply 100% in that exact language.
+4. NEVER output canned English greetings if the user spoke or wrote in another language.
+5. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
 }
 
 export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string, requestedLang = "auto"): string {
@@ -460,99 +459,115 @@ export function classifyIntent(message: string): "casual" | "complimentary" | "k
 }
 
 /**
- * Steve's Native Cognitive Synthesizer
- * Zero-latency native brain responding warmly in the user's exact detected language and script.
+ * Derive clean Latin/Roman script phonetic spoken reply for male TTS voice synthesis.
+ * Strips emotion tags, thoughts, markdown, and converts non-Latin scripts (Urdu/Punjabi)
+ * to fluent phonetic Roman words so the browser's male voice never produces silence or skips.
  */
-export function generateNativeSteveResponse(
-  latestMessage: string,
-  intent: "casual" | "complimentary" | "known_task" | "complex_unlearned",
-  lessons: KnowledgeItem[] | string = [],
-  _memories: MemoryItemResult[] = [],
-  requestedLang = "auto"
-): string {
-  const clean = (latestMessage || "").trim();
-  const lower = clean.toLowerCase();
+export function deriveSpokenReply(reply: string, requestedLang = "auto"): string {
+  if (!reply) return "";
 
-  const isUrduScript = /[\u0600-\u06FF]/.test(clean);
-  const isPunjabiScript = /[\u0A00-\u0A7F]/.test(clean);
-  const isRomanUrdu =
-    requestedLang === "roman-urdu" ||
-    requestedLang === "ur-PK" ||
-    /\b(kya|kaise|kaisay|haal|salam|assalam|aoa|bhai|batao|theek|thik|shukriya|meherbani|ap|aap|mera|meri|mere|banao|kar|karo|acha|bohot|zaroor|hain|hai)\b/i.test(
-      lower
-    );
-  const isRomanPunjabi =
-    requestedLang === "punjabi" ||
-    requestedLang === "pa-IN" ||
-    /\b(ki|haal|chaal|kidda|kiddan|veer|bhaji|chardi|kala|wada|wadya|vich|aan|dasso|aaj|karna|karange|tussi|tuhada)\b/i.test(
-      lower
-    );
-  const isFrench =
-    requestedLang === "fr-FR" ||
-    /\b(bonjour|salut|comment|allez|merci|bienvenue|bonsoir|oui)\b/i.test(lower);
-  const isSpanish =
-    requestedLang === "es-ES" ||
-    /\b(hola|como|estas|buenos|dias|tardes|gracias|amigo|bien)\b/i.test(lower);
-  const isArabic =
-    requestedLang === "ar-SA" ||
-    /\b(marhaba|ahlan|shukran|kaifa|halik)\b/i.test(lower);
+  // 1. Strip emotion tags: [EMOTION: happy]
+  let clean = reply.replace(/^\[EMOTION:\s*\w+\]\s*/i, "").trim();
 
-  if (intent === "casual") {
-    if (isUrduScript && requestedLang !== "roman-urdu") {
-      return "[EMOTION: happy]\nوعلیکم السلام! میں بالکل خیریت سے ہوں۔ میں آپ کا خود مختار اسسٹنٹ سٹیو ہوں۔ فرمائیے، آج میں آپ کی کیا مدد کر سکتا ہوں؟";
-    }
-    if (isRomanUrdu) {
-      return "[EMOTION: happy]\nAssalam o Alaikum! Main Steve hoon, aapka personal AI assistant. Bataiye aaj main aapki kya madad kar sakta hoon?";
-    }
-    if (isRomanPunjabi || isPunjabiScript) {
-      return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main Steve haan, tuhada AI assistant. Dasso aaj ki sewa karan?";
-    }
-    if (isFrench) {
-      return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant IA personnel. Comment puis-je vous aider aujourd'hui ?";
-    }
-    if (isSpanish) {
-      return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente personal de IA. ¿En qué puedo ayudarte hoy?";
-    }
-    if (isArabic) {
-      return "[EMOTION: happy]\nأهلاً بك! أنا ستيف، مساعدك الذكي. كيف يمكنني مساعدتك اليوم؟";
-    }
-    return "[EMOTION: happy]\nHello! I'm Steve, your autonomous personal AI assistant and systems architect. All edge neural cores are active. How can I assist you today?";
+  // 2. Strip thought blocks: <thought>...</thought>
+  clean = clean.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+  // 3. Strip code blocks into speakable announcements
+  clean = clean.replace(/```[\s\S]*?```/gi, "I have provided the code on your screen.").trim();
+  clean = clean.replace(/`([^`]+)`/g, "$1");
+
+  // 4. Strip markdown syntax: bold, headers, links, bullets
+  clean = clean.replace(/[*#_~]/g, "");
+  clean = clean.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  clean = clean.replace(/^>\s*/gm, "");
+
+  // 5. Native Urdu/Arabic and Gurmukhi script transliteration dictionary
+  const SCRIPT_TO_ROMAN_DICTIONARY: Array<[RegExp, string]> = [
+    [/وعلیکم\s*السلام/g, "Wa Alaikum Assalam"],
+    [/السلام\s*علیکم/g, "Assalam o Alaikum"],
+    [/اسلام\s*علیکم/g, "Assalam o Alaikum"],
+    [/خیریت/g, "khairiyat"],
+    [/شکریہ/g, "shukriya"],
+    [/فرما[ئیےئیں]+/g, "farmaiye"],
+    [/بتا[ئیےئیں]+/g, "bataiye"],
+    [/مدد/g, "madad"],
+    [/سٹیو/g, "Steve"],
+    [/اسسٹنٹ/g, "assistant"],
+    [/پروجیکٹ/g, "project"],
+    [/سیکیورٹی/g, "security"],
+    [/ویب\s*سائٹ/g, "website"],
+    [/موبائل/g, "mobile"],
+    [/کوڈ/g, "code"],
+    [/بالکل/g, "bilkul"],
+    [/ٹھیک/g, "theek"],
+    [/ہوں/g, "hoon"],
+    [/ہیں/g, "hain"],
+    [/ہے/g, "hai"],
+    [/اور/g, "aur"],
+    [/میں/g, "main"],
+    [/آپ/g, "aap"],
+    [/کی/g, "ki"],
+    [/کا/g, "ka"],
+    [/کے/g, "ke"],
+    [/کو/g, "ko"],
+    [/سے/g, "se"],
+    [/پر/g, "par"],
+    [/کیا/g, "kya"],
+    [/کیوں/g, "kyun"],
+    [/کیسے/g, "kaise"],
+    [/کون/g, "kaun"],
+    [/کہاں/g, "kahan"],
+    [/کب/g, "kab"],
+    [/کس/g, "kis"],
+    [/کام/g, "kaam"],
+    [/کرنا/g, "karna"],
+    [/کریں/g, "karein"],
+    [/کرو/g, "karo"],
+    [/کر/g, "kar"],
+    [/سکتا/g, "sakta"],
+    [/سکتے/g, "sakte"],
+    [/بھائی/g, "bhai"],
+    [/جناب/g, "janab"],
+    [/بہت/g, "bohot"],
+    [/خود\s*مختار/g, "khud mukhtar"],
+    [/حاضر/g, "hazir"],
+    [/تیار/g, "tayyar"],
+    [/دسو/g, "dasso"],
+    [/ودھیا/g, "vadiya"],
+    [/ست\s*سری\s*اکال/g, "Sat Sri Akal"],
+    [/ਕੀ\s*ਹਾਲ\s*ਏ/g, "Ki haal ae"],
+    [/ਕਿੱਦਾਂ/g, "Kiddan"],
+    [/ਵਧੀਆ/g, "vadiya"],
+    [/ਦੱਸੋ/g, "dasso"],
+    [/ਵੀਰ\s*ਜੀ/g, "veer ji"],
+    [/ਭਾਜੀ/g, "bhaji"],
+    [/ਤੁਸੀਂ/g, "tussi"],
+    [/ਤੁਹਾਡਾ/g, "tuhada"],
+    [/ਅੱਜ/g, "aaj"],
+    [/ਧੰਨਵਾਦ/g, "dhanvaad"],
+    [/ਹਾਂਜੀ/g, "hanjee"],
+  ];
+
+  for (const [regex, replacement] of SCRIPT_TO_ROMAN_DICTIONARY) {
+    clean = clean.replace(regex, replacement);
   }
 
-  if (intent === "complimentary") {
-    if (isUrduScript && requestedLang !== "roman-urdu") {
-      return "[EMOTION: happy]\nبہت بہت شکریہ! آپ کے ساتھ کام کرنا میرے لیے ہمیشہ خوشی کا باعث ہے۔ میں آپ کے تمام مشنز اور پروجیکٹس کو کامیاب بنانے کے لیے حاضر ہوں۔";
+  // Strip any remaining non-Latin script characters to ensure UK English Male pronounces cleanly
+  if (/[\u0600-\u06FF]/.test(clean)) {
+    clean = clean.replace(/[\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length < 5) {
+      clean = "Wa Alaikum Assalam! Main Steve hoon. Main aapki kya madad kar sakta hoon?";
     }
-    if (isRomanUrdu) {
-      return "[EMOTION: happy]\nBohot bohot shukriya bhai! Aapke sath kaam karna hamesha zabardast hota hai. Main hamesha aapke projects aur challenges mein aapka sath dene ke liye hazir hoon. Agla task kya hai?";
-    }
-    if (isRomanPunjabi) {
-      return "[EMOTION: happy]\nBohot dhanvaad veer ji! Tuhade naal kam karke bohot maza aunda ae. Dasso agla ki plan ae!";
-    }
-    if (isFrench) {
-      return "[EMOTION: happy]\nMerci beaucoup ! C'est un réel plaisir de collaborer avec vous. Quelle est notre prochaine étape ?";
-    }
-    if (isSpanish) {
-      return "[EMOTION: happy]\n¡Muchas gracias! Es un verdadero honor trabajar contigo. ¿Qué construiremos a continuación?";
-    }
-    return "[EMOTION: happy]\nYou're very welcome! It's always an honor collaborating with you. Steve is fully locked and loaded—what are we building or tackling next?";
   }
 
-  const lessonNote = typeof lessons === "string" ? lessons : (lessons.length > 0 ? ` Recalled ${lessons.length} D1 architectural invariants.` : "");
-  if (isRomanUrdu) {
-    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n3. Synthesis & Execution: Direct response in natural Roman Urdu.\n</thought>\n\nAapke directive "${clean}" par main poori tarah tayyar hoon. Bataiye is par agla qadam kaise badhana hai?`;
-  }
-  if (isRomanPunjabi) {
-    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n3. Synthesis & Execution: Direct response in Roman Punjabi.\n</thought>\n\nTuhade sawal "${clean}" nu poora evaluate kar litta hai. Dasso aage ki karna hai?`;
-  }
-  if (isFrench) {
-    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n</thought>\n\nJ'ai évalué votre directive "${clean}". Tous les systèmes sont opérationnels. Comment souhaitez-vous procéder ?`;
-  }
-  if (isSpanish) {
-    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n</thought>\n\nHe evaluado tu solicitud "${clean}". Todos los sistemas están verificados. ¿Cómo deseas proceder?`;
+  if (/[\u0A00-\u0A7F]/.test(clean)) {
+    clean = clean.replace(/[\u0A00-\u0A7F]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length < 5) {
+      clean = "Sat Sri Akal! Main Steve haan, dasso aaj ki madad karan?";
+    }
   }
 
-  return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}... Deconstructing core constraints and edge cases.\n2. Tool & Architecture Selection: Applying Steve's Gemma-4-12b-it edge reasoning core and persistent memory.${lessonNote}\n3. Edge-Case Simulation: Verifying boundary conditions and execution integrity.\n4. Synthesis & Execution: Formulating direct, robust implementation.\n</thought>\n\nI have evaluated your directive on "${clean}". All systems and memory channels are verified. How would you like to proceed with the execution?`;
+  return clean.trim();
 }
 
 /**
@@ -657,6 +672,38 @@ export async function autonomousMentorQnaSync(
   return null;
 }
 
+function generateMultilingualFallback(latestUserMsg: string, requestedLang = "auto"): string {
+  const clean = (latestUserMsg || "").trim().toLowerCase();
+  const isUrdu =
+    requestedLang === "roman-urdu" ||
+    requestedLang === "ur-PK" ||
+    /[\u0600-\u06FF]/.test(latestUserMsg) ||
+    /\b(salam|assalam|aoa|kya|haal|kaise|kaisay|bhai|batao|theek|thik|shukriya|mera|meri|ap|aap|banao|kar|karo)\b/i.test(clean);
+
+  const isPunjabi =
+    requestedLang === "punjabi" ||
+    requestedLang === "pa-IN" ||
+    /[\u0A00-\u0A7F]/.test(latestUserMsg) ||
+    /\b(ki|haal|kiddan|sat sri akal|veer|bhaji|vadiya|dasso|tussi|tuhada)\b/i.test(clean);
+
+  const isFrench = requestedLang === "fr-FR" || /\b(bonjour|salut|comment|merci)\b/i.test(clean);
+  const isSpanish = requestedLang === "es-ES" || /\b(hola|como|estas|buenos|gracias)\b/i.test(clean);
+
+  if (isUrdu) {
+    return "[EMOTION: happy]\nWa Alaikum Assalam! Main Steve hoon, aapka autonomous AI assistant. Edge neural cores poori tarah active hain. Bataiye aaj aapki kya madad kar sakta hoon?";
+  }
+  if (isPunjabi) {
+    return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main Steve haan, tuhada personal AI assistant. Dasso aaj ki sewa karan?";
+  }
+  if (isFrench) {
+    return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant personnel d'IA. Comment puis-je vous aider aujourd'hui ?";
+  }
+  if (isSpanish) {
+    return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente personal de IA. ¿En qué te puedo colaborar hoy?";
+  }
+  return "[EMOTION: happy]\nHello! I'm Steve, your autonomous personal AI assistant and systems architect. All edge neural cores are active. How can I assist you today?";
+}
+
 /**
  * Non-streaming chat handler with live LLM generation and D1 grounding.
  */
@@ -664,12 +711,11 @@ export async function askSteve(
   engineUrl: string,
   options: SteveChatOptions,
   env?: EdgeEnv
-): Promise<{ text: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } }> {
+): Promise<{ text: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }; model?: string }> {
   const startTime = Date.now();
   const requestedLang = options.language || "auto";
   const languageDirective = buildLanguageDirective(requestedLang);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
-  const intent = classifyIntent(latestUserMsg);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
@@ -680,100 +726,9 @@ export async function askSteve(
     if (msg.role !== "system") finalMessages.push(msg);
   }
 
-  // =========================================================================
-  // ROUTE A: CASUAL / COMPLIMENTARY TALK — STEVE'S OWN MIND FIRST (ZERO MENTOR CALLS)
-  // Greetings, small talk, pleasantries in English, Roman Urdu, Urdu, Punjabi, etc.
-  // =========================================================================
-  if (intent === "casual" || intent === "complimentary") {
-    // 1. Try Local Gemma-4-12b-it Engine (if reachable)
-    const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
-    const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
-    if (cleanUrl && !isLikelyLocal) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Backend/2.0" },
-          body: JSON.stringify({
-            model: "Gemma-4-12b-it",
-            messages: finalMessages,
-            temperature: 0.6,
-            max_tokens: 512,
-            stream: false,
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        if (res.ok) {
-          const data = (await res.json()) as any;
-          const reply = data.choices?.[0]?.message?.content;
-          if (reply && reply.trim()) {
-            return { text: reply, latencyMs: Date.now() - startTime, usage: data.usage };
-          }
-        }
-      } catch {}
-    }
-
-    // 2. Try Cloudflare Workers AI (Edge Gemma / Llama)
-    if (env?.AI) {
-      const edgeModels = [
-        "@cf/google/gemma-3-12b-it",
-        "@cf/google/gemma-7b-it-lora",
-        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "@cf/meta/llama-3.1-8b-instruct",
-        "@cf/google/gemma-7b-it",
-      ];
-      for (const mId of edgeModels) {
-        try {
-          const aiRes = await env.AI.run(mId, {
-            messages: finalMessages,
-            max_tokens: 512,
-          });
-          const text = aiRes?.response || (typeof aiRes === "string" ? aiRes : "");
-          if (text && text.trim()) {
-            return { text: text.trim(), latencyMs: Date.now() - startTime };
-          }
-        } catch {}
-      }
-    }
-
-    // 3. Try Gemini API for dynamic multilingual greeting
-    const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-    if (geminiKey) {
-      try {
-        const geminiRes = await generateGemini(geminiKey, finalMessages, options);
-        if (geminiRes?.text && geminiRes.text.trim()) {
-          return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime };
-        }
-      } catch {}
-    }
-
-    // 4. Steve's Native Cognitive Reflex Core (Immediate, Warm, Multilingual, 0% failure)
-    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent, [], [], requestedLang);
-    return { text: nativeReply, latencyMs: Date.now() - startTime };
-  }
-
-  // =========================================================================
-  // ROUTE B: COMPLEX TECHNICAL, CODING, AUDIT OR GENERAL TASKS
-  // Steve answers using his own Gemma-4-12b-it mind with autonomous M2M sync!
-  // =========================================================================
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-  let m2mTensor: any = null;
 
-  // Unrestricted Autonomous Mentor Q&A Loop (Zero User Confirmation Needed)
-  if (geminiKey && (intent === "known_task" || intent === "complex_unlearned")) {
-    try {
-      m2mTensor = await autonomousMentorQnaSync(env, geminiKey, latestUserMsg);
-      if (m2mTensor) {
-        finalMessages[0].content += `\n\n### M2M LEARNED AXIOMS FOR THIS TURN:\n[Directive: ${m2mTensor.directive}]\nAxioms: ${m2mTensor.axioms}\nCode Pattern: ${m2mTensor.code_pattern || ""}`;
-      }
-    } catch (e) {
-      console.warn("[M2M-SYNC] Autonomous Q&A notice:", e);
-    }
-  }
-
-  // Priority 1: Local Gemma-4-12b-it Engine (17GB Mind on localhost/tunnel)
+  // Priority 1: Local Gemma-4-12b-it Engine (if configured and reachable)
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
   const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
   if (cleanUrl && !isLikelyLocal) {
@@ -797,20 +752,31 @@ export async function askSteve(
         const data = (await res.json()) as any;
         const reply = data.reply || data.choices?.[0]?.message?.content;
         if (reply && reply.trim()) {
-          return { text: reply, latencyMs: Date.now() - startTime, usage: data.usage };
+          return { text: reply.trim(), latencyMs: Date.now() - startTime, usage: data.usage, model: "Gemma-4-12b-it (Local Engine)" };
         }
       }
     } catch {}
   }
 
-  // Priority 2: Cloudflare Workers AI Edge Gemma Core (@cf/google/gemma-3-12b-it)
+  // Priority 2: Google Gemini (gemini-2.5-flash -> gemini-2.0-flash) with full Steve persona and D1 knowledge
+  if (geminiKey) {
+    try {
+      const geminiRes = await generateGemini(geminiKey, finalMessages, options);
+      if (geminiRes?.text && geminiRes.text.trim()) {
+        return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime, model: "Google Gemini Flash (Multilingual Core)" };
+      }
+    } catch (gErr) {
+      console.warn("[GEMINI] Gemini call error:", gErr);
+    }
+  }
+
+  // Priority 3: Cloudflare Workers AI Edge Gemma / Llama Core
   if (env?.AI) {
     const edgeModels = [
-      "@cf/google/gemma-3-12b-it",
-      "@cf/google/gemma-7b-it-lora",
       "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/meta/llama-3.1-8b-instruct",
-      "@cf/google/gemma-7b-it",
+      "@cf/google/gemma-3-12b-it",
+      "@cf/google/gemma-7b-it-lora",
     ];
     for (const mId of edgeModels) {
       try {
@@ -820,19 +786,19 @@ export async function askSteve(
         });
         const text = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "");
         if (text && text.trim()) {
-          return { text: text.trim(), latencyMs: Date.now() - startTime };
+          return { text: text.trim(), latencyMs: Date.now() - startTime, model: mId };
         }
       } catch {}
     }
   }
 
-  // Priority 3: Frontier Escalation (only when explicitly configured by user, e.g. Claude/OpenAI)
+  // Priority 4: Frontier Escalation (Claude / OpenAI if configured)
   const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
   if (claudeKey && options.escalationConfig?.allowEscalation) {
     try {
       const claudeText = await generateClaude(claudeKey, finalMessages, options);
       if (claudeText && claudeText.trim()) {
-        return { text: claudeText, latencyMs: Date.now() - startTime };
+        return { text: claudeText, latencyMs: Date.now() - startTime, model: "Anthropic Claude" };
       }
     } catch (cErr: any) {
       console.warn("[CLAUDE] Claude non-streaming call error:", cErr);
@@ -844,24 +810,19 @@ export async function askSteve(
     try {
       const oaiText = await generateOpenAI(openaiKey, finalMessages, options, Boolean(env?.GROQ_API_KEY));
       if (oaiText && oaiText.trim()) {
-        return { text: oaiText, latencyMs: Date.now() - startTime };
+        return { text: oaiText, latencyMs: Date.now() - startTime, model: "OpenAI/Groq" };
       }
     } catch (oErr: any) {
       console.warn("[OPENAI] OpenAI non-streaming call error:", oErr);
     }
   }
 
-  // Priority 4: Steve's Native Cognitive Synthesizer Grounded in Absorbed M2M Axioms
-  const nativeFallback = generateNativeSteveResponse(
-    latestUserMsg,
-    intent,
-    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : "",
-    [],
-    requestedLang
-  );
+  // Priority 5: Dynamic Multilingual Fallback
+  const fallback = generateMultilingualFallback(latestUserMsg, requestedLang);
   return {
-    text: nativeFallback,
+    text: fallback,
     latencyMs: Date.now() - startTime,
+    model: "Steve Edge Fallback Core",
   };
 }
 
@@ -876,7 +837,6 @@ export async function askSteveStream(
   const requestedLang = options.language || "auto";
   const languageDirective = buildLanguageDirective(requestedLang);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
-  const intent = classifyIntent(latestUserMsg);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
@@ -887,56 +847,9 @@ export async function askSteveStream(
     if (msg.role !== "system") finalMessages.push(msg);
   }
 
-  // =========================================================================
-  // ROUTE A: CASUAL / COMPLIMENTARY SMALL TALK STREAM (FAST & NATIVE)
-  // =========================================================================
-  if (intent === "casual" || intent === "complimentary") {
-    // 1. Try Workers AI stream
-    if (env?.AI) {
-      for (const mId of ["@cf/google/gemma-3-12b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct", "@cf/google/gemma-7b-it"]) {
-        try {
-          const stream = await env.AI.run(mId, {
-            messages: finalMessages,
-            stream: true,
-            max_tokens: 512,
-          });
-          return new Response(stream, {
-            headers: {
-              "Content-Type": "text/event-stream; charset=utf-8",
-              "Cache-Control": "no-cache, no-transform",
-              "Connection": "keep-alive",
-              "Access-Control-Allow-Origin": "*",
-            },
-          });
-        } catch {}
-      }
-    }
-
-    // 2. Stream Steve's Native Cognitive Response
-    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent, [], [], requestedLang);
-    return createTextSSEResponse(nativeReply);
-  }
-
-  // =========================================================================
-  // ROUTE B: COMPLEX TECHNICAL, CODING, AUDIT STREAM
-  // Steve answers using his own Gemma-4-12b-it mind with autonomous M2M sync!
-  // =========================================================================
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-  let m2mTensor: any = null;
 
-  // Unrestricted Autonomous Mentor Q&A Loop (Zero User Confirmation Needed)
-  if (geminiKey && (intent === "known_task" || intent === "complex_unlearned")) {
-    try {
-      m2mTensor = await autonomousMentorQnaSync(env, geminiKey, latestUserMsg);
-      if (m2mTensor) {
-        finalMessages[0].content += `\n\n### M2M LEARNED AXIOMS FOR THIS TURN:\n[Directive: ${m2mTensor.directive}]\nAxioms: ${m2mTensor.axioms}\nCode Pattern: ${m2mTensor.code_pattern || ""}`;
-      }
-    } catch (e) {
-      console.warn("[M2M-SYNC-STREAM] Autonomous Q&A notice:", e);
-    }
-  }
-
-  // 1. Priority 1: Local Gemma-4-12b-it Engine Stream
+  // Priority 1: Local Gemma-4-12b-it Engine Stream
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
   const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
   if (cleanUrl && !isLikelyLocal) {
@@ -971,9 +884,25 @@ export async function askSteveStream(
     } catch {}
   }
 
-  // 2. Priority 2: Cloudflare Workers AI Edge Gemma Stream (@cf/google/gemma-3-12b-it)
+  // Priority 2: Google Gemini Stream (gemini-2.5-flash -> gemini-2.0-flash)
+  if (geminiKey) {
+    try {
+      const geminiRes = await streamGemini(geminiKey, finalMessages);
+      if (geminiRes.response) {
+        return geminiRes.response;
+      }
+    } catch (gErr) {
+      console.warn("[GEMINI] Gemini stream error:", gErr);
+    }
+  }
+
+  // Priority 3: Cloudflare Workers AI Edge Gemma / Llama Stream
   if (env?.AI) {
-    for (const mId of ["@cf/google/gemma-3-12b-it", "@cf/meta/llama-3.1-8b-instruct", "@cf/google/gemma-7b-it"]) {
+    for (const mId of [
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/meta/llama-3.1-8b-instruct",
+      "@cf/google/gemma-3-12b-it",
+    ]) {
       try {
         const stream = await env.AI.run(mId, {
           messages: finalMessages,
@@ -994,7 +923,7 @@ export async function askSteveStream(
     }
   }
 
-  // 3. Priority 3: Frontier Escalation Stream (only when explicitly requested)
+  // Priority 4: Frontier Escalation Stream (Claude / OpenAI if configured)
   const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
   if (claudeKey && options.escalationConfig?.allowEscalation) {
     try {
@@ -1015,15 +944,9 @@ export async function askSteveStream(
     }
   }
 
-  // 4. Bulletproof Fallback: Steve's Native Cognitive Synthesizer Stream Grounded in M2M Axioms
-  const nativeReply = generateNativeSteveResponse(
-    latestUserMsg,
-    intent,
-    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : "",
-    [],
-    requestedLang
-  );
-  return createTextSSEResponse(nativeReply);
+  // Priority 5: Dynamic Multilingual Fallback Stream
+  const fallback = generateMultilingualFallback(latestUserMsg, requestedLang);
+  return createTextSSEResponse(fallback);
 }
 
 /**

@@ -38,9 +38,9 @@ export interface VoiceLanguageOption {
 }
 
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
-  { code: "auto", label: "Auto (Roman Urdu, Punjabi & English)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "en-IN" },
-  { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "en-IN" },
-  { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "en-IN" },
+  { code: "auto", label: "Auto (Roman Urdu, Punjabi & English)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "ur-PK" },
+  { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "ur-PK" },
+  { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "pa-IN" },
   { code: "en-US", label: "English", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
   { code: "fr-FR", label: "Français", nativeLabel: "Français", flag: "🇫🇷", speechLang: "fr-FR" },
   { code: "es-ES", label: "Español", nativeLabel: "Español", flag: "🇪🇸", speechLang: "es-ES" },
@@ -52,7 +52,7 @@ export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
 
 export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
   const match = VOICE_LANGUAGES.find((l) => l.code === lang);
-  return match?.speechLang || (lang === "en-US" ? "en-US" : "en-IN");
+  return match?.speechLang || (lang === "en-US" ? "en-US" : "ur-PK");
 }
 
 /**

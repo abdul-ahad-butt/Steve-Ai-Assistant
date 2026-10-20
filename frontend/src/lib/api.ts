@@ -48,6 +48,8 @@ export type SteveEmotion = "happy" | "focused" | "empathetic" | "excited" | "vig
 
 export interface ChatResponse {
   reply: string;
+  spokenReply?: string;
+  detectedLanguage?: string;
   emotion?: SteveEmotion;
   recalledLessons?: LessonItem[] | number;
   lessonCount?: number;
@@ -264,8 +266,33 @@ export const api = {
     return false;
   },
 
-  async syncQnAToLocalVault(_tensor: any): Promise<void> {
-    // M2M Q&A tensors are persisted directly to D1 lessons & memories by the Cloudflare Worker
+  async transcribeVoice(
+    audioBase64: string,
+    mimeType = "audio/webm",
+    language = "auto"
+  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion }> {
+    const keys = getActiveApiKeys();
+    const geminiKey = keys.gemini;
+
+    const token = this.getToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-gemini-key": geminiKey,
+    };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    return this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion }>("/api/voice/transcribe", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        audioBase64,
+        mimeType,
+        language,
+        geminiKey,
+      }),
+    });
   },
 
   async sendChatMessage(

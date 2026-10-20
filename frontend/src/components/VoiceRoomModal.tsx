@@ -64,6 +64,8 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const animFrameRef = useRef<number | null>(null);
 
   // Keep refs in sync with state for event callbacks
@@ -136,6 +138,33 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         const source = ctx.createMediaStreamSource(stream);
         source.connect(analyser);
 
+        // Initialize MediaRecorder for multimodal voice transcribe endpoint
+        try {
+          if (typeof MediaRecorder !== "undefined") {
+            let mimeType = "audio/webm;codecs=opus";
+            if (!MediaRecorder.isTypeSupported(mimeType)) {
+              mimeType = MediaRecorder.isTypeSupported("audio/webm")
+                ? "audio/webm"
+                : MediaRecorder.isTypeSupported("audio/mp4")
+                ? "audio/mp4"
+                : "";
+            }
+            const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+            recorder.ondataavailable = (e) => {
+              if (e.data && e.data.size > 0) {
+                audioChunksRef.current.push(e.data);
+                if (audioChunksRef.current.length > 50) {
+                  audioChunksRef.current = audioChunksRef.current.slice(-35);
+                }
+              }
+            };
+            recorder.start(250);
+            mediaRecorderRef.current = recorder;
+          }
+        } catch (recErr) {
+          console.warn("[VOICE ROOM] MediaRecorder initialization:", recErr);
+        }
+
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
         const updateLevel = () => {
           if (!isSubscribed) return;
@@ -158,6 +187,13 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     return () => {
       isSubscribed = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      mediaRecorderRef.current = null;
+      audioChunksRef.current = [];
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -167,32 +203,56 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
   }, [isOpen]);
 
+  const getRecordedAudioBase64 = async (): Promise<{ base64: string; mimeType: string } | null> => {
+    if (!audioChunksRef.current || audioChunksRef.current.length === 0) return null;
+    const mimeType = mediaRecorderRef.current?.mimeType || "audio/webm";
+    const blob = new Blob(audioChunksRef.current, { type: mimeType });
+    if (blob.size < 500) return null;
+
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const dataUrl = reader.result as string;
+        const base64 = dataUrl.split(",")[1] || "";
+        resolve({ base64, mimeType });
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  };
+
   const isFillerNoise = (text: string): boolean => {
     const clean = text.trim().toLowerCase().replace(/[.,!?;:]/g, "");
     return clean.length < 3 || /^(uh|um|ah|hmm|er|oh|hey|huh|mhm|mm)$/i.test(clean);
   };
 
   /**
-   * Dispatches speech prompt to Steve's API engine and speaks answer.
+   * Dispatches speech prompt or recorded audio to Steve's API engine and speaks answer.
    */
   const dispatchPromptToSteve = useCallback(
     async (promptText: string) => {
-      const trimmed = promptText.trim();
-      // Noise Gate: Ignore accidental filler noises or very short inputs
-      if (!trimmed || isFillerNoise(trimmed)) {
-        setLiveTranscript("");
-        return;
-      }
+      const trimmed = (promptText || "").trim();
 
-      // 1. Pause microphone & silence timer immediately while processing & speaking
+      // Clear silence timer immediately while processing
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
       }
 
+      // Check if we have audio recorded or if promptText is meaningful
+      const audioData = await getRecordedAudioBase64();
+
+      // If no audio and text is purely empty or 1-2 char noise, ignore
+      if (!audioData && (!trimmed || isFillerNoise(trimmed))) {
+        setLiveTranscript("");
+        return;
+      }
+
       setCallStatus("thinking");
       setLiveTranscript("");
-      setLastUserSpeech(trimmed);
+      if (trimmed) {
+        setLastUserSpeech(trimmed);
+      }
 
       if (recognitionRef.current) {
         try {
@@ -200,122 +260,120 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         } catch {}
       }
 
-      try {
-        const history: ChatMessage[] = [
-          {
-            role: "system",
-            content:
-              systemPrompt ||
-              "You are Steve, an elite AI systems engineer and cybersecurity strategist. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation.",
-          },
-          {
-            role: "user",
-            content: trimmed,
-          },
-        ];
+      let answered = false;
+      let userPromptToDisplay = trimmed;
+      let finalReply = "";
+      let finalSpoken = "";
 
-        // Call /api/chat with selected language mode
-        const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512, undefined, voiceLang);
-        let rawAnswer = response.reply || "Operational checks confirmed. Ready for your directive.";
+      // 1. Try Direct Multimodal Audio Endpoint (/api/voice/transcribe) if audio is captured
+      // and language is auto/Urdu/Punjabi or webkit transcript is suspiciously short (e.g. "Get")
+      const isShortMismatch = !trimmed || trimmed.length <= 4 || /^(get|got|the|cut|good|cat|god|it|at|hi|hey|a|an)$/i.test(trimmed);
+      const isMultilingualMode = voiceLang === "auto" || voiceLang === "roman-urdu" || voiceLang === "punjabi" || voiceLang === "ur-PK" || voiceLang === "pa-IN";
 
-        // Safeguard: Never vocalize raw API errors or warnings
-        if (rawAnswer.startsWith("⚠️") || rawAnswer.includes("Error [404]") || rawAnswer.includes("not found for API version")) {
-          const lowerUser = trimmed.toLowerCase();
-          if (voiceLang === "roman-urdu" || voiceLang === "ur-PK" || lowerUser.includes("salam") || lowerUser.includes("kya haal") || lowerUser.includes("kaise")) {
-            rawAnswer = "Assalam o Alaikum! Main theek hoon bhai. Steve aapke sath online hai. Bataiye aaj kya karna hai?";
-          } else if (voiceLang === "punjabi" || voiceLang === "pa-IN" || lowerUser.includes("ki haal") || lowerUser.includes("kidda")) {
-            rawAnswer = "Sat Sri Akal / Assalam o Alaikum! Main Steve haan, wadiya haal chaal veer ji! Dasso aaj ki karna ae?";
-          } else if (voiceLang === "fr-FR" || lowerUser.includes("bonjour")) {
-            rawAnswer = "Bonjour ! Je suis Steve, votre assistant personnel. Comment puis-je vous aider aujourd'hui ?";
-          } else if (voiceLang === "es-ES" || lowerUser.includes("hola")) {
-            rawAnswer = "¡Hola! Soy Steve, tu asistente personal. ¿En qué puedo ayudarte hoy?";
-          } else {
-            rawAnswer = "Hello! Steve is online, active, and ready. How can I help you today?";
+      if (audioData && (isShortMismatch || isMultilingualMode)) {
+        try {
+          const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
+          if (transcribeRes && transcribeRes.reply) {
+            userPromptToDisplay = transcribeRes.transcript || trimmed || "Voice query";
+            finalReply = transcribeRes.reply;
+            finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
+            answered = true;
           }
+        } catch (tErr) {
+          console.warn("[VOICE ROOM] Multimodal transcribe fallback notice:", tErr);
         }
-
-        // Clean out emotion tags, thought tags, and markdown code blocks
-        const cleanAnswer =
-          rawAnswer
-            .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
-            .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-            .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
-            .trim() ||
-          (voiceLang === "roman-urdu" || voiceLang === "ur-PK"
-            ? "Assalam o Alaikum! Main Steve hoon, sun raha hoon. Bataiye kya hukum hai?"
-            : voiceLang === "punjabi" || voiceLang === "pa-IN"
-            ? "Hanjee veer ji, main sun reha haan. Dasso ki sewa karan?"
-            : voiceLang === "fr-FR"
-            ? "Bonjour ! Je suis Steve, je vous écoute. Comment puis-je vous aider ?"
-            : voiceLang === "es-ES"
-            ? "¡Hola! Soy Steve, te escucho. ¿En qué puedo ayudarte?"
-            : "Steve is active and listening. What would you like to discuss?");
-
-        setSteveReplyText(cleanAnswer);
-        setCallStatus("speaking");
-
-        // Notify parent ChatView so conversation history retains the voice call
-        if (onMessageLogged) {
-          onMessageLogged(trimmed, cleanAnswer);
-        }
-
-        // 2. Speak response; restart listening ONLY after Steve finishes vocalizing
-        speakAsSteve(
-          cleanAnswer,
-          () => {
-            setCallStatus("speaking");
-          },
-          () => {
-            // Finished speaking: resume listening ONLY after Steve finishes
-            setCallStatus("listening");
-            if (!isMutedRef.current && recognitionRef.current) {
-              setTimeout(() => {
-                if (callStatusRef.current === "listening" && !isMutedRef.current) {
-                  try {
-                    recognitionRef.current.start();
-                  } catch {}
-                }
-              }, 120);
-            }
-          },
-          voiceProfile,
-          undefined,
-          voiceLang
-        );
-      } catch (err: any) {
-        console.error("[VOICE ROOM] Speech query error:", err);
-        const errMsg =
-          voiceLang === "roman-urdu" || voiceLang === "ur-PK"
-            ? "Assalam o Alaikum! Main Steve hoon, hazir hoon. Bataiye aaj kya madad kar sakta hoon?"
-            : voiceLang === "punjabi" || voiceLang === "pa-IN"
-            ? "Sat Sri Akal veer ji! Main poori tarah tayyar aan, dasso ki madad karan?"
-            : voiceLang === "fr-FR"
-            ? "Bonjour ! Je suis là et à votre disposition. Que puis-je faire pour vous ?"
-            : voiceLang === "es-ES"
-            ? "¡Hola! Estoy listo. ¿En qué te puedo ayudar hoy?"
-            : "Steve is right here and ready. How can I assist you today?";
-        setSteveReplyText(errMsg);
-        setCallStatus("speaking");
-        speakAsSteve(
-          errMsg,
-          () => setCallStatus("speaking"),
-          () => {
-            setCallStatus("listening");
-            if (!isMutedRef.current && recognitionRef.current) {
-              setTimeout(() => {
-                if (callStatusRef.current === "listening" && !isMutedRef.current) {
-                  try {
-                    recognitionRef.current.start();
-                  } catch {}
-                }
-              }, 120);
-            }
-          },
-          voiceProfile,
-          undefined,
-          voiceLang
-        );
       }
+
+      // 2. If not answered via audio endpoint, call /api/chat with recognized text
+      if (!answered) {
+        const textToQuery = trimmed || "Hello Steve";
+        userPromptToDisplay = textToQuery;
+        try {
+          const history: ChatMessage[] = [
+            {
+              role: "system",
+              content:
+                systemPrompt ||
+                "You are Steve, an elite AI systems engineer and cybersecurity strategist. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation.",
+            },
+            {
+              role: "user",
+              content: textToQuery,
+            },
+          ];
+
+          const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512, undefined, voiceLang);
+          finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
+          finalSpoken = response.spokenReply || finalReply;
+          answered = true;
+        } catch (chatErr) {
+          console.error("[VOICE ROOM] Chat fallback error:", chatErr);
+        }
+      }
+
+      // Reset recorded audio chunks for next turn
+      audioChunksRef.current = [];
+
+      // Safeguard fallback if everything somehow failed
+      if (!finalReply) {
+        const isUrduLang = voiceLang === "roman-urdu" || voiceLang === "ur-PK";
+        const isPunjabiLang = voiceLang === "punjabi" || voiceLang === "pa-IN";
+        if (isUrduLang) {
+          finalReply = "Assalam o Alaikum! Main Steve hoon. Main hazir hoon, bataiye aaj kya karna hai?";
+          finalSpoken = finalReply;
+        } else if (isPunjabiLang) {
+          finalReply = "Sat Sri Akal / Assalam o Alaikum! Main Steve haan, dasso aaj ki karna ae?";
+          finalSpoken = finalReply;
+        } else {
+          finalReply = "Hello! Steve is online, active, and ready. How can I help you today?";
+          finalSpoken = finalReply;
+        }
+      }
+
+      // Clean out emotion tags, thought tags, and markdown code blocks
+      const cleanAnswer = finalReply
+        .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+        .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
+        .trim();
+
+      const cleanSpoken = (finalSpoken || cleanAnswer)
+        .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+        .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
+        .trim();
+
+      setLastUserSpeech(userPromptToDisplay);
+      setSteveReplyText(cleanAnswer);
+      setCallStatus("speaking");
+
+      if (onMessageLogged) {
+        onMessageLogged(userPromptToDisplay, cleanAnswer);
+      }
+
+      // Speak response using guaranteed Roman script
+      speakAsSteve(
+        cleanSpoken || cleanAnswer,
+        () => {
+          setCallStatus("speaking");
+        },
+        () => {
+          setCallStatus("listening");
+          audioChunksRef.current = [];
+          if (!isMutedRef.current && recognitionRef.current) {
+            setTimeout(() => {
+              if (callStatusRef.current === "listening" && !isMutedRef.current) {
+                try {
+                  recognitionRef.current.start();
+                } catch {}
+              }
+            }, 120);
+          }
+        },
+        voiceProfile,
+        undefined,
+        voiceLang
+      );
     },
     [systemPrompt, onMessageLogged, voiceProfile, voiceLang]
   );
@@ -390,15 +448,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
       const currentText = (finalSpeech || interim).trim();
 
-      // Noise gate: Ignore filler noises ("Uh", "Um", coughing, < 3 chars)
-      if (isFillerNoise(currentText)) {
-        if (silenceTimerRef.current) {
-          clearTimeout(silenceTimerRef.current);
-          silenceTimerRef.current = null;
-        }
-        return;
-      }
-
+      // Display live speech immediately
       setLiveTranscript(currentText);
 
       // Reset silence timer on every new speech token
@@ -467,6 +517,17 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen]);
+
+  const handleMicClick = () => {
+    if (callStatus === "speaking" || callStatus === "thinking") return;
+    if (callStatus === "listening") {
+      if (liveTranscript.trim() || (audioChunksRef.current && audioChunksRef.current.length > 2)) {
+        dispatchPromptToSteve(liveTranscript);
+        return;
+      }
+    }
+    handleToggleMute();
+  };
 
   const handleToggleMute = () => {
     setIsMuted((prev) => {
@@ -819,16 +880,18 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               </button>
             )}
 
-            {/* Mute Mic Toggle */}
+            {/* Mute / Immediate Send Mic Button */}
             <button
               type="button"
-              onClick={handleToggleMute}
+              onClick={handleMicClick}
               className={`p-3 rounded-2xl border transition-all cursor-pointer ${
                 isMuted
                   ? "bg-rose-950/80 border-rose-500/60 text-rose-300 shadow-lg"
+                  : liveTranscript
+                  ? "bg-emerald-950/80 border-emerald-400 text-emerald-300 shadow-glow-cyan"
                   : "bg-[#131e30] border-[#223554] text-slate-300 hover:text-white hover:border-emerald-500/50"
               }`}
-              title={isMuted ? "Unmute Microphone" : "Mute Microphone"}
+              title={isMuted ? "Unmute Microphone" : liveTranscript ? "Click to Send Voice Prompt Now" : "Mute Microphone"}
             >
               {isMuted ? <MicOff className="w-5 h-5 text-rose-400" /> : <Mic className="w-5 h-5 text-emerald-400" />}
             </button>

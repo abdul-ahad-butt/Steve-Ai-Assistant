@@ -13,6 +13,7 @@ import {
   classifyIntent,
   STEVE_CORE_DIRECTIVE,
   parseEmotionFromReply,
+  deriveSpokenReply,
   retrieveRelevantKnowledge,
   autoExtractUserMemory,
   buildSteveSystemPrompt,
@@ -702,16 +703,16 @@ app.post("/api/chat", requireAuth, async (c) => {
       bgMemoryTask.catch(() => {});
     }
 
+    const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
+
     return c.json({
       reply: cleanReply,
+      spokenReply,
+      detectedLanguage: requestedLang,
       emotion: finalEmotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
-      model:
-        (result as any).model ||
-        (classifyIntent(latestMsg) === "casual" || classifyIntent(latestMsg) === "complimentary"
-          ? "Steve Gemma-4-12b-it (Native Mind)"
-          : "Steve Gemma-4-12b-it / Edge Gemma Core"),
+      model: (result as any).model || "Steve Multilingual Core (Gemini / Workers AI)",
       m2mTensor: (result as any).m2mTensor || null,
       recalledMemories: recalledMemories.length,
       lessonCount: recalledLessons.length,
@@ -924,6 +925,156 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Failed to initialize stream", details: errorMsg }, 500);
+  }
+});
+
+// Multimodal Audio Voice Transcription & Direct Speech Understanding Route
+app.post("/api/voice/transcribe", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { audioBase64, mimeType, language, geminiKey: clientKey } = body;
+
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+
+    // Resolve Gemini Key: clientKey -> body aliases -> headers -> c.env -> D1 user_profile
+    let geminiKey = (
+      clientKey ||
+      body.geminiApiKey ||
+      body.gemini_api_key ||
+      body.mentorKeys?.geminiApiKey ||
+      c.req.header("x-gemini-key") ||
+      c.env.GEMINI_API_KEY ||
+      c.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
+    if (!geminiKey && db) {
+      try {
+        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
+        if (row?.value) geminiKey = String(row.value).trim();
+      } catch {}
+    }
+
+    if (!audioBase64) {
+      return c.json({ error: "Missing audio or API key" }, 400);
+    }
+
+    const cleanBase64 = String(audioBase64).replace(/^data:audio\/[^;]+;base64,/, "").trim();
+    const cleanMimeType = (mimeType || "audio/webm").split(";")[0];
+    const requestedLang = language || "auto";
+
+    const prompt = `Listen to this user's spoken audio. The user may be speaking in Urdu, Punjabi, English, French, Spanish, or a mix.
+The active language mode is: "${requestedLang}".
+1. Transcribe what the user said into Roman script (if Urdu/Punjabi) or the spoken language.
+2. Generate Steve's natural, warm, and helpful reply in the EXACT SAME language (use Roman Urdu for Urdu, Roman Punjabi for Punjabi so a Latin TTS voice can pronounce it clearly).
+Return strictly JSON matching this schema:
+{
+  "transcript": "what the user said",
+  "reply": "Steve's reply in the same language (Roman script for Urdu/Punjabi)",
+  "spokenReply": "Latin/Roman phonetic version of Steve's reply for TTS voice",
+  "emotion": "happy"
+}`;
+
+    if (geminiKey) {
+      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+        try {
+          const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    parts: [
+                      { inlineData: { mimeType: cleanMimeType, data: cleanBase64 } },
+                      { text: prompt },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  responseMimeType: "application/json",
+                  temperature: 0.4,
+                },
+              }),
+            }
+          );
+
+          if (res.ok) {
+            const data: any = await res.json();
+            const raw = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              const transcript = parsed.transcript || "";
+              const reply = parsed.reply || "";
+              const spokenReply = parsed.spokenReply || deriveSpokenReply(reply, requestedLang);
+              const emotion = parsed.emotion || "happy";
+
+              if (db && transcript && reply) {
+                const bgTask = autoExtractUserMemory(db, geminiKey, transcript, reply);
+                if ((c as any).executionCtx?.waitUntil) {
+                  (c as any).executionCtx.waitUntil(bgTask);
+                } else {
+                  bgTask.catch(() => {});
+                }
+              }
+
+              return c.json({
+                transcript,
+                reply,
+                spokenReply,
+                emotion,
+                model: `Gemini Multimodal Audio (${model})`,
+              });
+            }
+          }
+        } catch (fetchErr) {
+          console.warn(`[VOICE-TRANSCRIBE] Model ${model} error:`, fetchErr);
+        }
+      }
+    }
+
+    // Workers AI Whisper fallback if Gemini is unreachable or no key
+    if (c.env.AI) {
+      try {
+        const binaryString = atob(cleanBase64);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        const whisperRes: any = await c.env.AI.run("@cf/openai/whisper", {
+          audio: [...bytes],
+        });
+        const transcribedText = whisperRes?.text || "";
+        if (transcribedText) {
+          const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+          const steveRes = await askSteve(
+            engineUrl,
+            {
+              messages: [{ role: "user", content: transcribedText }],
+              language: requestedLang,
+            },
+            c.env
+          );
+          const { emotion, cleanReply } = parseEmotionFromReply(steveRes.text);
+          const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
+          return c.json({
+            transcript: transcribedText,
+            reply: cleanReply,
+            spokenReply,
+            emotion,
+            model: "Cloudflare Whisper + Steve Edge Core",
+          });
+        }
+      } catch (whisperErr) {
+        console.warn("[VOICE-TRANSCRIBE] Workers AI Whisper fallback error:", whisperErr);
+      }
+    }
+
+    return c.json({ error: "Voice transcription failed: No AI engine available" }, 500);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Voice transcription failed", details: errorMsg }, 500);
   }
 });
 

@@ -566,7 +566,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           image: imageToSend,
           signal: abortController.signal,
           escalationConfig,
-          language: typeof window !== "undefined" ? (localStorage.getItem("steve_voice_lang") || "auto") : "auto",
+          language: voiceLang || (typeof window !== "undefined" ? (localStorage.getItem("steve_voice_lang") || "auto") : "auto"),
           onEvent: (event) => {
             if (event.type === "recalled_context") {
               setMessages((prev) =>
