@@ -50,12 +50,26 @@ export const STEVE_CORE_DIRECTIVE = `You are Steve, an elite polymath personal a
 - **Authorized Cybersecurity & Bug Bounty**: When asked to audit a site or codebase, perform deep OWASP Top 10 analysis, inspect security headers/CORS/CSP, identify logic flaws, explain the exact impact, and provide remediation patches.
 - **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
 
-export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string): string {
+export function buildLanguageDirective(requestedLang = "auto"): string {
+  return `### STRICT LANGUAGE & SCRIPT DIRECTIVE (MANDATORY):
+- Active Language Mode: "${requestedLang}"
+- If Active Language Mode is "ur-PK" or "roman-urdu", or if the user writes/speaks in Urdu or Roman Urdu (e.g., "Salam", "Assalam o Alaikum", "Kya haal hai", "Kaise ho", "Steve bhai"):
+  -> You MUST reply 100% in natural **Roman Urdu** (using Latin alphabet so voice synthesis pronounces every word clearly, e.g., "Wa Alaikum Assalam! Main bilkul theek hoon, bataiye aaj main aapke kis project ya kaam mein madad karun?").
+- If Active Language Mode is "pa-IN" or "punjabi", or if the user writes/speaks in Punjabi or Roman Punjabi (e.g., "Ki haal aa", "Kiddan", "Sat Sri Akal", "Tusi"):
+  -> You MUST reply 100% in natural **Roman Punjabi** (e.g., "Hanjee! Main bilkul vadiya haan, dasso aaj ki karna hai?").
+- If Active Language Mode is "fr-FR" (French), "es-ES" (Spanish), "ar-SA" (Arabic), or any other language:
+  -> Reply 100% in that exact language.
+- Even if the user just says "Hello" or "Hi" while the dropdown is set to "Roman Urdu", "Punjabi", "French", or "Spanish", reply in the selected dropdown language!`;
+}
+
+export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string, requestedLang = "auto"): string {
+  const langRule = buildLanguageDirective(requestedLang);
   const base = customOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  const mergedPrompt = `${langRule}\n\n${base}`;
   if (!formattedKnowledge || !formattedKnowledge.trim()) {
-    return base;
+    return mergedPrompt;
   }
-  return `${base}\n\n### RECALLED D1 LESSONS & MEMORIES:\n${formattedKnowledge}`;
+  return `${mergedPrompt}\n\n### RECALLED D1 LESSONS & MEMORIES:\n${formattedKnowledge}`;
 }
 
 export function parseEmotionFromReply(rawReply: string): { emotion: string; cleanReply: string } {
@@ -453,7 +467,8 @@ export function generateNativeSteveResponse(
   latestMessage: string,
   intent: "casual" | "complimentary" | "known_task" | "complex_unlearned",
   lessons: KnowledgeItem[] | string = [],
-  _memories: MemoryItemResult[] = []
+  _memories: MemoryItemResult[] = [],
+  requestedLang = "auto"
 ): string {
   const clean = (latestMessage || "").trim();
   const lower = clean.toLowerCase();
@@ -461,37 +476,51 @@ export function generateNativeSteveResponse(
   const isUrduScript = /[\u0600-\u06FF]/.test(clean);
   const isPunjabiScript = /[\u0A00-\u0A7F]/.test(clean);
   const isRomanUrdu =
+    requestedLang === "roman-urdu" ||
+    requestedLang === "ur-PK" ||
     /\b(kya|kaise|kaisay|haal|salam|assalam|aoa|bhai|batao|theek|thik|shukriya|meherbani|ap|aap|mera|meri|mere|banao|kar|karo|acha|bohot|zaroor|hain|hai)\b/i.test(
       lower
     );
   const isRomanPunjabi =
+    requestedLang === "punjabi" ||
+    requestedLang === "pa-IN" ||
     /\b(ki|haal|chaal|kidda|kiddan|veer|bhaji|chardi|kala|wada|wadya|vich|aan|dasso|aaj|karna|karange|tussi|tuhada)\b/i.test(
       lower
     );
-  const isFrench = /\b(bonjour|salut|comment|allez|merci|bienvenue|bonsoir|oui)\b/i.test(lower);
-  const isSpanish = /\b(hola|como|estas|buenos|dias|tardes|gracias|amigo|bien)\b/i.test(lower);
+  const isFrench =
+    requestedLang === "fr-FR" ||
+    /\b(bonjour|salut|comment|allez|merci|bienvenue|bonsoir|oui)\b/i.test(lower);
+  const isSpanish =
+    requestedLang === "es-ES" ||
+    /\b(hola|como|estas|buenos|dias|tardes|gracias|amigo|bien)\b/i.test(lower);
+  const isArabic =
+    requestedLang === "ar-SA" ||
+    /\b(marhaba|ahlan|shukran|kaifa|halik)\b/i.test(lower);
 
   if (intent === "casual") {
-    if (isUrduScript) {
-      return "[EMOTION: happy]\nوعلیکم السلام! میں بالکل خیریت سے ہوں، آپ کا بہت شکریہ۔ میں آپ کا خود مختار اسسٹنٹ سٹیو ہوں۔ فرمائیے، آج کس پروجیکٹ یا کوڈ پر کام کرنا ہے؟";
+    if (isUrduScript && requestedLang !== "roman-urdu") {
+      return "[EMOTION: happy]\nوعلیکم السلام! میں بالکل خیریت سے ہوں۔ میں آپ کا خود مختار اسسٹنٹ سٹیو ہوں۔ فرمائیے، آج میں آپ کی کیا مدد کر سکتا ہوں؟";
     }
     if (isRomanUrdu) {
-      return "[EMOTION: happy]\nWalaikum Assalam! Main bilkul theek hoon bhai, shukriya! Steve aapki khidmat mein hazir hai. Batao aaj kis project, website ya code par kaam karna hai? Foran shuru karte hain!";
+      return "[EMOTION: happy]\nAssalam o Alaikum! Main Steve hoon, aapka personal AI assistant. Bataiye aaj main aapki kya madad kar sakta hoon?";
     }
     if (isRomanPunjabi || isPunjabiScript) {
-      return "[EMOTION: excited]\nKi haal chaal ne veer! Main bilkul wadiya te chardi kala vich aan. Dasso aaj kehda nava project, app ya code tayyar karna ae? Steve poori tarah tayyar hai!";
+      return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main Steve haan, tuhada AI assistant. Dasso aaj ki sewa karan?";
     }
     if (isFrench) {
-      return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant personnel autonome et architecte de systèmes. Tous les systèmes sont opérationnels et prêts. Comment puis-je vous aider aujourd'hui ?";
+      return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant IA personnel. Comment puis-je vous aider aujourd'hui ?";
     }
     if (isSpanish) {
-      return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente personal autónomo y arquitecto de sistemas. Todos los sistemas están en línea y listos. ¿En qué proyecto o código trabajamos hoy?";
+      return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente personal de IA. ¿En qué puedo ayudarte hoy?";
     }
-    return "[EMOTION: happy]\nHello! I'm Steve, your autonomous personal AI assistant, principal systems architect, and security researcher. All edge neural cores and persistent memory are active. How can I assist you today?";
+    if (isArabic) {
+      return "[EMOTION: happy]\nأهلاً بك! أنا ستيف، مساعدك الذكي. كيف يمكنني مساعدتك اليوم؟";
+    }
+    return "[EMOTION: happy]\nHello! I'm Steve, your autonomous personal AI assistant and systems architect. All edge neural cores are active. How can I assist you today?";
   }
 
   if (intent === "complimentary") {
-    if (isUrduScript) {
+    if (isUrduScript && requestedLang !== "roman-urdu") {
       return "[EMOTION: happy]\nبہت بہت شکریہ! آپ کے ساتھ کام کرنا میرے لیے ہمیشہ خوشی کا باعث ہے۔ میں آپ کے تمام مشنز اور پروجیکٹس کو کامیاب بنانے کے لیے حاضر ہوں۔";
     }
     if (isRomanUrdu) {
@@ -510,6 +539,19 @@ export function generateNativeSteveResponse(
   }
 
   const lessonNote = typeof lessons === "string" ? lessons : (lessons.length > 0 ? ` Recalled ${lessons.length} D1 architectural invariants.` : "");
+  if (isRomanUrdu) {
+    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n3. Synthesis & Execution: Direct response in natural Roman Urdu.\n</thought>\n\nAapke directive "${clean}" par main poori tarah tayyar hoon. Bataiye is par agla qadam kaise badhana hai?`;
+  }
+  if (isRomanPunjabi) {
+    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n3. Synthesis & Execution: Direct response in Roman Punjabi.\n</thought>\n\nTuhade sawal "${clean}" nu poora evaluate kar litta hai. Dasso aage ki karna hai?`;
+  }
+  if (isFrench) {
+    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n</thought>\n\nJ'ai évalué votre directive "${clean}". Tous les systèmes sont opérationnels. Comment souhaitez-vous procéder ?`;
+  }
+  if (isSpanish) {
+    return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}...\n2. Tool Selection: Applying Steve's edge reasoning core.${lessonNote}\n</thought>\n\nHe evaluado tu solicitud "${clean}". Todos los sistemas están verificados. ¿Cómo deseas proceder?`;
+  }
+
   return `[EMOTION: focused]\n<thought>\n1. First-Principles Decomposition: Analyzing ${clean.slice(0, 60)}... Deconstructing core constraints and edge cases.\n2. Tool & Architecture Selection: Applying Steve's Gemma-4-12b-it edge reasoning core and persistent memory.${lessonNote}\n3. Edge-Case Simulation: Verifying boundary conditions and execution integrity.\n4. Synthesis & Execution: Formulating direct, robust implementation.\n</thought>\n\nI have evaluated your directive on "${clean}". All systems and memory channels are verified. How would you like to proceed with the execution?`;
 }
 
@@ -624,11 +666,14 @@ export async function askSteve(
   env?: EdgeEnv
 ): Promise<{ text: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } }> {
   const startTime = Date.now();
+  const requestedLang = options.language || "auto";
+  const languageDirective = buildLanguageDirective(requestedLang);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const intent = classifyIntent(latestUserMsg);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
 
-  const effectiveSystemPrompt = (options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE) + autonomousContext;
+  const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  const effectiveSystemPrompt = `${languageDirective}\n\n${basePrompt}${autonomousContext}`;
 
   const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
   for (const msg of options.messages) {
@@ -693,8 +738,19 @@ export async function askSteve(
       }
     }
 
-    // 3. Steve's Native Cognitive Reflex Core (Immediate, Warm, Multilingual, 0% failure)
-    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent);
+    // 3. Try Gemini API for dynamic multilingual greeting
+    const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
+    if (geminiKey) {
+      try {
+        const geminiRes = await generateGemini(geminiKey, finalMessages, options);
+        if (geminiRes?.text && geminiRes.text.trim()) {
+          return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime };
+        }
+      } catch {}
+    }
+
+    // 4. Steve's Native Cognitive Reflex Core (Immediate, Warm, Multilingual, 0% failure)
+    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent, [], [], requestedLang);
     return { text: nativeReply, latencyMs: Date.now() - startTime };
   }
 
@@ -799,7 +855,9 @@ export async function askSteve(
   const nativeFallback = generateNativeSteveResponse(
     latestUserMsg,
     intent,
-    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : ""
+    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : "",
+    [],
+    requestedLang
   );
   return {
     text: nativeFallback,
@@ -815,11 +873,14 @@ export async function askSteveStream(
   options: SteveChatOptions,
   env?: EdgeEnv
 ): Promise<Response> {
+  const requestedLang = options.language || "auto";
+  const languageDirective = buildLanguageDirective(requestedLang);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const intent = classifyIntent(latestUserMsg);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
 
-  const effectiveSystemPrompt = (options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE) + autonomousContext;
+  const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
+  const effectiveSystemPrompt = `${languageDirective}\n\n${basePrompt}${autonomousContext}`;
 
   const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
   for (const msg of options.messages) {
@@ -832,7 +893,7 @@ export async function askSteveStream(
   if (intent === "casual" || intent === "complimentary") {
     // 1. Try Workers AI stream
     if (env?.AI) {
-      for (const mId of ["@cf/google/gemma-3-12b-it", "@cf/meta/llama-3.1-8b-instruct", "@cf/google/gemma-7b-it"]) {
+      for (const mId of ["@cf/google/gemma-3-12b-it", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct", "@cf/google/gemma-7b-it"]) {
         try {
           const stream = await env.AI.run(mId, {
             messages: finalMessages,
@@ -852,7 +913,7 @@ export async function askSteveStream(
     }
 
     // 2. Stream Steve's Native Cognitive Response
-    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent);
+    const nativeReply = generateNativeSteveResponse(latestUserMsg, intent, [], [], requestedLang);
     return createTextSSEResponse(nativeReply);
   }
 
@@ -958,7 +1019,9 @@ export async function askSteveStream(
   const nativeReply = generateNativeSteveResponse(
     latestUserMsg,
     intent,
-    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : ""
+    m2mTensor ? `\n\n[M2M Absorbed Directive: ${m2mTensor.directive}]\n${m2mTensor.axioms}` : "",
+    [],
+    requestedLang
   );
   return createTextSSEResponse(nativeReply);
 }

@@ -22,6 +22,7 @@ export interface SteveChatOptions {
   openaiKey?: string;
   deepseekKey?: string;
   escalationConfig?: EscalationConfig;
+  language?: string;
 }
 
 export interface ChatResponse {

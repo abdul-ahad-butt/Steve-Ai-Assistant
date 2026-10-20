@@ -495,7 +495,8 @@ async function buildEnhancedSteveDirective(
   db: any,
   kv: any,
   userMessage: string,
-  userSystemOverride?: string
+  userSystemOverride?: string,
+  requestedLang = "auto"
 ): Promise<{
   systemPrompt: string;
   recalledMemories: MemoryItemResult[];
@@ -531,7 +532,7 @@ async function buildEnhancedSteveDirective(
   }
 
   const combinedKnowledge = `${retrieval.formattedKnowledge}${sessionContext}`.trim();
-  const systemPrompt = buildSteveSystemPrompt(combinedKnowledge, userSystemOverride);
+  const systemPrompt = buildSteveSystemPrompt(combinedKnowledge, userSystemOverride, requestedLang);
 
   return {
     systemPrompt,
@@ -638,6 +639,7 @@ app.post("/api/chat", requireAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
+    const requestedLang = body.language || body.selectedLang || "auto";
     const {
       systemPrompt,
       recalledMemories,
@@ -649,7 +651,8 @@ app.post("/api/chat", requireAuth, async (c) => {
       db,
       c.env.KV_MEMORY,
       latestMsg,
-      systemOverride
+      systemOverride,
+      requestedLang
     );
 
     const effectiveEscalationConfig = {
@@ -681,6 +684,7 @@ app.post("/api/chat", requireAuth, async (c) => {
         claudeKey,
         openaiKey,
         escalationConfig: effectiveEscalationConfig,
+        language: requestedLang,
       },
       effectiveEnv
     );
@@ -821,6 +825,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
+    const requestedLang = body.language || body.selectedLang || "auto";
     const {
       systemPrompt,
       recalledLessons,
@@ -830,7 +835,8 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       db,
       c.env.KV_MEMORY,
       latestMsg,
-      systemOverride
+      systemOverride,
+      requestedLang
     );
 
     // Queue post-chat auto memory extraction in background
@@ -870,6 +876,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
         claudeKey,
         openaiKey,
         escalationConfig: effectiveEscalationConfig,
+        language: requestedLang,
       },
       effectiveEnv
     );

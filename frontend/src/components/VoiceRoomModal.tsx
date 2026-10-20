@@ -14,6 +14,7 @@ import { SteveAvatar, type AvatarStatus } from "./SteveAvatar";
 import {
   speakAsSteve,
   getSteveMaleVoice,
+  getSpeechRecognitionLang,
   type VoiceProfile,
   type VoiceLanguage,
   VOICE_LANGUAGES,
@@ -99,7 +100,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       if (custom.detail) {
         setVoiceLang(custom.detail);
         if (recognitionRef.current) {
-          recognitionRef.current.lang = custom.detail === "auto" ? "en-US" : custom.detail;
+          recognitionRef.current.lang = getSpeechRecognitionLang(custom.detail);
         }
       }
     };
@@ -213,17 +214,21 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           },
         ];
 
-        // Call /api/chat
-        const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512);
+        // Call /api/chat with selected language mode
+        const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512, undefined, voiceLang);
         let rawAnswer = response.reply || "Operational checks confirmed. Ready for your directive.";
 
         // Safeguard: Never vocalize raw API errors or warnings
         if (rawAnswer.startsWith("⚠️") || rawAnswer.includes("Error [404]") || rawAnswer.includes("not found for API version")) {
           const lowerUser = trimmed.toLowerCase();
-          if (lowerUser.includes("salam") || lowerUser.includes("kya haal") || lowerUser.includes("kaise")) {
-            rawAnswer = "Walaikum Assalam! Main theek hoon bhai. Steve aapke sath online hai. Batao kya karna hai?";
-          } else if (lowerUser.includes("ki haal") || lowerUser.includes("kidda")) {
-            rawAnswer = "Wadiya haal chaal veer ji! Dasso aaj ki karna ae?";
+          if (voiceLang === "roman-urdu" || voiceLang === "ur-PK" || lowerUser.includes("salam") || lowerUser.includes("kya haal") || lowerUser.includes("kaise")) {
+            rawAnswer = "Assalam o Alaikum! Main theek hoon bhai. Steve aapke sath online hai. Bataiye aaj kya karna hai?";
+          } else if (voiceLang === "punjabi" || voiceLang === "pa-IN" || lowerUser.includes("ki haal") || lowerUser.includes("kidda")) {
+            rawAnswer = "Sat Sri Akal / Assalam o Alaikum! Main Steve haan, wadiya haal chaal veer ji! Dasso aaj ki karna ae?";
+          } else if (voiceLang === "fr-FR" || lowerUser.includes("bonjour")) {
+            rawAnswer = "Bonjour ! Je suis Steve, votre assistant personnel. Comment puis-je vous aider aujourd'hui ?";
+          } else if (voiceLang === "es-ES" || lowerUser.includes("hola")) {
+            rawAnswer = "¡Hola! Soy Steve, tu asistente personal. ¿En qué puedo ayudarte hoy?";
           } else {
             rawAnswer = "Hello! Steve is online, active, and ready. How can I help you today?";
           }
@@ -236,7 +241,15 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
             .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
             .trim() ||
-          "Steve is active and listening. What would you like to discuss?";
+          (voiceLang === "roman-urdu" || voiceLang === "ur-PK"
+            ? "Assalam o Alaikum! Main Steve hoon, sun raha hoon. Bataiye kya hukum hai?"
+            : voiceLang === "punjabi" || voiceLang === "pa-IN"
+            ? "Hanjee veer ji, main sun reha haan. Dasso ki sewa karan?"
+            : voiceLang === "fr-FR"
+            ? "Bonjour ! Je suis Steve, je vous écoute. Comment puis-je vous aider ?"
+            : voiceLang === "es-ES"
+            ? "¡Hola! Soy Steve, te escucho. ¿En qué puedo ayudarte?"
+            : "Steve is active and listening. What would you like to discuss?");
 
         setSteveReplyText(cleanAnswer);
         setCallStatus("speaking");
@@ -271,7 +284,16 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         );
       } catch (err: any) {
         console.error("[VOICE ROOM] Speech query error:", err);
-        const errMsg = "Steve is right here and ready. How can I assist you today?";
+        const errMsg =
+          voiceLang === "roman-urdu" || voiceLang === "ur-PK"
+            ? "Assalam o Alaikum! Main Steve hoon, hazir hoon. Bataiye aaj kya madad kar sakta hoon?"
+            : voiceLang === "punjabi" || voiceLang === "pa-IN"
+            ? "Sat Sri Akal veer ji! Main poori tarah tayyar aan, dasso ki madad karan?"
+            : voiceLang === "fr-FR"
+            ? "Bonjour ! Je suis là et à votre disposition. Que puis-je faire pour vous ?"
+            : voiceLang === "es-ES"
+            ? "¡Hola! Estoy listo. ¿En qué te puedo ayudar hoy?"
+            : "Steve is right here and ready. How can I assist you today?";
         setSteveReplyText(errMsg);
         setCallStatus("speaking");
         speakAsSteve(
@@ -306,12 +328,15 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     }
     if (recognitionRef.current) {
       try {
-        recognitionRef.current.lang = lang === "auto" ? "en-US" : lang;
+        const speechLang = getSpeechRecognitionLang(lang);
+        recognitionRef.current.lang = speechLang;
         if (callStatusRef.current === "listening" && !isMutedRef.current) {
           recognitionRef.current.stop();
           setTimeout(() => {
             try {
-              recognitionRef.current.start();
+              if (recognitionRef.current && callStatusRef.current === "listening" && !isMutedRef.current) {
+                recognitionRef.current.start();
+              }
             } catch {}
           }, 120);
         }
@@ -336,7 +361,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = voiceLang === "auto" ? "en-US" : voiceLang;
+    recognition.lang = getSpeechRecognitionLang(voiceLang);
 
     recognition.onstart = () => {
       if (callStatusRef.current !== "thinking" && callStatusRef.current !== "speaking") {
@@ -691,20 +716,92 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           <div className="flex items-center space-x-1.5 overflow-x-auto text-[11px] font-mono text-slate-400">
             <Sparkles className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
             <span>Try:</span>
-            <button
-              type="button"
-              onClick={() => dispatchPromptToSteve("Steve, summarize our cybersecurity readiness")}
-              className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              "Summarize readiness"
-            </button>
-            <button
-              type="button"
-              onClick={() => dispatchPromptToSteve("Review the active network threat model")}
-              className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              "Review threat model"
-            </button>
+            {voiceLang === "roman-urdu" || voiceLang === "ur-PK" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve bhai, kya haal hai? Ek modern portfolio website bana do.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Portfolio bana do"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve bhai, cybersecurity readiness check karo.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Readiness check karo"
+                </button>
+              </>
+            ) : voiceLang === "punjabi" || voiceLang === "pa-IN" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Ki haal aa Steve, ik navi app bana de.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Ik navi app bana de"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("System di security audit kar de.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Security audit kar de"
+                </button>
+              </>
+            ) : voiceLang === "fr-FR" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, résume notre posture de cybersécurité.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Résumer la sécurité"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, analyse le modèle de menace actif.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Modèle de menace"
+                </button>
+              </>
+            ) : voiceLang === "es-ES" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, resume nuestra preparación en ciberseguridad.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Resumir ciberseguridad"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, revisa el modelo de amenazas de red activo.")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Modelo de amenazas"
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, summarize our cybersecurity readiness")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Summarize readiness"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Review the active network threat model")}
+                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Review threat model"
+                </button>
+              </>
+            )}
           </div>
 
           {/* Action Buttons */}

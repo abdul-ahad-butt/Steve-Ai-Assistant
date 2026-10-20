@@ -229,7 +229,7 @@ export const api = {
       return {
         status: "offline",
         connected: false,
-        engineUrl: data?.engineUrl || "http://127.0.0.1:8000",
+        engineUrl: data?.engineUrl || "Edge Cloudflare AI",
         latencyMs: data?.latencyMs,
         error: data?.error || `Engine returned HTTP ${response.status}`,
         instructions: data?.instructions || "Start local engine and tunnel.",
@@ -239,7 +239,7 @@ export const api = {
       return {
         status: "offline",
         connected: false,
-        engineUrl: "http://127.0.0.1:8000",
+        engineUrl: "Edge Cloudflare AI",
         error: `Cannot reach engine health: ${msg}`,
         instructions: "Verify Cloudflare tunnel and python engine are active.",
       };
@@ -259,32 +259,13 @@ export const api = {
     });
   },
 
-  async isLocal17GbEngineOnline(timeoutMs = 800): Promise<boolean> {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const res = await fetch("http://127.0.0.1:8000/api/engine/health", {
-        method: "GET",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      return res.ok;
-    } catch {
-      return false;
-    }
+  async isLocal17GbEngineOnline(): Promise<boolean> {
+    // Route 100% of checks through Cloudflare Worker to avoid browser net::ERR_CONNECTION_REFUSED
+    return false;
   },
 
-  async syncQnAToLocalVault(tensor: any): Promise<void> {
-    if (!tensor) return;
-    try {
-      await fetch("http://127.0.0.1:8000/api/local/ingest-qna", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(tensor),
-        signal: AbortSignal.timeout(1500),
-      });
-    } catch {}
+  async syncQnAToLocalVault(_tensor: any): Promise<void> {
+    // M2M Q&A tensors are persisted directly to D1 lessons & memories by the Cloudflare Worker
   },
 
   async sendChatMessage(
@@ -292,51 +273,10 @@ export const api = {
     systemOverride?: string,
     temperature = 0.7,
     maxTokens = 2048,
-    image?: string
+    image?: string,
+    language?: string
   ): Promise<ChatResponse> {
-    const startTime = Date.now();
-    const localOnline = await this.isLocal17GbEngineOnline(800);
-
-    // Priority 1: Local 17 GB Gemma-4-12b-it Engine via Chrome Private Network Access
-    if (localOnline) {
-      try {
-        const localRes = await fetch("http://127.0.0.1:8000/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages,
-            image,
-            temperature,
-            max_tokens: maxTokens,
-          }),
-          signal: AbortSignal.timeout(35000),
-        });
-
-        if (localRes.ok) {
-          const data = await localRes.json();
-          const reply = data.reply || "";
-          let emotion: SteveEmotion = "happy";
-          const match = reply.match(/^\[EMOTION:\s*(\w+)\]/i);
-          if (match) {
-            emotion = match[1].toLowerCase() as SteveEmotion;
-          }
-          const cleanReply = reply.replace(/^\[EMOTION:\s*\w+\]\s*/i, "").trim();
-
-          return {
-            reply: cleanReply,
-            emotion,
-            latencyMs: Date.now() - startTime,
-            model: "Gemma-4-12b-it 17GB Core (Local Loopback)",
-            recalledLessons: 4,
-            recalledMemories: 4,
-          };
-        }
-      } catch (localErr) {
-        console.warn("[LOCAL-ENGINE] Fallback to Edge Gemma Core:", localErr);
-      }
-    }
-
-    // Priority 2: Edge Gemma Core (@cf/google/gemma-3-12b-it) via Cloudflare Worker
+    // Route directly to Cloudflare Worker Edge Gemma / Llama / Gemini / Native Brain
     const keys = getActiveApiKeys();
     const geminiKey = keys.gemini;
     const claudeKey = keys.claude;
@@ -350,7 +290,7 @@ export const api = {
       deepseekApiKey: deepseekKey,
     };
 
-    const edgeResponse = await this.request<ChatResponse & { m2mTensor?: any }>("/api/chat", {
+    return this.request<ChatResponse>("/api/chat", {
       method: "POST",
       headers: {
         "x-mentor-keys": JSON.stringify(mentorKeys),
@@ -370,19 +310,13 @@ export const api = {
         geminiApiKey: geminiKey,
         claudeApiKey: claudeKey,
         mentorKeys,
+        language,
       }),
     });
-
-    // If an M2M Q&A tensor was absorbed, sync it into local knowledge vault
-    if (edgeResponse.m2mTensor) {
-      this.syncQnAToLocalVault(edgeResponse.m2mTensor);
-    }
-
-    return edgeResponse;
   },
 
   /**
-   * Real-time SSE token streaming from local 17GB engine or /api/chat/stream
+   * Real-time SSE token streaming from Cloudflare Worker /api/chat/stream
    */
   async streamChatMessage(
     messages: ChatMessage[],
@@ -395,79 +329,10 @@ export const api = {
       signal?: AbortSignal;
       onEvent?: (event: StreamEvent) => void;
       escalationConfig?: EscalationConfig;
+      language?: string;
     } = {}
   ): Promise<{ latencyMs: number; fullText: string }> {
     const startTime = Date.now();
-    const localOnline = await this.isLocal17GbEngineOnline(800);
-
-    // If local 17 GB Gemma engine is online, stream directly from http://127.0.0.1:8000
-    if (localOnline) {
-      try {
-        const localStreamRes = await fetch("http://127.0.0.1:8000/api/chat/stream", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages,
-            image: options.image,
-            temperature: options.temperature ?? 0.7,
-            max_tokens: options.maxTokens ?? 2048,
-          }),
-          signal: options.signal,
-        });
-
-        if (localStreamRes.ok && localStreamRes.body) {
-          const reader = localStreamRes.body.getReader();
-          const decoder = new TextDecoder("utf-8");
-          let buffer = "";
-          let fullText = "";
-
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-
-              buffer += decoder.decode(value, { stream: true });
-              const lines = buffer.split("\n");
-              buffer = lines.pop() || "";
-
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed || !trimmed.startsWith("data:")) continue;
-
-                const dataStr = trimmed.slice(5).trim();
-                if (dataStr === "[DONE]") break;
-
-                try {
-                  const parsed = JSON.parse(dataStr);
-                  if (parsed.type && options.onEvent) {
-                    options.onEvent(parsed as StreamEvent);
-                  }
-
-                  const delta =
-                    (parsed.type === "token" ? parsed.content : null) ||
-                    parsed.response ||
-                    parsed.choices?.[0]?.delta?.content ||
-                    "";
-
-                  if (delta) {
-                    fullText += delta;
-                    onChunk(delta);
-                  }
-                } catch {}
-              }
-            }
-          } finally {
-            reader.releaseLock();
-          }
-
-          if (fullText) {
-            return { latencyMs: Date.now() - startTime, fullText };
-          }
-        }
-      } catch (localStreamErr) {
-        console.warn("[LOCAL-STREAM] Fallback to Edge stream:", localStreamErr);
-      }
-    }
 
     const token = this.getToken();
 
@@ -516,6 +381,7 @@ export const api = {
           openaiApiKey: openaiKey,
           ...options.escalationConfig,
         },
+        language: options.language,
       }),
       signal: options.signal,
     });

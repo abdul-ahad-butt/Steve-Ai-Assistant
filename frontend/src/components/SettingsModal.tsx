@@ -448,7 +448,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="p-3 rounded-xl bg-cyber-900/80 border border-cyber-border">
                 <span className="text-slate-500 block mb-1">Local Inference Gateway:</span>
                 <span className="text-cyan-300 break-all">
-                  {healthData?.engineGateway || "http://127.0.0.1:8000"}
+                  {healthData?.engineGateway || "Cloudflare Edge AI / Tunnel"}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-cyber-900/80 border border-cyber-border">

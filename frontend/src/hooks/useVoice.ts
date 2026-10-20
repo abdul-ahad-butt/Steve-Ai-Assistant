@@ -19,11 +19,13 @@ export type VoiceProfile = "natural_male" | "deep_male" | "british_male" | "syst
 
 export type VoiceLanguage =
   | "auto"
-  | "ur-PK"
-  | "pa-IN"
+  | "roman-urdu"
+  | "punjabi"
   | "en-US"
   | "fr-FR"
   | "es-ES"
+  | "ur-PK"
+  | "pa-IN"
   | "ar-SA"
   | "hi-IN";
 
@@ -36,15 +38,22 @@ export interface VoiceLanguageOption {
 }
 
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
-  { code: "auto", label: "Auto (Roman Urdu & English)", nativeLabel: "خودکار / Roman Urdu", flag: "🌐", speechLang: "en-US" },
+  { code: "auto", label: "Auto (Roman Urdu, Punjabi & English)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "en-IN" },
+  { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "en-IN" },
+  { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "en-IN" },
+  { code: "en-US", label: "English", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
+  { code: "fr-FR", label: "Français", nativeLabel: "Français", flag: "🇫🇷", speechLang: "fr-FR" },
+  { code: "es-ES", label: "Español", nativeLabel: "Español", flag: "🇪🇸", speechLang: "es-ES" },
   { code: "ur-PK", label: "Urdu (Pakistan)", nativeLabel: "اردو (پاکستان)", flag: "🇵🇰", speechLang: "ur-PK" },
-  { code: "pa-IN", label: "Punjabi (Gurmukhi / Shahmukhi)", nativeLabel: "ਪੰਜਾਬੀ / پنجابی", flag: "🌾", speechLang: "pa-IN" },
-  { code: "en-US", label: "English (US)", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
-  { code: "fr-FR", label: "French (France)", nativeLabel: "Français", flag: "🇫🇷", speechLang: "fr-FR" },
-  { code: "es-ES", label: "Spanish (Spain)", nativeLabel: "Español", flag: "🇪🇸", speechLang: "es-ES" },
+  { code: "pa-IN", label: "Punjabi (India)", nativeLabel: "ਪੰਜਾਬੀ", flag: "🇮🇳", speechLang: "pa-IN" },
   { code: "ar-SA", label: "Arabic (Saudi)", nativeLabel: "العربية", flag: "🇸🇦", speechLang: "ar-SA" },
   { code: "hi-IN", label: "Hindi (India)", nativeLabel: "हिन्दी", flag: "🇮🇳", speechLang: "hi-IN" },
 ];
+
+export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
+  const match = VOICE_LANGUAGES.find((l) => l.code === lang);
+  return match?.speechLang || (lang === "en-US" ? "en-US" : "en-IN");
+}
 
 /**
  * Filter out female voices to enforce Steve's masculine identity.
@@ -171,7 +180,7 @@ export function getSteveMaleVoice(
   }
 
   // 2. Punjabi (Gurmukhi or Roman Punjabi)
-  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN") {
+  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN" || preferredLang === "punjabi") {
     const punjabiVoice = candidatePool.find(
       (v) => v.lang.startsWith("pa") || v.name.toLowerCase().includes("punjabi")
     );
@@ -186,7 +195,7 @@ export function getSteveMaleVoice(
 
   // 3. Roman Urdu text (e.g. "Steve bhai, kya haal hai?")
   // Use South Asian / Indian English or Hindi neural male voice so Roman Urdu syllables sound native & natural
-  if (detected === "roman_ur") {
+  if (detected === "roman_ur" || preferredLang === "roman-urdu" || preferredLang === "ur-PK") {
     const romanUrduVoice = candidatePool.find(
       (v) =>
         (v.lang === "en-IN" || v.lang.startsWith("hi") || v.name.toLowerCase().includes("india") || v.name.toLowerCase().includes("madhur") || v.name.toLowerCase().includes("prabhat")) &&
@@ -306,6 +315,100 @@ export function getCurrentUtterance(): SpeechSynthesisUtterance | null {
 }
 
 /**
+ * Word mapping from native Urdu / Punjabi Perso-Arabic and Gurmukhi script to Roman script.
+ * Ensures that if Windows lacks a native ur-PK or pa-IN speech synthesis voice pack,
+ * Microsoft David, Google US English, or Indian English voices speak fluent Roman Urdu & Roman Punjabi out loud.
+ */
+const SCRIPT_TO_ROMAN_MAP: Array<[RegExp, string]> = [
+  [/وعلیکم\s*السلام/g, "Walaikum Assalam"],
+  [/السلام\s*علیکم/g, "Assalam o Alaikum"],
+  [/خیریت/g, "khairiyat"],
+  [/شکریہ/g, "shukriya"],
+  [/فرما[ئیےئیں]+/g, "farmaiye"],
+  [/بتا[ئیےئیں]+/g, "bataiye"],
+  [/مدد/g, "madad"],
+  [/سٹیو/g, "Steve"],
+  [/اسسٹنٹ/g, "assistant"],
+  [/پروجیکٹ/g, "project"],
+  [/سیکیورٹی/g, "security"],
+  [/ویب\s*سائٹ/g, "website"],
+  [/موبائل/g, "mobile"],
+  [/کوڈ/g, "code"],
+  [/بالکل/g, "bilkul"],
+  [/ٹھیک/g, "theek"],
+  [/ہوں/g, "hoon"],
+  [/ہیں/g, "hain"],
+  [/ہے/g, "hai"],
+  [/اور/g, "aur"],
+  [/میں/g, "main"],
+  [/آپ/g, "aap"],
+  [/کی/g, "ki"],
+  [/کا/g, "ka"],
+  [/کے/g, "ke"],
+  [/کو/g, "ko"],
+  [/سے/g, "se"],
+  [/پر/g, "par"],
+  [/کیا/g, "kya"],
+  [/کیوں/g, "kyun"],
+  [/کیسے/g, "kaise"],
+  [/کون/g, "kaun"],
+  [/کہاں/g, "kahan"],
+  [/کب/g, "kab"],
+  [/کس/g, "kis"],
+  [/کام/g, "kaam"],
+  [/کرنا/g, "karna"],
+  [/کریں/g, "karein"],
+  [/کرو/g, "karo"],
+  [/کر/g, "kar"],
+  [/سکتا/g, "sakta"],
+  [/سکتے/g, "sakte"],
+  [/بھائی/g, "bhai"],
+  [/جناب/g, "janab"],
+  [/بہت/g, "bohot"],
+  [/خود\s*مختار/g, "khud mukhtar"],
+  [/حاضر/g, "hazir"],
+  [/تیار/g, "tayyar"],
+  // Punjabi Gurmukhi
+  [/ਸਤਿ\s*ਸ੍ਰੀ\s*ਅਕਾਲ/g, "Sat Sri Akal"],
+  [/ਕੀ\s*ਹਾਲ\s*ਏ/g, "Ki haal ae"],
+  [/ਕਿੱਦਾਂ/g, "Kiddan"],
+  [/ਵਧੀਆ/g, "vadiya"],
+  [/ਚੜ੍ਹਦੀ\s*ਕਲਾ/g, "chardi kala"],
+  [/ਦੱਸੋ/g, "dasso"],
+  [/ਵੀਰ\s*ਜੀ/g, "veer ji"],
+  [/ਭਾਜੀ/g, "bhaji"],
+  [/ਤੁਸੀ/g, "tussi"],
+  [/ਤੁਹਾਡਾ/g, "tuhada"],
+  [/ਅੱਜ/g, "aaj"],
+  [/ਕਰਨਾ/g, "karna"],
+  [/ਸੇਵਾ/g, "sewa"],
+  [/ਧੰਨਵਾਦ/g, "dhanvaad"],
+  [/ਹਾਂਜੀ/g, "hanjee"],
+];
+
+export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: boolean): string {
+  if (hasNativeUrduVoice) return text;
+  let converted = text;
+  for (const [regex, replacement] of SCRIPT_TO_ROMAN_MAP) {
+    converted = converted.replace(regex, replacement);
+  }
+  // Strip untransliterated native script characters so English TTS engine doesn't stumble
+  if (/[\u0600-\u06FF]/.test(converted)) {
+    converted = converted.replace(/[\u0600-\u06FF]+/g, " ").trim();
+    if (!converted || converted.length < 5) {
+      converted = "Assalam o Alaikum! Main Steve hoon, aapka personal AI assistant. Bataiye aaj main aapki kya madad kar sakta hoon?";
+    }
+  }
+  if (/[\u0A00-\u0A7F]/.test(converted)) {
+    converted = converted.replace(/[\u0A00-\u0A7F]+/g, " ").trim();
+    if (!converted || converted.length < 5) {
+      converted = "Sat Sri Akal! Main Steve haan, tuhada AI assistant. Dasso aaj ki sewa karan?";
+    }
+  }
+  return converted;
+}
+
+/**
  * Phonetic smoothing for Roman Urdu & Roman Punjabi to eliminate robotic glitches.
  */
 function smoothRomanPhonetics(raw: string): string {
@@ -354,9 +457,29 @@ export function speakAsSteve(
     .replace(/\s+/g, " ")
     .trim();
 
+  const activeProfile =
+    profile ||
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
+      : "natural_male");
+
+  const activeLang =
+    preferredLang ||
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto"
+      : "auto");
+
+  const maleVoice = getSteveMaleVoice(activeProfile, activeLang, cleanText);
+  const hasNativeUrVoice = Boolean(
+    maleVoice && (maleVoice.lang.startsWith("ur") || maleVoice.lang.startsWith("pa") || maleVoice.name.toLowerCase().includes("urdu") || maleVoice.name.toLowerCase().includes("punjabi"))
+  );
+
+  // If no native Urdu/Punjabi TTS engine is available on the OS, transliterate native script into Roman script
+  cleanText = convertScriptToRomanIfNeeded(cleanText, hasNativeUrVoice);
+
   // If text is Roman Urdu/Punjabi, apply phonetic smoothing
   const detected = detectTextLanguageHint(cleanText);
-  if (detected === "roman_ur" || detected === "roman_pa") {
+  if (detected === "roman_ur" || detected === "roman_pa" || activeLang === "roman-urdu" || activeLang === "punjabi") {
     cleanText = smoothRomanPhonetics(cleanText);
   }
 
@@ -380,19 +503,6 @@ export function speakAsSteve(
       const utterance = new SpeechSynthesisUtterance(cleanText);
       currentUtterance = utterance;
 
-      const activeProfile =
-        profile ||
-        (typeof window !== "undefined"
-          ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
-          : "natural_male");
-
-      const activeLang =
-        preferredLang ||
-        (typeof window !== "undefined"
-          ? (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto"
-          : "auto");
-
-      const maleVoice = getSteveMaleVoice(activeProfile, activeLang, cleanText);
       if (maleVoice) {
         utterance.voice = maleVoice;
         utterance.lang = maleVoice.lang;
