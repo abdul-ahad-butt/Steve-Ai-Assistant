@@ -137,15 +137,28 @@ body { background: var(--bg-dark); color: var(--text); min-height: 100vh; displa
 .bottom-bar { display: flex; justify-content: space-around; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(12px); border-top: 1px solid var(--border); padding: 0.85rem; position: sticky; bottom: 0; }
 .bar-btn { background: none; border: none; color: var(--muted); font-size: 0.85rem; font-weight: 600; cursor: pointer; }
 .bar-btn.active { color: var(--cyan); }`,
-      "app.js": `let items = JSON.parse(localStorage.getItem('steve_expenses') || '[]');
-
-if (items.length === 0) {
-  items = [
-    { desc: "Cloudflare Edge Deployment", amount: 20.00, category: "💻 Tech", date: new Date().toISOString() },
-    { desc: "Domain Registration (.dev)", amount: 14.50, category: "💻 Tech", date: new Date().toISOString() },
-    { desc: "Espresso & Team Lunch", amount: 35.00, category: "🍔 Food", date: new Date().toISOString() }
-  ];
+      "app.js": `function safeGetStorage(key, fallback) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      var raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    }
+  } catch (e) {}
+  return fallback;
 }
+function safeSetStorage(key, val) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, JSON.stringify(val));
+    }
+  } catch (e) {}
+}
+
+let items = safeGetStorage('steve_expenses', [
+  { desc: "Cloudflare Edge Deployment", amount: 20.00, category: "💻 Tech", date: new Date().toISOString() },
+  { desc: "Domain Registration (.dev)", amount: 14.50, category: "💻 Tech", date: new Date().toISOString() },
+  { desc: "Espresso & Team Lunch", amount: 35.00, category: "🍔 Food", date: new Date().toISOString() }
+]);
 
 const form = document.getElementById('expenseForm');
 const txList = document.getElementById('txList');
@@ -170,7 +183,7 @@ function render() {
 
   const net = 3400 - sum;
   totalBalance.textContent = \`$\${net.toFixed(2)}\`;
-  localStorage.setItem('steve_expenses', JSON.stringify(items));
+  safeSetStorage('steve_expenses', items);
 }
 
 form.addEventListener('submit', (e) => {
@@ -379,8 +392,59 @@ export const ProjectBuilderTab: React.FC = () => {
     const css = files["style.css"] || "";
     const js = files["app.js"] || "";
 
-    // Inject live CSS and JS directly into the iframe bundle
+    // In-memory localStorage fallback shim to prevent any SecurityError in sandboxed previews
+    const storageShim = `<script>
+(function() {
+  var _mem = {};
+  var mockStorage = {
+    getItem: function(k) { return Object.prototype.hasOwnProperty.call(_mem, k) ? _mem[k] : null; },
+    setItem: function(k, v) { _mem[k] = String(v); },
+    removeItem: function(k) { delete _mem[k]; },
+    clear: function() { _mem = {}; },
+    key: function(i) { return Object.keys(_mem)[i] || null; },
+    get length() { return Object.keys(_mem).length; }
+  };
+  var works = false;
+  try {
+    if (typeof window !== 'undefined' && 'localStorage' in window) {
+      var t = '__test_ls__';
+      window.localStorage.setItem(t, '1');
+      window.localStorage.removeItem(t);
+      works = true;
+    }
+  } catch(e) {
+    works = false;
+  }
+  if (!works) {
+    try {
+      Object.defineProperty(window, 'localStorage', {
+        value: mockStorage,
+        configurable: true,
+        enumerable: true,
+        writable: true
+      });
+    } catch(err) {
+      try {
+        Object.defineProperty(Object.getPrototypeOf(window), 'localStorage', {
+          get: function() { return mockStorage; },
+          configurable: true,
+          enumerable: true
+        });
+      } catch(err2) {
+        try { window.localStorage = mockStorage; } catch(err3) {}
+      }
+    }
+  }
+})();
+</script>`;
+
+    // Inject live CSS, JS, and storage shim directly into the iframe bundle
     let bundled = html;
+    if (bundled.includes("<head>")) {
+      bundled = bundled.replace("<head>", `<head>${storageShim}`);
+    } else {
+      bundled = storageShim + bundled;
+    }
     if (css) {
       bundled = bundled.replace("</head>", `<style>${css}</style></head>`);
     }
@@ -740,7 +804,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Mobile Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-modals"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
                   className="w-full h-full border-none bg-[#070b14]"
                 />
                 {/* Home Indicator Bar */}
@@ -754,7 +818,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Android Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-modals"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
                   className="w-full h-full border-none bg-[#070b14]"
                 />
               </div>
@@ -764,7 +828,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Desktop Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-modals"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
                   className="w-full h-full border-none bg-white"
                 />
               </div>

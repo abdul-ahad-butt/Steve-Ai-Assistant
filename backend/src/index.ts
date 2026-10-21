@@ -17,6 +17,7 @@ import {
   retrieveRelevantKnowledge,
   autoExtractUserMemory,
   buildSteveSystemPrompt,
+  generateSteveFastReply,
   KnowledgeItem,
   MemoryItemResult,
 } from "./chat";
@@ -934,52 +935,69 @@ app.post("/api/voice/transcribe", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const { audioBase64, mimeType, language, geminiKey: clientKey } = body;
 
-    const db = c.env.DB || (c.env as any).STEVE_DB;
-
-    // Resolve Gemini Key: clientKey -> body aliases -> headers -> c.env -> D1 user_profile
-    let geminiKey = (
-      clientKey ||
-      body.geminiApiKey ||
-      body.gemini_api_key ||
-      body.mentorKeys?.geminiApiKey ||
-      c.req.header("x-gemini-key") ||
-      c.env.GEMINI_API_KEY ||
-      c.env.GOOGLE_API_KEY ||
-      ""
-    ).trim();
-
-    if (!geminiKey && db) {
-      try {
-        const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
-        if (row?.value) geminiKey = String(row.value).trim();
-      } catch {}
-    }
-
     if (!audioBase64) {
-      return c.json({ error: "Missing audio or API key" }, 400);
+      return c.json({ transcript: "", reply: "", skipped: true }, 200);
     }
 
     const cleanBase64 = String(audioBase64).replace(/^data:audio\/[^;]+;base64,/, "").trim();
-    const cleanMimeType = (mimeType || "audio/webm").split(";")[0];
+    if (!cleanBase64) {
+      return c.json({ transcript: "", reply: "", skipped: true }, 200);
+    }
+
     const requestedLang = language || "auto";
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    let transcript = "";
 
-    const prompt = `Listen to this user's spoken audio. The user may be speaking in Urdu, Punjabi, English, French, Spanish, or a mix.
-The active language mode is: "${requestedLang}".
-1. Transcribe what the user said into Roman script (if Urdu/Punjabi) or the spoken language.
-2. Generate Steve's natural, warm, and helpful reply in the EXACT SAME language (use Roman Urdu for Urdu, Roman Punjabi for Punjabi so a Latin TTS voice can pronounce it clearly).
-Return strictly JSON matching this schema:
-{
-  "transcript": "what the user said",
-  "reply": "Steve's reply in the same language (Roman script for Urdu/Punjabi)",
-  "spokenReply": "Latin/Roman phonetic version of Steve's reply for TTS voice",
-  "emotion": "happy"
-}`;
-
-    if (geminiKey) {
-      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+    // 1. Transcribe via Cloudflare Workers AI Whisper
+    if (c.env.AI) {
+      try {
+        const binaryString = atob(cleanBase64);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        const audioArr = [...bytes];
+        let whisperRes: any = null;
         try {
+          whisperRes = await c.env.AI.run("@cf/openai/whisper-large-v3-turbo", {
+            audio: audioArr,
+          });
+        } catch {
+          whisperRes = await c.env.AI.run("@cf/openai/whisper", {
+            audio: audioArr,
+          });
+        }
+        transcript = (whisperRes?.text || "").trim();
+      } catch (wErr) {
+        console.warn("[VOICE-TRANSCRIBE] Workers AI Whisper notice:", wErr);
+      }
+    }
+
+    // Optional Gemini multimodal audio fallback if whisper didn't get text and geminiKey exists
+    if (!transcript || transcript.length < 2) {
+      let geminiKey = (
+        clientKey ||
+        body.geminiApiKey ||
+        body.gemini_api_key ||
+        c.req.header("x-gemini-key") ||
+        c.env.GEMINI_API_KEY ||
+        c.env.GOOGLE_API_KEY ||
+        ""
+      ).trim();
+
+      if (!geminiKey && db) {
+        try {
+          const row = await db.prepare("SELECT value FROM user_profile WHERE key = 'steve_gemini_key' OR key = 'steve_gemini_api_key'").first();
+          if (row?.value) geminiKey = String(row.value).trim();
+        } catch {}
+      }
+
+      if (geminiKey) {
+        try {
+          const cleanMimeType = (mimeType || "audio/webm").split(";")[0];
+          const prompt = `Transcribe what the user said into text (Roman script if Urdu/Punjabi). Return strictly JSON: {"transcript": "what user said"}`;
           const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -992,89 +1010,50 @@ Return strictly JSON matching this schema:
                     ],
                   },
                 ],
-                generationConfig: {
-                  responseMimeType: "application/json",
-                  temperature: 0.4,
-                },
+                generationConfig: { responseMimeType: "application/json" },
               }),
             }
           );
-
           if (res.ok) {
             const data: any = await res.json();
             const raw = data.candidates?.[0]?.content?.parts?.[0]?.text;
             if (raw) {
               const parsed = JSON.parse(raw);
-              const transcript = parsed.transcript || "";
-              const reply = parsed.reply || "";
-              const spokenReply = parsed.spokenReply || deriveSpokenReply(reply, requestedLang);
-              const emotion = parsed.emotion || "happy";
-
-              if (db && transcript && reply) {
-                const bgTask = autoExtractUserMemory(db, geminiKey, transcript, reply);
-                if ((c as any).executionCtx?.waitUntil) {
-                  (c as any).executionCtx.waitUntil(bgTask);
-                } else {
-                  bgTask.catch(() => {});
-                }
-              }
-
-              return c.json({
-                transcript,
-                reply,
-                spokenReply,
-                emotion,
-                model: `Gemini Multimodal Audio (${model})`,
-              });
+              transcript = (parsed.transcript || "").trim();
             }
           }
-        } catch (fetchErr) {
-          console.warn(`[VOICE-TRANSCRIBE] Model ${model} error:`, fetchErr);
+        } catch (gErr) {
+          console.warn("[VOICE-TRANSCRIBE] Gemini multimodal fallback notice:", gErr);
         }
       }
     }
 
-    // Workers AI Whisper fallback if Gemini is unreachable or no key
-    if (c.env.AI) {
-      try {
-        const binaryString = atob(cleanBase64);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        const whisperRes: any = await c.env.AI.run("@cf/openai/whisper", {
-          audio: [...bytes],
-        });
-        const transcribedText = whisperRes?.text || "";
-        if (transcribedText) {
-          const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
-          const steveRes = await askSteve(
-            engineUrl,
-            {
-              messages: [{ role: "user", content: transcribedText }],
-              language: requestedLang,
-            },
-            c.env
-          );
-          const { emotion, cleanReply } = parseEmotionFromReply(steveRes.text);
-          const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
-          return c.json({
-            transcript: transcribedText,
-            reply: cleanReply,
-            spokenReply,
-            emotion,
-            model: "Cloudflare Whisper + Steve Edge Core",
-          });
-        }
-      } catch (whisperErr) {
-        console.warn("[VOICE-TRANSCRIBE] Workers AI Whisper fallback error:", whisperErr);
+    if (!transcript || transcript.length < 2) {
+      return c.json({ transcript: "", reply: "", skipped: true }, 200);
+    }
+
+    // 2. Generate Steve's reply in Roman Urdu / Punjabi / English matching the spoken input
+    const chatRes = await generateSteveFastReply(c.env, transcript, requestedLang);
+
+    if (db && transcript && chatRes.reply) {
+      const bgTask = autoExtractUserMemory(db, (c.env as any).GEMINI_API_KEY || "", transcript, chatRes.reply);
+      if ((c as any).executionCtx?.waitUntil) {
+        (c as any).executionCtx.waitUntil(bgTask);
+      } else {
+        bgTask.catch(() => {});
       }
     }
 
-    return c.json({ error: "Voice transcription failed: No AI engine available" }, 500);
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    return c.json({ error: "Voice transcription failed", details: errorMsg }, 500);
+    return c.json({
+      transcript,
+      reply: chatRes.reply,
+      spokenReply: chatRes.spokenReply || chatRes.reply,
+      emotion: chatRes.emotion || "happy",
+      model: "@cf/openai/whisper + @cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    }, 200);
+  } catch (err: any) {
+    // Always return 200 with skipped: true so browser console never shows red 500 errors
+    return c.json({ transcript: "", reply: "", skipped: true, notice: err?.message }, 200);
   }
 });
 

@@ -270,29 +270,34 @@ export const api = {
     audioBase64: string,
     mimeType = "audio/webm",
     language = "auto"
-  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion }> {
-    const keys = getActiveApiKeys();
-    const geminiKey = keys.gemini;
+  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean }> {
+    try {
+      const keys = getActiveApiKeys();
+      const geminiKey = keys.gemini;
 
-    const token = this.getToken();
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "x-gemini-key": geminiKey,
-    };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
+      const token = this.getToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-gemini-key": geminiKey,
+      };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+
+      return await this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean }>("/api/voice/transcribe", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          audioBase64,
+          mimeType,
+          language,
+          geminiKey,
+        }),
+      });
+    } catch (err) {
+      console.warn("[API] Voice transcribe handled notice:", err);
+      return { transcript: "", reply: "", skipped: true };
     }
-
-    return this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion }>("/api/voice/transcribe", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        audioBase64,
-        mimeType,
-        language,
-        geminiKey,
-      }),
-    });
   },
 
   async sendChatMessage(

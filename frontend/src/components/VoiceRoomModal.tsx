@@ -67,8 +67,82 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const animFrameRef = useRef<number | null>(null);
+  const isOpenRef = useRef<boolean>(isOpen);
+
+  // Dedicated unmount cleanup
+  useEffect(() => {
+    return () => {
+      isOpenRef.current = false;
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      mediaRecorderRef.current = null;
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+      audioChunksRef.current = [];
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
+      }
+      if (audioContextRef.current) {
+        audioContextRef.current.close().catch(() => {});
+        audioContextRef.current = null;
+      }
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Keep refs in sync with state for event callbacks
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+    if (!isOpen) {
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      mediaRecorderRef.current = null;
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+      audioChunksRef.current = [];
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
+      }
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     callStatusRef.current = callStatus;
   }, [callStatus]);
@@ -231,6 +305,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
    */
   const dispatchPromptToSteve = useCallback(
     async (promptText: string) => {
+      if (!isOpenRef.current) return;
       const trimmed = (promptText || "").trim();
 
       // Clear silence timer immediately while processing
@@ -241,6 +316,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
       // Check if we have audio recorded or if promptText is meaningful
       const audioData = await getRecordedAudioBase64();
+      if (!isOpenRef.current) return;
 
       // If no audio and text is purely empty or 1-2 char noise, ignore
       if (!audioData && (!trimmed || isFillerNoise(trimmed))) {
@@ -270,10 +346,10 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       const isShortMismatch = !trimmed || trimmed.length <= 4 || /^(get|got|the|cut|good|cat|god|it|at|hi|hey|a|an)$/i.test(trimmed);
       const isMultilingualMode = voiceLang === "auto" || voiceLang === "roman-urdu" || voiceLang === "punjabi" || voiceLang === "ur-PK" || voiceLang === "pa-IN";
 
-      if (audioData && (isShortMismatch || isMultilingualMode)) {
+      if (audioData && (isShortMismatch || isMultilingualMode) && isOpenRef.current) {
         try {
           const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
-          if (transcribeRes && transcribeRes.reply) {
+          if (isOpenRef.current && transcribeRes && transcribeRes.reply && !transcribeRes.skipped) {
             userPromptToDisplay = transcribeRes.transcript || trimmed || "Voice query";
             finalReply = transcribeRes.reply;
             finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
@@ -284,8 +360,10 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         }
       }
 
+      if (!isOpenRef.current) return;
+
       // 2. If not answered via audio endpoint, call /api/chat with recognized text
-      if (!answered) {
+      if (!answered && isOpenRef.current) {
         const textToQuery = trimmed || "Hello Steve";
         userPromptToDisplay = textToQuery;
         try {
@@ -294,7 +372,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               role: "system",
               content:
                 systemPrompt ||
-                "You are Steve, an elite AI systems engineer and cybersecurity strategist. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation.",
+                "You are Steve, an elite AI systems engineer and cybersecurity strategist. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation. If Urdu or Punjabi, reply in fluent Roman script.",
             },
             {
               role: "user",
@@ -303,13 +381,17 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           ];
 
           const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512, undefined, voiceLang);
-          finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
-          finalSpoken = response.spokenReply || finalReply;
-          answered = true;
+          if (isOpenRef.current) {
+            finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
+            finalSpoken = response.spokenReply || finalReply;
+            answered = true;
+          }
         } catch (chatErr) {
           console.error("[VOICE ROOM] Chat fallback error:", chatErr);
         }
       }
+
+      if (!isOpenRef.current) return;
 
       // Reset recorded audio chunks for next turn
       audioChunksRef.current = [];
@@ -337,32 +419,47 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
         .trim();
 
-      const cleanSpoken = (finalSpoken || cleanAnswer)
+      const rawSpoken = (finalSpoken || cleanAnswer)
         .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
         .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
         .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
         .trim();
 
+      // Ensure speechText is strictly Roman/Latin script for UK English Male TTS
+      let cleanSpoken = rawSpoken;
+      if (/[\u0600-\u06FF]/.test(cleanSpoken)) {
+        cleanSpoken = cleanSpoken.replace(/[\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ").trim();
+        if (!cleanSpoken || cleanSpoken.length < 5) {
+          cleanSpoken = "Ji, main Steve hoon. Bataiye aaj kis project pe kaam karna hai?";
+        }
+      }
+
+      let displayedAnswer = cleanAnswer;
+      if (/[\u0600-\u06FF]/.test(displayedAnswer)) {
+        displayedAnswer = cleanSpoken || "Ji, main Steve hoon. Bataiye aaj kis cheez pe kaam karein?";
+      }
+
       setLastUserSpeech(userPromptToDisplay);
-      setSteveReplyText(cleanAnswer);
+      setSteveReplyText(displayedAnswer);
       setCallStatus("speaking");
 
       if (onMessageLogged) {
-        onMessageLogged(userPromptToDisplay, cleanAnswer);
+        onMessageLogged(userPromptToDisplay, displayedAnswer);
       }
 
       // Speak response using guaranteed Roman script
       speakAsSteve(
         cleanSpoken || cleanAnswer,
         () => {
-          setCallStatus("speaking");
+          if (isOpenRef.current) setCallStatus("speaking");
         },
         () => {
+          if (!isOpenRef.current) return;
           setCallStatus("listening");
           audioChunksRef.current = [];
           if (!isMutedRef.current && recognitionRef.current) {
             setTimeout(() => {
-              if (callStatusRef.current === "listening" && !isMutedRef.current) {
+              if (isOpenRef.current && callStatusRef.current === "listening" && !isMutedRef.current) {
                 try {
                   recognitionRef.current.start();
                 } catch {}
@@ -565,6 +662,26 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   };
 
   const handleEndCall = () => {
+    isOpenRef.current = false;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    audioChunksRef.current = [];
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -573,6 +690,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         recognitionRef.current.abort();
       } catch {}
     }
+    recognitionRef.current = null;
     onClose();
   };
 
