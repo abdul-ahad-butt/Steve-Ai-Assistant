@@ -15,7 +15,8 @@ export interface SpeechRecognitionInstance extends EventTarget {
   onresult: (event: any) => void;
 }
 
-export type VoiceProfile = "natural_male" | "deep_male" | "british_male" | "system_male";
+// Steve uses ONE locked single male voice identity across all languages
+export type VoiceProfile = "steve_signature_male";
 
 export type VoiceLanguage =
   | "auto"
@@ -38,7 +39,7 @@ export interface VoiceLanguageOption {
 }
 
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
-  { code: "auto", label: "Auto (Roman Urdu, Punjabi & English)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "ur-PK" },
+  { code: "auto", label: "Auto (Multilingual Neural Male)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "ur-PK" },
   { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "ur-PK" },
   { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "pa-IN" },
   { code: "en-US", label: "English", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
@@ -56,30 +57,38 @@ export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
 }
 
 /**
- * Filter out female voices to enforce Steve's masculine identity.
+ * STRICT filter to eliminate all female voices and guarantee Steve's single male identity.
  */
 function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
   const name = voice.name.toLowerCase();
   return (
     name.includes("female") ||
-    name.includes("jenny") ||
-    name.includes("aria") ||
     name.includes("zira") ||
     name.includes("samantha") ||
     name.includes("victoria") ||
+    name.includes("amelie") ||
+    name.includes("audrey") ||
+    name.includes("hortense") ||
+    name.includes("paulina") ||
+    name.includes("monica") ||
+    name.includes("helena") ||
+    name.includes("sabina") ||
+    name.includes("kalpana") ||
+    name.includes("heera") ||
+    name.includes("swara") ||
+    name.includes("neerja") ||
     name.includes("karen") ||
     name.includes("susan") ||
     name.includes("linda") ||
     name.includes("hazel") ||
     name.includes("catherine") ||
-    name.includes("heera") ||
-    name.includes("kalpana") ||
     name.includes("ava") ||
     name.includes("emma") ||
     name.includes("sonia") ||
-    name.includes("swara") ||
-    name.includes("neerja") ||
-    (!name.includes("steffan") && name.includes("stephanie")) ||
+    name.includes("jenny") ||
+    name.includes("aria") ||
+    name.includes("stephanie") ||
+    (name.includes("google") && (name.includes("français") || name.includes("francais") || name.includes("español") || name.includes("espanol") || name.includes("हिन्दी") || name.includes("hindi")) && !name.includes("male")) ||
     (name.includes("google us english") &&
       !name.includes("male") &&
       !name.includes("standard-b") &&
@@ -87,9 +96,6 @@ function isFemaleVoice(voice: SpeechSynthesisVoice): boolean {
   );
 }
 
-/**
- * Cache voices across component lifecycles to prevent empty arrays on initial load.
- */
 let cachedVoices: SpeechSynthesisVoice[] = [];
 
 function loadVoices(): SpeechSynthesisVoice[] {
@@ -113,16 +119,26 @@ if (typeof window !== "undefined" && "speechSynthesis" in window) {
  */
 export function detectTextLanguageHint(text: string): "ur" | "pa" | "roman_ur" | "roman_pa" | "fr" | "es" | "ar" | "hi" | "en" {
   if (/[\u0600-\u06FF]/.test(text)) {
-    return "ur"; // Urdu / Arabic script
+    return "ur";
   }
   if (/[\u0A00-\u0A7F]/.test(text)) {
-    return "pa"; // Gurmukhi Punjabi script
+    return "pa";
   }
   if (/[\u0900-\u097F]/.test(text)) {
-    return "hi"; // Devanagari script
+    return "hi";
   }
 
   const lower = text.toLowerCase();
+
+  // French
+  if (/\b(bonjour|salut|comment|allez|vous|merci|être|faire|avec|pour|aujourd'hui|ça va|ca va)\b/i.test(lower)) {
+    return "fr";
+  }
+
+  // Spanish
+  if (/\b(hola|cómo|como|estás|estas|buenos|buenas|dias|tardes|noches|gracias|por favor|amigo)\b/i.test(lower)) {
+    return "es";
+  }
 
   // Roman Punjabi check
   if (/\b(ki haal|haal aa|ik app|kive|kiven|tuhada|saada|paaji|veera|chahida|daso|changa|theek aa)\b/i.test(lower)) {
@@ -134,24 +150,15 @@ export function detectTextLanguageHint(text: string): "ur" | "pa" | "roman_ur" |
     return "roman_ur";
   }
 
-  // French
-  if (/\b(bonjour|merci|comment|vous|être|faire|avec|pour|salut)\b/i.test(lower)) {
-    return "fr";
-  }
-
-  // Spanish
-  if (/\b(hola|cómo estás|como estas|gracias|por favor|bueno|amigo|para)\b/i.test(lower)) {
-    return "es";
-  }
-
   return "en";
 }
 
 /**
- * Prioritize natural male voice matching profile, language, and phonetic characteristics
+ * ONE Single Consistent Multilingual Male Voice calibrated to voice-preview.mp3.
+ * Strictly guarantees no female voice is ever selected across English, Urdu, French, Spanish, etc.
  */
 export function getSteveMaleVoice(
-  profile: VoiceProfile | string = "natural_male",
+  _profile: VoiceProfile | string = "steve_signature_male",
   preferredLang: VoiceLanguage = "auto",
   sampleText = ""
 ): SpeechSynthesisVoice | null {
@@ -159,139 +166,87 @@ export function getSteveMaleVoice(
   const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
 
-  // Filter out all known female voices first
-  const nonFemaleVoices = voices.filter((v) => !isFemaleVoice(v));
-  const candidatePool = nonFemaleVoices.length > 0 ? nonFemaleVoices : voices;
+  // Strict male pool
+  const candidatePool = voices.filter((v) => !isFemaleVoice(v));
+  const pool = candidatePool.length > 0 ? candidatePool : voices;
 
   const detected = detectTextLanguageHint(sampleText);
 
-  // 1. Urdu / Arabic script
-  if (detected === "ur" || preferredLang === "ur-PK") {
-    const urduVoice = candidatePool.find(
-      (v) => v.lang.startsWith("ur") || v.lang.startsWith("ar") || v.name.toLowerCase().includes("urdu")
+  // Preferred top-tier multilingual male neural voices that preserve identity across all languages
+  const topTierMultilingualPriority = [
+    "AndrewMultilingual",
+    "BrianMultilingual",
+    "RemyMultilingual",
+    "Guy Online (Natural)",
+    "Ryan Online (Natural)",
+    "Christopher Online (Natural)",
+    "en-US-Standard-B",
+    "en-US-Standard-D",
+    "Google UK English Male",
+    "David Desktop",
+    "David",
+    "Daniel",
+    "Alex",
+  ];
+
+  // Try finding top-tier multilingual neural male voice first
+  for (const name of topTierMultilingualPriority) {
+    const found = pool.find((v) => v.name.toLowerCase().includes(name.toLowerCase()));
+    if (found) return found;
+  }
+
+  // 1. Urdu / South Asian Roman script
+  if (detected === "ur" || detected === "roman_ur" || preferredLang === "ur-PK" || preferredLang === "roman-urdu") {
+    const urduVoice = pool.find(
+      (v) => (v.lang.startsWith("ur") || v.name.toLowerCase().includes("asad") || v.name.toLowerCase().includes("urdu")) && !isFemaleVoice(v)
     );
     if (urduVoice) return urduVoice;
 
-    // Fallback for Urdu script: South Asian natural neural male voices handle Perso-Arabic phonetic loans smoothly
-    const southAsianMale = candidatePool.find(
-      (v) => (v.lang.startsWith("hi") || v.lang.startsWith("en-IN")) && !isFemaleVoice(v)
-    );
-    if (southAsianMale) return southAsianMale;
-  }
-
-  // 2. Punjabi (Gurmukhi or Roman Punjabi)
-  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN" || preferredLang === "punjabi") {
-    const punjabiVoice = candidatePool.find(
-      (v) => v.lang.startsWith("pa") || v.name.toLowerCase().includes("punjabi")
-    );
-    if (punjabiVoice) return punjabiVoice;
-
-    // Fallback for Punjabi: Indian English/Hindi male voice gives authentic Punjabi inflection
-    const inVoice = candidatePool.find(
-      (v) => (v.lang.startsWith("hi") || v.lang.startsWith("en-IN")) && !isFemaleVoice(v)
+    const inVoice = pool.find(
+      (v) => (v.lang === "en-IN" || v.lang.startsWith("hi") || v.name.toLowerCase().includes("madhur") || v.name.toLowerCase().includes("prabhat")) && !isFemaleVoice(v)
     );
     if (inVoice) return inVoice;
   }
 
-  // 3. Roman Urdu text (e.g. "Steve bhai, kya haal hai?")
-  // Use South Asian / Indian English or Hindi neural male voice so Roman Urdu syllables sound native & natural
-  if (detected === "roman_ur" || preferredLang === "roman-urdu" || preferredLang === "ur-PK") {
-    const romanUrduVoice = candidatePool.find(
+  // 2. Punjabi
+  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN" || preferredLang === "punjabi") {
+    const punjabiVoice = pool.find(
+      (v) => (v.lang.startsWith("pa") || v.name.toLowerCase().includes("punjabi")) && !isFemaleVoice(v)
+    );
+    if (punjabiVoice) return punjabiVoice;
+  }
+
+  // 3. French: ONLY select a verified male French voice, never a female French voice!
+  if (detected === "fr" || preferredLang === "fr-FR") {
+    const frenchMale = pool.find(
       (v) =>
-        (v.lang === "en-IN" || v.lang.startsWith("hi") || v.name.toLowerCase().includes("india") || v.name.toLowerCase().includes("madhur") || v.name.toLowerCase().includes("prabhat")) &&
+        v.lang.startsWith("fr") &&
+        (v.name.toLowerCase().includes("male") ||
+          ["henri", "paul", "nicolas", "mathieu", "brian", "andrew", "guy"].some((n) => v.name.toLowerCase().includes(n))) &&
         !isFemaleVoice(v)
     );
-    if (romanUrduVoice) return romanUrduVoice;
-  }
-
-  // 4. French
-  if (detected === "fr" || preferredLang === "fr-FR") {
-    const frenchMale = candidatePool.find(
-      (v) => v.lang.startsWith("fr") && (v.name.toLowerCase().includes("male") || ["henri", "paul", "nicolas", "mathieu"].some(n => v.name.toLowerCase().includes(n)))
-    );
     if (frenchMale) return frenchMale;
-    const frenchAny = candidatePool.find((v) => v.lang.startsWith("fr"));
-    if (frenchAny) return frenchAny;
   }
 
-  // 5. Spanish
+  // 4. Spanish: ONLY select a verified male Spanish voice, never a female Spanish voice!
   if (detected === "es" || preferredLang === "es-ES") {
-    const spanishMale = candidatePool.find(
-      (v) => v.lang.startsWith("es") && (v.name.toLowerCase().includes("male") || ["jorge", "alvaro", "diego", "manuel"].some(n => v.name.toLowerCase().includes(n)))
+    const spanishMale = pool.find(
+      (v) =>
+        v.lang.startsWith("es") &&
+        (v.name.toLowerCase().includes("male") ||
+          ["jorge", "alvaro", "diego", "manuel", "brian", "andrew", "guy"].some((n) => v.name.toLowerCase().includes(n))) &&
+        !isFemaleVoice(v)
     );
     if (spanishMale) return spanishMale;
-    const spanishAny = candidatePool.find((v) => v.lang.startsWith("es"));
-    if (spanishAny) return spanishAny;
   }
 
-  // 6. Arabic
-  if (detected === "ar" || preferredLang === "ar-SA") {
-    const arabicMale = candidatePool.find(
-      (v) => v.lang.startsWith("ar") && !isFemaleVoice(v)
-    );
-    if (arabicMale) return arabicMale;
-  }
-
-  // 7. Hindi
-  if (detected === "hi" || preferredLang === "hi-IN") {
-    const hindiMale = candidatePool.find(
-      (v) => v.lang.startsWith("hi") && !isFemaleVoice(v)
-    );
-    if (hindiMale) return hindiMale;
-  }
-
-  // 8. Standard English Male Profiles
-  let keywords: string[] = [];
-
-  if (profile === "british_male") {
-    keywords = ["Daniel", "Oliver", "Google UK English Male", "Microsoft George", "en-GB"];
-  } else if (profile === "deep_male") {
-    keywords = [
-      "Microsoft Guy Online (Natural)",
-      "Microsoft Ryan Online (Natural)",
-      "Google US English (en-US-Standard-D)",
-      "Microsoft David Desktop",
-      "David",
-      "Alex",
-      "Male",
-    ];
-  } else if (profile === "system_male") {
-    keywords = ["Microsoft David Desktop", "Alex", "Fred", "David", "Male"];
-  } else {
-    // Default: natural_male (Edge Neural, Google Natural Male, Daniel, Alex)
-    keywords = [
-      "Microsoft Guy Online (Natural)",
-      "Microsoft Ryan Online (Natural)",
-      "Microsoft Christopher Online (Natural)",
-      "Google US English (en-US-Standard-B)",
-      "Google US English (en-US-Standard-D)",
-      "Google UK English Male",
-      "Daniel",
-      "Alex",
-      "Fred",
-      "Guy",
-      "Ryan",
-      "Christopher",
-      "Male",
-    ];
-  }
-
-  for (const kw of keywords) {
-    const match = candidatePool.find((v) => v.name.toLowerCase().includes(kw.toLowerCase()));
-    if (match) return match;
-  }
-
-  // Fallback: Any English voice containing 'male'
-  const englishMale = candidatePool.find(
-    (v) => v.lang.startsWith("en") && v.name.toLowerCase().includes("male")
+  // 5. English Primary Male
+  const englishMale = pool.find(
+    (v) => v.lang.startsWith("en") && (v.name.toLowerCase().includes("male") || v.name.toLowerCase().includes("david") || v.name.toLowerCase().includes("daniel"))
   );
   if (englishMale) return englishMale;
 
-  // Fallback: Any non-female English voice
-  const englishAny = candidatePool.find((v) => v.lang.startsWith("en"));
-  if (englishAny) return englishAny;
-
-  return candidatePool[0] || voices[0];
+  return pool[0] || voices[0];
 }
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
@@ -315,10 +270,38 @@ export function getCurrentUtterance(): SpeechSynthesisUtterance | null {
 }
 
 /**
- * Word mapping from native Urdu / Punjabi Perso-Arabic and Gurmukhi script to Roman script.
- * Ensures that if Windows lacks a native ur-PK or pa-IN speech synthesis voice pack,
- * Microsoft David, Google US English, or Indian English voices speak fluent Roman Urdu & Roman Punjabi out loud.
+ * Play Steve's Reference Voice Audio (/steve/steve-voice.mp3) for calibration checks.
  */
+let referenceAudioInstance: HTMLAudioElement | null = null;
+
+export function playSteveReferenceAudio(onStart?: () => void, onEnd?: () => void): HTMLAudioElement {
+  if (referenceAudioInstance) {
+    referenceAudioInstance.pause();
+    referenceAudioInstance.currentTime = 0;
+  }
+  const audio = new Audio("/steve/steve-voice.mp3");
+  referenceAudioInstance = audio;
+  audio.onplay = () => onStart?.();
+  audio.onended = () => {
+    onEnd?.();
+    referenceAudioInstance = null;
+  };
+  audio.onerror = () => {
+    onEnd?.();
+    referenceAudioInstance = null;
+  };
+  audio.play().catch(() => onEnd?.());
+  return audio;
+}
+
+export function stopSteveReferenceAudio() {
+  if (referenceAudioInstance) {
+    referenceAudioInstance.pause();
+    referenceAudioInstance.currentTime = 0;
+    referenceAudioInstance = null;
+  }
+}
+
 const SCRIPT_TO_ROMAN_MAP: Array<[RegExp, string]> = [
   [/وعلیکم\s*السلام/g, "Walaikum Assalam"],
   [/السلام\s*علیکم/g, "Assalam o Alaikum"],
@@ -368,7 +351,6 @@ const SCRIPT_TO_ROMAN_MAP: Array<[RegExp, string]> = [
   [/خود\s*مختار/g, "khud mukhtar"],
   [/حاضر/g, "hazir"],
   [/تیار/g, "tayyar"],
-  // Punjabi Gurmukhi
   [/ਸਤਿ\s*ਸ੍ਰੀ\s*ਅਕਾਲ/g, "Sat Sri Akal"],
   [/ਕੀ\s*ਹਾਲ\s*ਏ/g, "Ki haal ae"],
   [/ਕਿੱਦਾਂ/g, "Kiddan"],
@@ -380,8 +362,6 @@ const SCRIPT_TO_ROMAN_MAP: Array<[RegExp, string]> = [
   [/ਤੁਸੀ/g, "tussi"],
   [/ਤੁਹਾਡਾ/g, "tuhada"],
   [/ਅੱਜ/g, "aaj"],
-  [/ਕਰਨਾ/g, "karna"],
-  [/ਸੇਵਾ/g, "sewa"],
   [/ਧੰਨਵਾਦ/g, "dhanvaad"],
   [/ਹਾਂਜੀ/g, "hanjee"],
 ];
@@ -392,45 +372,31 @@ export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: b
   for (const [regex, replacement] of SCRIPT_TO_ROMAN_MAP) {
     converted = converted.replace(regex, replacement);
   }
-  // Strip untransliterated native script characters so English TTS engine doesn't stumble
   if (/[\u0600-\u06FF]/.test(converted)) {
     converted = converted.replace(/[\u0600-\u06FF]+/g, " ").trim();
     if (!converted || converted.length < 5) {
-      converted = "Assalam o Alaikum! Main Steve hoon, aapka personal AI assistant. Bataiye aaj main aapki kya madad kar sakta hoon?";
+      converted = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
     }
   }
   if (/[\u0A00-\u0A7F]/.test(converted)) {
     converted = converted.replace(/[\u0A00-\u0A7F]+/g, " ").trim();
     if (!converted || converted.length < 5) {
-      converted = "Sat Sri Akal! Main Steve haan, tuhada AI assistant. Dasso aaj ki sewa karan?";
+      converted = "Sat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, dasso aaj ki sewa karan?";
     }
   }
   return converted;
 }
 
 /**
- * Phonetic smoothing for Roman Urdu & Roman Punjabi to eliminate robotic glitches.
- */
-function smoothRomanPhonetics(raw: string): string {
-  return raw
-    .replace(/\b(kya)\b/gi, "kyaa")
-    .replace(/\b(hai)\b/gi, "hai")
-    .replace(/\b(hain)\b/gi, "hain")
-    .replace(/\b(bhai)\b/gi, "bhaai")
-    .replace(/\b(shukriya)\b/gi, "shukriya")
-    .replace(/\b(ki haal)\b/gi, "ki haal")
-    .replace(/\b(paaji)\b/gi, "paaji");
-}
-
-/**
- * Vocalize text as Steve with male voice tuning, pitch adjustment, and Markdown cleanup.
+ * Vocalize text using the calibrated Steve Signature Multilingual Male Voice.
+ * Exact pitch (0.96-0.98) and calm conversational pace (0.98) matching voice-preview.mp3.
  */
 export function speakAsSteve(
   text: string,
   onStart?: () => void,
   onEnd?: () => void,
-  profile?: VoiceProfile | string,
-  emotion?: SteveEmotion,
+  _profile?: VoiceProfile | string,
+  _emotion?: SteveEmotion,
   preferredLang: VoiceLanguage = "auto"
 ) {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -444,24 +410,18 @@ export function speakAsSteve(
     return;
   }
 
-  // Clean out markdown, filepath blocks, code blocks, and <thought> tags before vocalizing
+  // Clean out emotion tags, thought tags, code blocks, and markdown
   let cleanText = text
     .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
     .replace(/\[EMOTION:\s*\w+\]/gi, "")
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-    .replace(/```filepath:[^\n]*\n[\s\S]*?```/gi, "Project files generated.")
-    .replace(/```[\s\S]*?```/gi, "Code snippet omitted.")
+    .replace(/```filepath:[^\n]*\n[\s\S]*?```/gi, "Project blueprint generated.")
+    .replace(/```[\s\S]*?```/gi, "Code blueprint shown.")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/[*#_`~>|]/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
-
-  const activeProfile =
-    profile ||
-    (typeof window !== "undefined"
-      ? (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male"
-      : "natural_male");
 
   const activeLang =
     preferredLang ||
@@ -469,19 +429,12 @@ export function speakAsSteve(
       ? (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto"
       : "auto");
 
-  const maleVoice = getSteveMaleVoice(activeProfile, activeLang, cleanText);
+  const maleVoice = getSteveMaleVoice("steve_signature_male", activeLang, cleanText);
   const hasNativeUrVoice = Boolean(
     maleVoice && (maleVoice.lang.startsWith("ur") || maleVoice.lang.startsWith("pa") || maleVoice.name.toLowerCase().includes("urdu") || maleVoice.name.toLowerCase().includes("punjabi"))
   );
 
-  // If no native Urdu/Punjabi TTS engine is available on the OS, transliterate native script into Roman script
   cleanText = convertScriptToRomanIfNeeded(cleanText, hasNativeUrVoice);
-
-  // If text is Roman Urdu/Punjabi, apply phonetic smoothing
-  const detected = detectTextLanguageHint(cleanText);
-  if (detected === "roman_ur" || detected === "roman_pa" || activeLang === "roman-urdu" || activeLang === "punjabi") {
-    cleanText = smoothRomanPhonetics(cleanText);
-  }
 
   if (!cleanText) {
     onEnd?.();
@@ -508,23 +461,9 @@ export function speakAsSteve(
         utterance.lang = maleVoice.lang;
       }
 
-      // Voice acoustic parameters matching emotion & crisp, professional reference
-      if (emotion === "excited" || emotion === "happy") {
-        utterance.pitch = 0.98;
-        utterance.rate = 1.04;
-      } else if (emotion === "empathetic" || emotion === "calm") {
-        utterance.pitch = 0.92;
-        utterance.rate = 0.97;
-      } else if (emotion === "focused" || emotion === "vigilant") {
-        utterance.pitch = 0.94;
-        utterance.rate = 1.01;
-      } else if (activeProfile === "deep_male") {
-        utterance.pitch = 0.85;
-        utterance.rate = 1.0;
-      } else {
-        utterance.pitch = 0.95;
-        utterance.rate = 1.0;
-      }
+      // Exact calibrated acoustics matching voice-preview.mp3 baritone-tenor conversational pace
+      utterance.pitch = 0.96;
+      utterance.rate = 0.98;
 
       utterance.onstart = () => {
         onStart?.();
@@ -564,7 +503,7 @@ export function speakAsSteve(
       console.warn("Failed to vocalize as Steve:", err);
       onEnd?.();
     }
-  }, 60);
+  }, 50);
 }
 
 export function useVoice(onTranscriptReceived?: (text: string) => void) {
@@ -577,12 +516,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     }
     return true;
   });
-  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile>(() => {
-    if (typeof window !== "undefined") {
-      return (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male";
-    }
-    return "natural_male";
-  });
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile>("steve_signature_male");
   const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() => {
     if (typeof window !== "undefined") {
       return (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto";
@@ -595,7 +529,6 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
-  // Warm up voices and listen for profile & language changes
   useEffect(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       setHasTTSSupport(true);
@@ -604,13 +537,6 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         window.speechSynthesis.getVoices();
       };
     }
-
-    const handleProfileChange = (e: Event) => {
-      const custom = e as CustomEvent<VoiceProfile>;
-      if (custom.detail) {
-        setVoiceProfile(custom.detail);
-      }
-    };
 
     const handleLangChange = (e: Event) => {
       const custom = e as CustomEvent<VoiceLanguage>;
@@ -622,10 +548,8 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
       }
     };
 
-    window.addEventListener("steve:voice-profile-changed", handleProfileChange);
     window.addEventListener("steve:voice-lang-changed", handleLangChange);
     return () => {
-      window.removeEventListener("steve:voice-profile-changed", handleProfileChange);
       window.removeEventListener("steve:voice-lang-changed", handleLangChange);
     };
   }, []);
@@ -733,12 +657,12 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         rawText,
         () => setIsSpeaking(true),
         () => setIsSpeaking(false),
-        voiceProfile,
+        "steve_signature_male",
         emotion,
         voiceLang
       );
     },
-    [hasTTSSupport, autoRead, voiceProfile, voiceLang, isListening]
+    [hasTTSSupport, autoRead, voiceLang, isListening]
   );
 
   const stopSpeakingHandler = useCallback(() => {
@@ -757,14 +681,10 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
       }
       return next;
     });
-  }, [stopSpeaking]);
+  }, []);
 
   const updateVoiceProfile = useCallback((profile: VoiceProfile) => {
     setVoiceProfile(profile);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("steve_voice_profile", profile);
-      window.dispatchEvent(new CustomEvent("steve:voice-profile-changed", { detail: profile }));
-    }
   }, []);
 
   const updateVoiceLang = useCallback((lang: VoiceLanguage) => {

@@ -9,13 +9,14 @@ import {
   Zap,
   X,
   Globe,
+  Camera,
+  CameraOff,
+  Eye,
 } from "lucide-react";
 import { SteveAvatar, type AvatarStatus } from "./SteveAvatar";
 import {
   speakAsSteve,
-  getSteveMaleVoice,
   getSpeechRecognitionLang,
-  type VoiceProfile,
   type VoiceLanguage,
   VOICE_LANGUAGES,
 } from "../hooks/useVoice";
@@ -42,13 +43,9 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   const [lastUserSpeech, setLastUserSpeech] = useState("");
   const [steveReplyText, setSteveReplyText] = useState("");
   const [audioLevel, setAudioLevel] = useState(0.2);
-  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile>(() => {
-    if (typeof window !== "undefined") {
-      return (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male";
-    }
-    return "natural_male";
-  });
-  const [activeVoiceName, setActiveVoiceName] = useState<string>("Male Engine");
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [cameraPermissionError, setCameraPermissionError] = useState<string | null>(null);
+
   const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() => {
     if (typeof window !== "undefined") {
       return (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto";
@@ -56,7 +53,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     return "auto";
   });
 
-  // Web Speech & Audio references
+  // Web Speech, Audio, and Video references
   const recognitionRef = useRef<any>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const callStatusRef = useRef<CallStatus>("listening");
@@ -68,6 +65,11 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
   const animFrameRef = useRef<number | null>(null);
   const isOpenRef = useRef<boolean>(isOpen);
+
+  // Live Camera Co-Presence references
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Dedicated unmount cleanup
   useEffect(() => {
@@ -91,6 +93,10 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
         mediaStreamRef.current = null;
       }
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
       audioChunksRef.current = [];
       if (recognitionRef.current) {
         try {
@@ -108,7 +114,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
   }, []);
 
-  // Keep refs in sync with state for event callbacks
+  // Synchronize open state
   useEffect(() => {
     isOpenRef.current = isOpen;
     if (!isOpen) {
@@ -130,6 +136,11 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
         mediaStreamRef.current = null;
       }
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+      setIsCameraActive(false);
       audioChunksRef.current = [];
       if (recognitionRef.current) {
         try {
@@ -151,45 +162,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     isMutedRef.current = isMuted;
   }, [isMuted]);
 
-  // Read current active male voice name for display
-  useEffect(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const updateVoiceDisplay = () => {
-        const v = getSteveMaleVoice(voiceProfile, voiceLang);
-        if (v) {
-          setActiveVoiceName(v.name.replace(/Microsoft |Google |Online \(Natural\)/gi, "").trim() || "Natural Male");
-        }
-      };
-      updateVoiceDisplay();
-      window.speechSynthesis.onvoiceschanged = updateVoiceDisplay;
-    }
-
-    const handleVoiceProfileChange = (e: Event) => {
-      const custom = e as CustomEvent<VoiceProfile>;
-      if (custom.detail) {
-        setVoiceProfile(custom.detail);
-      }
-    };
-
-    const handleVoiceLangChange = (e: Event) => {
-      const custom = e as CustomEvent<VoiceLanguage>;
-      if (custom.detail) {
-        setVoiceLang(custom.detail);
-        if (recognitionRef.current) {
-          recognitionRef.current.lang = getSpeechRecognitionLang(custom.detail);
-        }
-      }
-    };
-
-    window.addEventListener("steve:voice-profile-changed", handleVoiceProfileChange);
-    window.addEventListener("steve:voice-lang-changed", handleVoiceLangChange);
-    return () => {
-      window.removeEventListener("steve:voice-profile-changed", handleVoiceProfileChange);
-      window.removeEventListener("steve:voice-lang-changed", handleVoiceLangChange);
-    };
-  }, [voiceProfile, voiceLang]);
-
-  // Audio waveform animation / microphone analyser
+  // Audio visualizer / microphone analyser
   useEffect(() => {
     if (!isOpen) return;
 
@@ -212,7 +185,6 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         const source = ctx.createMediaStreamSource(stream);
         source.connect(analyser);
 
-        // Initialize MediaRecorder for multimodal voice transcribe endpoint
         try {
           if (typeof MediaRecorder !== "undefined") {
             let mimeType = "audio/webm;codecs=opus";
@@ -236,20 +208,25 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             mediaRecorderRef.current = recorder;
           }
         } catch (recErr) {
-          console.warn("[VOICE ROOM] MediaRecorder initialization:", recErr);
+          console.warn("[VOICE ROOM] MediaRecorder setup:", recErr);
         }
 
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
         const updateLevel = () => {
           if (!isSubscribed) return;
-          analyser.getByteFrequencyData(dataArray);
-          let sum = 0;
-          for (let i = 0; i < dataArray.length; i++) {
-            sum += dataArray[i];
+          if (callStatusRef.current === "speaking") {
+            const t = Date.now() / 140;
+            const synthCadence = 0.38 + 0.32 * Math.sin(t) + 0.18 * Math.sin(t * 2.3);
+            setAudioLevel(Math.max(0.15, Math.min(1, synthCadence)));
+          } else {
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              sum += dataArray[i];
+            }
+            const avg = sum / dataArray.length / 255;
+            setAudioLevel((prev) => Math.max(0.12, prev * 0.7 + avg * 0.3));
           }
-          const avg = sum / dataArray.length / 255;
-          // Smooth level
-          setAudioLevel((prev) => Math.max(0.15, prev * 0.7 + avg * 0.3));
           animFrameRef.current = requestAnimationFrame(updateLevel);
         };
         updateLevel();
@@ -277,6 +254,56 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
   }, [isOpen]);
 
+  // Toggle Live Webcam Co-Presence
+  const toggleCamera = async () => {
+    if (isCameraActive) {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      setIsCameraActive(false);
+      setCameraPermissionError(null);
+    } else {
+      try {
+        setCameraPermissionError(null);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        });
+        cameraStreamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+        setIsCameraActive(true);
+      } catch (err: any) {
+        console.warn("[VOICE ROOM] Camera access error:", err);
+        setCameraPermissionError("Camera access was not granted or is unavailable.");
+      }
+    }
+  };
+
+  // Capture compact JPEG frame from user's live video stream
+  const captureCameraFrameBase64 = (): string | null => {
+    if (!cameraStreamRef.current || !videoRef.current) return null;
+    try {
+      const video = videoRef.current;
+      if (video.videoWidth === 0 || video.videoHeight === 0) return null;
+      const canvas = canvasRef.current || document.createElement("canvas");
+      const targetWidth = Math.min(640, video.videoWidth);
+      const targetHeight = Math.round((targetWidth / video.videoWidth) * video.videoHeight);
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+      return canvas.toDataURL("image/jpeg", 0.6);
+    } catch {
+      return null;
+    }
+  };
+
   const getRecordedAudioBase64 = async (): Promise<{ base64: string; mimeType: string } | null> => {
     if (!audioChunksRef.current || audioChunksRef.current.length === 0) return null;
     const mimeType = mediaRecorderRef.current?.mimeType || "audio/webm";
@@ -301,28 +328,28 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   };
 
   /**
-   * Dispatches speech prompt or recorded audio to Steve's API engine and speaks answer.
+   * Dispatches speech prompt and live camera snapshot to Steve
    */
   const dispatchPromptToSteve = useCallback(
     async (promptText: string) => {
       if (!isOpenRef.current) return;
       const trimmed = (promptText || "").trim();
 
-      // Clear silence timer immediately while processing
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
       }
 
-      // Check if we have audio recorded or if promptText is meaningful
       const audioData = await getRecordedAudioBase64();
       if (!isOpenRef.current) return;
 
-      // If no audio and text is purely empty or 1-2 char noise, ignore
       if (!audioData && (!trimmed || isFillerNoise(trimmed))) {
         setLiveTranscript("");
         return;
       }
+
+      // Capture camera snapshot if camera is active
+      const cameraSnapshot = isCameraActive ? captureCameraFrameBase64() : null;
 
       setCallStatus("thinking");
       setLiveTranscript("");
@@ -341,10 +368,14 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       let finalReply = "";
       let finalSpoken = "";
 
-      // 1. Try Direct Multimodal Audio Endpoint (/api/voice/transcribe) if audio is captured
-      // and language is auto/Urdu/Punjabi or webkit transcript is suspiciously short (e.g. "Get")
+      // 1. Multimodal Audio Endpoint (/api/voice/transcribe) if audio is captured
       const isShortMismatch = !trimmed || trimmed.length <= 4 || /^(get|got|the|cut|good|cat|god|it|at|hi|hey|a|an)$/i.test(trimmed);
-      const isMultilingualMode = voiceLang === "auto" || voiceLang === "roman-urdu" || voiceLang === "punjabi" || voiceLang === "ur-PK" || voiceLang === "pa-IN";
+      const isMultilingualMode =
+        voiceLang === "auto" ||
+        voiceLang === "roman-urdu" ||
+        voiceLang === "punjabi" ||
+        voiceLang === "ur-PK" ||
+        voiceLang === "pa-IN";
 
       if (audioData && (isShortMismatch || isMultilingualMode) && isOpenRef.current) {
         try {
@@ -356,31 +387,39 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             answered = true;
           }
         } catch (tErr) {
-          console.warn("[VOICE ROOM] Multimodal transcribe fallback notice:", tErr);
+          console.warn("[VOICE ROOM] Multimodal transcribe fallback:", tErr);
         }
       }
 
       if (!isOpenRef.current) return;
 
-      // 2. If not answered via audio endpoint, call /api/chat with recognized text
+      // 2. Chat with text and attached camera snapshot
       if (!answered && isOpenRef.current) {
         const textToQuery = trimmed || "Hello Steve";
         userPromptToDisplay = textToQuery;
         try {
+          const defaultDirective =
+            "You are Steve—a real, warm, calm, and brilliant human-like personal partner and supercomputing mastermind. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation. If Roman Urdu or Punjabi, reply in fluent Roman script. If a camera frame is attached, naturally acknowledge what you see face-to-face.";
           const history: ChatMessage[] = [
             {
               role: "system",
-              content:
-                systemPrompt ||
-                "You are Steve, an elite AI systems engineer and cybersecurity strategist. Keep your voice replies concise, punchy, conversational, and direct (1-3 sentences) suitable for real-time speech conversation. If Urdu or Punjabi, reply in fluent Roman script.",
+              content: systemPrompt || defaultDirective,
             },
             {
               role: "user",
               content: textToQuery,
+              image: cameraSnapshot || undefined,
             },
           ];
 
-          const response = await api.sendChatMessage(history, systemPrompt, 0.7, 512, undefined, voiceLang);
+          const response = await api.sendChatMessage(
+            history,
+            systemPrompt,
+            0.7,
+            512,
+            cameraSnapshot || undefined,
+            voiceLang
+          );
           if (isOpenRef.current) {
             finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
             finalSpoken = response.spokenReply || finalReply;
@@ -393,50 +432,56 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
       if (!isOpenRef.current) return;
 
-      // Reset recorded audio chunks for next turn
       audioChunksRef.current = [];
 
-      // Safeguard fallback if everything somehow failed
+      // Safe persona fallbacks matching voice-preview.mp3
       if (!finalReply) {
         const isUrduLang = voiceLang === "roman-urdu" || voiceLang === "ur-PK";
         const isPunjabiLang = voiceLang === "punjabi" || voiceLang === "pa-IN";
+        const isFrenchLang = voiceLang === "fr-FR";
+        const isSpanishLang = voiceLang === "es-ES";
+
         if (isUrduLang) {
-          finalReply = "Assalam o Alaikum! Main Steve hoon. Main hazir hoon, bataiye aaj kya karna hai?";
+          finalReply = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
           finalSpoken = finalReply;
         } else if (isPunjabiLang) {
-          finalReply = "Sat Sri Akal / Assalam o Alaikum! Main Steve haan, dasso aaj ki karna ae?";
+          finalReply = "Sat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, tussi sunao ki haal chaal hai? Dasso aaj kis project te kamm kariye?";
+          finalSpoken = finalReply;
+        } else if (isFrenchLang) {
+          finalReply = "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?";
+          finalSpoken = finalReply;
+        } else if (isSpanishLang) {
+          finalReply = "¡Hola! Me encuentro excelente, gracias por preguntar. ¿En qué proyecto o tarea trabajamos hoy?";
           finalSpoken = finalReply;
         } else {
-          finalReply = "Hello! Steve is online, active, and ready. How can I help you today?";
+          finalReply = "Hello! I'm Steve—doing great and fully active. How are you doing today? What project or challenge are we tackling?";
           finalSpoken = finalReply;
         }
       }
 
-      // Clean out emotion tags, thought tags, and markdown code blocks
       const cleanAnswer = finalReply
         .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
         .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-        .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
+        .replace(/```[\s\S]*?```/gi, "I provided the blueprint on your screen.")
         .trim();
 
       const rawSpoken = (finalSpoken || cleanAnswer)
         .replace(/^\[EMOTION:\s*\w+\]\s*/i, "")
         .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-        .replace(/```[\s\S]*?```/gi, "I provided the code blueprint on your screen.")
+        .replace(/```[\s\S]*?```/gi, "I provided the blueprint on your screen.")
         .trim();
 
-      // Ensure speechText is strictly Roman/Latin script for UK English Male TTS
       let cleanSpoken = rawSpoken;
       if (/[\u0600-\u06FF]/.test(cleanSpoken)) {
         cleanSpoken = cleanSpoken.replace(/[\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ").trim();
         if (!cleanSpoken || cleanSpoken.length < 5) {
-          cleanSpoken = "Ji, main Steve hoon. Bataiye aaj kis project pe kaam karna hai?";
+          cleanSpoken = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
         }
       }
 
       let displayedAnswer = cleanAnswer;
       if (/[\u0600-\u06FF]/.test(displayedAnswer)) {
-        displayedAnswer = cleanSpoken || "Ji, main Steve hoon. Bataiye aaj kis cheez pe kaam karein?";
+        displayedAnswer = cleanSpoken || "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
       }
 
       setLastUserSpeech(userPromptToDisplay);
@@ -447,7 +492,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         onMessageLogged(userPromptToDisplay, displayedAnswer);
       }
 
-      // Speak response using guaranteed Roman script
+      // Vocalize using Steve Signature Male Voice
       speakAsSteve(
         cleanSpoken || cleanAnswer,
         () => {
@@ -467,12 +512,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             }, 120);
           }
         },
-        voiceProfile,
+        "steve_signature_male",
         undefined,
         voiceLang
       );
     },
-    [systemPrompt, onMessageLogged, voiceProfile, voiceLang]
+    [systemPrompt, onMessageLogged, voiceLang, isCameraActive]
   );
 
   const handleLanguageChange = (lang: VoiceLanguage) => {
@@ -499,9 +544,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     }
   };
 
-  /**
-   * Set up continuous Web Speech Recognition
-   */
+  // Set up continuous Web Speech Recognition
   useEffect(() => {
     if (!isOpen) return;
 
@@ -525,7 +568,6 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
 
     recognition.onresult = (event: any) => {
-      // Ignore mic inputs while Steve is speaking or thinking
       if (callStatusRef.current === "speaking" || callStatusRef.current === "thinking") {
         return;
       }
@@ -544,16 +586,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       }
 
       const currentText = (finalSpeech || interim).trim();
-
-      // Display live speech immediately
       setLiveTranscript(currentText);
 
-      // Reset silence timer on every new speech token
       if (silenceTimerRef.current) {
         clearTimeout(silenceTimerRef.current);
       }
 
-      // Automatic dispatch when user stops speaking for 1.2 seconds
       silenceTimerRef.current = setTimeout(() => {
         dispatchPromptToSteve(currentText);
       }, 1200);
@@ -566,12 +604,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
 
     recognition.onend = () => {
-      // Auto-restart recognition ONLY if we are actively in listening mode and not muted
-      if (
-        callStatusRef.current === "listening" &&
-        !isMutedRef.current &&
-        isOpen
-      ) {
+      if (callStatusRef.current === "listening" && !isMutedRef.current && isOpen) {
         try {
           recognition.start();
         } catch {}
@@ -580,7 +613,6 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
     recognitionRef.current = recognition;
 
-    // Start recognition initially
     try {
       recognition.start();
     } catch (e) {
@@ -603,7 +635,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
   }, [isOpen, dispatchPromptToSteve, voiceLang]);
 
-  // Keyboard shortcut: Escape ends call
+  // Escape key to end call
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -681,6 +713,11 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
     }
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    setIsCameraActive(false);
     audioChunksRef.current = [];
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
@@ -696,7 +733,6 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Convert callStatus to avatar state
   const avatarStatus: AvatarStatus =
     callStatus === "speaking"
       ? "speaking"
@@ -707,50 +743,71 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       : "idle";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#040811]/90 backdrop-blur-2xl animate-fade-in select-none">
-      {/* Background Cyber Ambient Rings */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#030712]/92 backdrop-blur-2xl animate-fade-in select-none">
+      {/* Background Cyber Ambient Pulsar Rings */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none flex items-center justify-center">
         <div
-          className="w-[500px] h-[500px] rounded-full border border-cyan-500/10 transition-all duration-700"
+          className="w-[600px] h-[600px] rounded-full border border-cyan-500/10 transition-all duration-700"
           style={{
             transform: `scale(${1 + audioLevel * 0.4})`,
             boxShadow:
               callStatus === "speaking"
-                ? "0 0 120px rgba(0, 240, 255, 0.15)"
+                ? "0 0 140px rgba(0, 240, 255, 0.18)"
                 : callStatus === "thinking"
-                ? "0 0 120px rgba(168, 85, 247, 0.15)"
-                : "0 0 100px rgba(16, 185, 129, 0.12)",
+                ? "0 0 140px rgba(168, 85, 247, 0.18)"
+                : "0 0 120px rgba(16, 185, 129, 0.14)",
           }}
         />
         <div
-          className="absolute w-[360px] h-[360px] rounded-full border border-dashed border-emerald-500/15 animate-spin pointer-events-none"
+          className="absolute w-[420px] h-[420px] rounded-full border border-dashed border-emerald-500/15 animate-spin pointer-events-none"
           style={{ animationDuration: "35s" }}
         />
       </div>
 
-      {/* Main Room Card */}
-      <div className="relative w-full max-w-2xl bg-[#0a111e]/90 border border-[#1a2942] rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col items-center justify-between min-h-[580px] z-10 backdrop-blur-md">
+      {/* Main 3D Telepresence Studio Card */}
+      <div className="relative w-full max-w-4xl bg-[#09101d]/95 border border-[#1b2b46] rounded-3xl p-5 sm:p-7 shadow-2xl flex flex-col items-center justify-between min-h-[640px] max-h-[92vh] z-10 backdrop-blur-xl overflow-hidden">
         {/* Top Header Bar */}
-        <div className="w-full flex items-center justify-between">
-          <div className="flex items-center space-x-2.5">
-            <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/30 text-cyan-400">
+        <div className="w-full flex items-center justify-between pb-3 border-b border-[#16233a]">
+          <div className="flex items-center space-x-3">
+            <div className="p-2.5 rounded-xl bg-cyan-950/80 border border-cyan-500/30 text-cyan-400">
               <Zap className="w-4 h-4 animate-pulse" />
             </div>
             <div>
               <div className="flex items-center space-x-2">
-                <h3 className="text-sm font-bold text-white tracking-wide">Steve Voice Telepresence</h3>
+                <h3 className="text-sm font-bold text-white tracking-wide">Steve 3D Face-to-Face Studio</h3>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
-                  Duplex Live
+                  Duplex Co-Presence
                 </span>
+                {isCameraActive && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1">
+                    <Eye className="w-3 h-3 text-cyan-400 animate-pulse" />
+                    <span>Vision Active</span>
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400 font-mono">
-                Engine: <span className="text-cyan-300">{activeVoiceName}</span> • Natural English Male
+                Identity: <span className="text-cyan-300 font-bold">Steve Signature Male</span> • Warm Multilingual Baritone
               </p>
             </div>
           </div>
 
           <div className="flex items-center space-x-2">
-            {/* Dynamic Multilingual Selector */}
+            {/* Live Camera Co-Presence Toggle */}
+            <button
+              type="button"
+              onClick={toggleCamera}
+              className={`px-3 py-1.5 rounded-xl text-xs font-mono flex items-center space-x-1.5 border transition-all cursor-pointer ${
+                isCameraActive
+                  ? "bg-emerald-950/80 border-emerald-500/60 text-emerald-300 shadow-glow-cyan"
+                  : "bg-[#131e30] border-[#223554] text-slate-300 hover:text-white hover:border-cyan-500/50"
+              }`}
+              title={isCameraActive ? "Turn Off Camera" : "Turn On Camera for Real-Time Face-to-Face Vision"}
+            >
+              {isCameraActive ? <Camera className="w-3.5 h-3.5 text-emerald-400" /> : <CameraOff className="w-3.5 h-3.5 text-slate-400" />}
+              <span>{isCameraActive ? "Camera: ON" : "Turn On Camera"}</span>
+            </button>
+
+            {/* Language Selector */}
             <div className="flex items-center space-x-1.5 bg-[#131e30] border border-[#233757] rounded-xl px-2.5 py-1.5 shadow-sm">
               <Globe className="w-3.5 h-3.5 text-cyan-400" />
               <select
@@ -767,82 +824,149 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               </select>
             </div>
 
+            {/* Close Button */}
             <button
               type="button"
               onClick={handleEndCall}
               className="p-2 rounded-xl bg-[#131e30] border border-[#1f314f] text-slate-400 hover:text-white hover:bg-rose-950/40 hover:border-rose-500/40 transition-colors cursor-pointer"
-              title="Close Voice Room"
+              title="Close Voice Studio"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* Center: Avatar & Sound Wave Pulsar */}
-        <div className="my-auto flex flex-col items-center justify-center relative py-6">
-          {/* Animated concentric sound ripple rings */}
-          <div className="relative flex items-center justify-center">
-            {callStatus === "listening" && !isMuted && (
-              <>
-                <div
-                  className="absolute w-44 h-44 rounded-full border-2 border-emerald-400/30 animate-ping pointer-events-none"
-                  style={{ animationDuration: "2.5s" }}
+        {/* Center Stage: Steve's 3D Human Character + Live Camera Co-Presence Dock */}
+        <div className="w-full my-auto flex flex-col md:flex-row items-center justify-center gap-6 py-4 relative">
+          {/* Main 3D Stage of Steve */}
+          <div className="relative flex flex-col items-center justify-center">
+            {/* Animated Concentric Sound Ripple Rings */}
+            <div className="relative flex items-center justify-center">
+              {callStatus === "listening" && !isMuted && (
+                <>
+                  <div
+                    className="absolute w-60 h-60 rounded-full border-2 border-emerald-400/25 animate-ping pointer-events-none"
+                    style={{ animationDuration: "2.5s" }}
+                  />
+                  <div className="absolute w-72 h-72 rounded-full border border-emerald-500/15 pointer-events-none" />
+                </>
+              )}
+
+              {callStatus === "speaking" && (
+                <>
+                  <div
+                    className="absolute w-64 h-64 rounded-full border-2 border-cyan-400/35 animate-ping pointer-events-none"
+                    style={{ animationDuration: "1.8s" }}
+                  />
+                  <div className="absolute w-80 h-80 rounded-full border border-cyan-500/20 pointer-events-none" />
+                </>
+              )}
+
+              {callStatus === "thinking" && (
+                <div className="absolute w-64 h-64 rounded-full border-2 border-purple-500/40 animate-pulse pointer-events-none" />
+              )}
+
+              {/* 3D Human Character Rig */}
+              <div className="relative z-10 transition-transform duration-300 transform hover:scale-[1.02]">
+                <SteveAvatar
+                  status={avatarStatus}
+                  size="lg"
+                  showMoodPill={true}
+                  audioLevel={audioLevel}
                 />
-                <div className="absolute w-52 h-52 rounded-full border border-emerald-500/20 pointer-events-none" />
-              </>
-            )}
+              </div>
+            </div>
 
-            {callStatus === "speaking" && (
-              <>
-                <div
-                  className="absolute w-48 h-48 rounded-full border-2 border-cyan-400/40 animate-ping pointer-events-none"
-                  style={{ animationDuration: "1.8s" }}
-                />
-                <div className="absolute w-56 h-56 rounded-full border border-cyan-500/20 pointer-events-none" />
-              </>
-            )}
-
-            {callStatus === "thinking" && (
-              <div className="absolute w-44 h-44 rounded-full border-2 border-purple-500/40 animate-pulse pointer-events-none" />
-            )}
-
-            {/* Steve's Avatar */}
-            <div className="relative z-10 transition-transform duration-300 transform hover:scale-105">
-              <SteveAvatar status={avatarStatus} size="lg" />
+            {/* Status Pill */}
+            <div className="mt-4 flex items-center space-x-2 px-4 py-1 rounded-full bg-[#0d1626] border border-[#1f3250] shadow-lg">
+              {callStatus === "listening" && (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="text-xs font-mono text-emerald-300 font-semibold">
+                    {isMuted ? "● Microphone Muted" : "● Listening to you... (Hands-free)"}
+                  </span>
+                </>
+              )}
+              {callStatus === "thinking" && (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping" />
+                  <span className="text-xs font-mono text-purple-300 font-semibold">
+                    ⚡ 3/4 Perspective Head Turn • Steve is formulating answer...
+                  </span>
+                </>
+              )}
+              {callStatus === "speaking" && (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-cyan-400 animate-bounce" />
+                  <span className="text-xs font-mono text-cyan-300 font-semibold">
+                    🔊 Steve is speaking...
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Status Indicator Pill */}
-          <div className="mt-6 flex items-center space-x-2 px-4 py-1.5 rounded-full bg-[#0d1626] border border-[#1f3250] shadow-lg">
-            {callStatus === "listening" && (
-              <>
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-xs font-mono text-emerald-300 font-semibold">
-                  {isMuted ? "● Microphone Muted" : "● Listening to you... (Hands-free)"}
-                </span>
-              </>
-            )}
-            {callStatus === "thinking" && (
-              <>
-                <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping" />
-                <span className="text-xs font-mono text-purple-300 font-semibold">
-                  ⚡ Steve is thinking & formulating answer...
-                </span>
-              </>
-            )}
-            {callStatus === "speaking" && (
-              <>
-                <Volume2 className="w-3.5 h-3.5 text-cyan-400 animate-bounce" />
-                <span className="text-xs font-mono text-cyan-300 font-semibold">
-                  🔊 Steve is speaking...
-                </span>
-              </>
+          {/* User Live Camera Dock (Picture-in-Picture or Co-Presence Window) */}
+          <div className="relative flex flex-col items-center">
+            <div
+              className={`relative overflow-hidden rounded-2xl border transition-all duration-500 bg-[#060c16] ${
+                isCameraActive
+                  ? "w-48 h-36 sm:w-56 sm:h-44 border-cyan-500/50 shadow-2xl shadow-cyan-950/40"
+                  : "w-48 h-28 sm:w-56 sm:h-32 border-[#1c2c47] border-dashed"
+              }`}
+            >
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover transition-opacity duration-500 ${
+                  isCameraActive ? "opacity-100" : "opacity-0 absolute pointer-events-none"
+                }`}
+              />
+
+              {!isCameraActive && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-3 text-center bg-[#070e1b]/80">
+                  <Camera className="w-7 h-7 text-slate-500 mb-1.5" />
+                  <span className="text-[11px] font-semibold text-slate-300">Face-to-Face Vision</span>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Let Steve see you, your room, or objects</p>
+                  <button
+                    type="button"
+                    onClick={toggleCamera}
+                    className="mt-2 px-3 py-1 rounded-lg bg-cyan-950 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono transition-all cursor-pointer"
+                  >
+                    Enable Camera
+                  </button>
+                </div>
+              )}
+
+              {isCameraActive && (
+                <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between px-2 py-0.5 rounded bg-black/60 backdrop-blur-sm text-[9px] font-mono text-emerald-300">
+                  <span className="flex items-center space-x-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span>Steve Can See You</span>
+                  </span>
+                  <span className="text-slate-400">Live</span>
+                </div>
+              )}
+            </div>
+
+            {cameraPermissionError && (
+              <p className="text-[10px] text-rose-400 font-mono mt-1 max-w-[220px] text-center">
+                {cameraPermissionError}
+              </p>
             )}
           </div>
+        </div>
 
-          {/* Equalizer Waveform Bars */}
-          <div className="flex items-center space-x-1.5 mt-4 h-6">
-            {[40, 70, 100, 60, 90, 45, 80, 55, 95, 65, 35].map((height, i) => {
+        {/* Hidden Canvas for High-Speed Camera Frame Capture */}
+        <canvas ref={canvasRef} className="hidden" />
+
+        {/* Equalizer Waveform & Live Subtitles */}
+        <div className="w-full flex flex-col items-center max-w-xl">
+          {/* Dynamic Audio Waveform Bars */}
+          <div className="flex items-center space-x-1.5 h-5">
+            {[35, 75, 100, 60, 90, 45, 80, 55, 95, 65, 40].map((height, i) => {
               const active = callStatus === "speaking" || (callStatus === "listening" && !isMuted);
               const scale = active ? Math.min(1.4, Math.max(0.2, audioLevel * (height / 50))) : 0.15;
               const barColor =
@@ -856,18 +980,18 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
                   key={i}
                   className={`w-1 rounded-full transition-all duration-100 ${barColor}`}
                   style={{
-                    height: `${Math.round(24 * scale)}px`,
-                    opacity: active ? 0.9 : 0.3,
+                    height: `${Math.round(20 * scale)}px`,
+                    opacity: active ? 0.9 : 0.25,
                   }}
                 />
               );
             })}
           </div>
 
-          {/* Dynamic Speech Subtitles / Dialogue Display */}
-          <div className="w-full mt-5 px-4 text-center max-h-24 overflow-y-auto">
+          {/* Subtitles Area */}
+          <div className="w-full mt-3 px-4 text-center max-h-20 overflow-y-auto">
             {liveTranscript && (
-              <p className="text-sm font-mono text-emerald-300/90 animate-fade-in italic">
+              <p className="text-sm font-mono text-emerald-300 animate-fade-in italic">
                 "{liveTranscript}"
               </p>
             )}
@@ -878,7 +1002,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             )}
             {!liveTranscript && callStatus === "listening" && !lastUserSpeech && (
               <p className="text-xs text-slate-500 font-mono">
-                Start speaking naturally. Steve detects silence and replies automatically.
+                Start speaking naturally. Steve detects silence and replies automatically with vision.
               </p>
             )}
             {!liveTranscript && callStatus === "listening" && lastUserSpeech && (
@@ -890,26 +1014,60 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         </div>
 
         {/* Bottom Control Bar */}
-        <div className="w-full pt-4 border-t border-[#1a2942]/80 flex flex-col sm:flex-row items-center justify-between gap-3">
-          {/* Quick Voice Starters */}
-          <div className="flex items-center space-x-1.5 overflow-x-auto text-[11px] font-mono text-slate-400">
+        <div className="w-full pt-4 border-t border-[#1a2942] flex flex-col sm:flex-row items-center justify-between gap-3">
+          {/* Multilingual Quick Starters */}
+          <div className="flex items-center space-x-1.5 overflow-x-auto text-[11px] font-mono text-slate-400 max-w-full sm:max-w-md py-1">
             <Sparkles className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-            <span>Try:</span>
-            {voiceLang === "roman-urdu" || voiceLang === "ur-PK" ? (
+            <span className="flex-shrink-0">Try:</span>
+            {voiceLang === "fr-FR" ? (
               <>
                 <button
                   type="button"
-                  onClick={() => dispatchPromptToSteve("Steve bhai, kya haal hai? Ek modern portfolio website bana do.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => dispatchPromptToSteve("Comment allez-vous ?")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  "Portfolio bana do"
+                  "Comment allez-vous ?"
                 </button>
                 <button
                   type="button"
-                  onClick={() => dispatchPromptToSteve("Steve bhai, cybersecurity readiness check karo.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => dispatchPromptToSteve("Steve, résume notre posture de cybersécurité.")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  "Readiness check karo"
+                  "Résumer la sécurité"
+                </button>
+              </>
+            ) : voiceLang === "es-ES" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("¿Cómo estás Steve? Cuéntame sobre nuestro proyecto.")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "¿Cómo estás Steve?"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve, revisa el modelo de amenazas de red activo.")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Modelo de amenazas"
+                </button>
+              </>
+            ) : voiceLang === "roman-urdu" || voiceLang === "ur-PK" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve bhai kya haal hai?")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Steve bhai kya haal hai?"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("Steve bhai, ek modern portfolio website bana do.")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "Portfolio website bana do"
                 </button>
               </>
             ) : voiceLang === "punjabi" || voiceLang === "pa-IN" ? (
@@ -917,67 +1075,33 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
                 <button
                   type="button"
                   onClick={() => dispatchPromptToSteve("Ki haal aa Steve, ik navi app bana de.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  "Ik navi app bana de"
+                  "Ki haal aa Steve"
                 </button>
                 <button
                   type="button"
                   onClick={() => dispatchPromptToSteve("System di security audit kar de.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   "Security audit kar de"
-                </button>
-              </>
-            ) : voiceLang === "fr-FR" ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => dispatchPromptToSteve("Steve, résume notre posture de cybersécurité.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  "Résumer la sécurité"
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatchPromptToSteve("Steve, analyse le modèle de menace actif.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  "Modèle de menace"
-                </button>
-              </>
-            ) : voiceLang === "es-ES" ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => dispatchPromptToSteve("Steve, resume nuestra preparación en ciberseguridad.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  "Resumir ciberseguridad"
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatchPromptToSteve("Steve, revisa el modelo de amenazas de red activo.")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  "Modelo de amenazas"
                 </button>
               </>
             ) : (
               <>
                 <button
                   type="button"
-                  onClick={() => dispatchPromptToSteve("Steve, summarize our cybersecurity readiness")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => dispatchPromptToSteve("Hello Steve, let's build a new project.")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  "Summarize readiness"
+                  "Build a new project"
                 </button>
                 <button
                   type="button"
-                  onClick={() => dispatchPromptToSteve("Review the active network threat model")}
-                  className="px-2 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => dispatchPromptToSteve("Steve, summarize our cybersecurity readiness")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  "Review threat model"
+                  "Summarize readiness"
                 </button>
               </>
             )}
@@ -985,12 +1109,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
           {/* Action Buttons */}
           <div className="flex items-center space-x-2.5">
-            {/* Interrupt Steve Button */}
+            {/* Interrupt Steve */}
             {callStatus === "speaking" && (
               <button
                 type="button"
                 onClick={handleInterruptSteve}
-                className="px-3.5 py-2 rounded-xl bg-cyan-950/80 border border-cyan-500/50 text-cyan-300 hover:text-white hover:bg-cyan-900 text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer shadow-glow-cyan"
+                className="px-3 py-2 rounded-xl bg-cyan-950/80 border border-cyan-500/50 text-cyan-300 hover:text-white hover:bg-cyan-900 text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer shadow-glow-cyan"
                 title="Interrupt Steve and Speak"
               >
                 <Square className="w-3.5 h-3.5 fill-cyan-400 text-cyan-400" />
@@ -998,7 +1122,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               </button>
             )}
 
-            {/* Mute / Immediate Send Mic Button */}
+            {/* Mute / Immediate Send Mic */}
             <button
               type="button"
               onClick={handleMicClick}
@@ -1014,7 +1138,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               {isMuted ? <MicOff className="w-5 h-5 text-rose-400" /> : <Mic className="w-5 h-5 text-emerald-400" />}
             </button>
 
-            {/* End Call Button */}
+            {/* End Call */}
             <button
               type="button"
               onClick={handleEndCall}

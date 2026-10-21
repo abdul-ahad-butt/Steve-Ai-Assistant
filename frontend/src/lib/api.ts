@@ -300,6 +300,20 @@ export const api = {
     }
   },
 
+  async synthesizeVoice(
+    text: string,
+    language = "auto"
+  ): Promise<{ success: boolean; voice?: string; pitch?: number; rate?: number; text?: string; language?: string; referenceUrl?: string }> {
+    try {
+      return await this.request<{ success: boolean; voice?: string; pitch?: number; rate?: number; text?: string; language?: string; referenceUrl?: string }>("/api/voice/synthesize", {
+        method: "POST",
+        body: JSON.stringify({ text, language }),
+      });
+    } catch {
+      return { success: false };
+    }
+  },
+
   async sendChatMessage(
     messages: ChatMessage[],
     systemOverride?: string,

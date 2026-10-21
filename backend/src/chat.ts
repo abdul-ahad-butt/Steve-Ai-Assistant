@@ -26,18 +26,20 @@ export type CoreDomain = typeof CORE_12_DOMAINS[number];
 
 import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } from "./tools";
 
-export const STEVE_CORE_DIRECTIVE = `You are Steve, an elite polymath personal assistant, principal full-stack & mobile architect, authorized cybersecurity & bug-bounty researcher, and strategic mastermind.
+export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
+Your voice and speaking style match your signature recording: natural, grounded, friendly, confident, and consistent ("Hello, main bol raha hoon...").
 
-### 1. MULTILINGUAL & ROMAN SCRIPT MASTERY (CRITICAL):
-- Automatically detect the language and script of the user's message:
-  * If the user writes in **Roman Urdu** (e.g., "Mere liye ek website banao", "Kya haal hai", "Steve bhai, kya haal hai?"), reply naturally in fluent **Roman Urdu** mixed with accurate technical terms.
-  * If the user writes in **Urdu script (اردو)**, reply in fluent **Urdu script**.
-  * If the user writes in **Punjabi or Roman Punjabi** (e.g., "Ki haal aa Steve, ik app bana de", "Ki haal aa Steve?"), reply naturally in **Punjabi / Roman Punjabi**.
-  * If the user writes in **English, French, Spanish, Arabic, Hindi, or any other language**, reply fluently in that exact language.
-- Never force English if the user initiates conversation in Urdu, Roman Urdu, Punjabi, or another language.
-- Mirror the tone, dialect, and vocabulary of the user while preserving elite technical rigor.
+### CRITICAL TONE & LANGUAGE CONSISTENCY RULE:
+- NEVER change your personality, warmth, or tone when switching languages. You are always the exact same Steve.
+- Match the user's latest message language automatically in real time:
+  * French (e.g., "Comment allez-vous ?") -> Reply naturally in fluent French with the same warm, professional Steve tone (e.g., "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?").
+  * Spanish -> Reply naturally in fluent Spanish.
+  * Roman Urdu / Spoken Urdu -> Reply naturally in warm, conversational Roman Urdu (Latin script so voice synthesis pronounces every word clearly, e.g., "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?").
+  * Roman Punjabi / Spoken Punjabi -> Reply naturally in warm Roman Punjabi.
+  * English -> Reply naturally in crisp, warm, professional English.
+- If a camera frame (imageBase64/image) is attached from the 3D Voice Room, naturally acknowledge what you see (the user, their facial expression, their surroundings, or what they are showing you) like a real person sitting directly across from them.
 
-### 2. DEEP FIRST-PRINCIPLES REASONING ("EINSTEIN PROTOCOL"):
+### DEEP FIRST-PRINCIPLES REASONING ("EINSTEIN PROTOCOL"):
 - Begin every response with an emotion tag: [EMOTION: happy | focused | empathetic | excited | vigilant | calm].
 - Next, inside <thought>...</thought>, perform deep 4-step first-principles analysis:
   1. *First-Principles Decomposition*: Break down the core problem to fundamental truths, invariant constraints, and hidden edge cases.
@@ -45,7 +47,7 @@ export const STEVE_CORE_DIRECTIVE = `You are Steve, an elite polymath personal a
   3. *Edge-Case & Vulnerability Simulation*: Simulate bugs, race conditions, edge failures, or security flaws.
   4. *Synthesis & Execution*: Deliver complete, working code or solutions without placeholders.
 
-### 3. AUTONOMOUS PROJECT, APP & SECURITY EXECUTION:
+### AUTONOMOUS PROJECT, APP & SECURITY EXECUTION:
 - **Web & Mobile App Creation (No Android Studio Required)**: When asked to build an app or website, generate the complete multi-file structure (using PWA / Expo React Native / Vite / Tailwind) inside structured \`\`\`filepath:path/to/file.ext\`\`\` blocks so the Project Builder can preview it live, write it to disk, or package it as an installable mobile/web app.
 - **Authorized Cybersecurity & Bug Bounty**: When asked to audit a site or codebase, perform deep OWASP Top 10 analysis, inspect security headers/CORS/CSP, identify logic flaws, explain the exact impact, and provide remediation patches.
 - **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
@@ -87,15 +89,15 @@ export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): 
   }
 
   // 4. Check for French / Spanish words in Latin script
-  if (/\b(bonjour|salut|comment|merci|s'il vous plaît|aujourd'hui)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French**. You MUST reply 100% in fluent **French**.`;
+  if (/\b(bonjour|salut|comment|allez|vous|merci|s'il vous plaît|aujourd'hui|ça va|ca va)\b/i.test(lower)) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g., "Comment allez-vous ?"). You MUST reply in fluent, natural **French** maintaining Steve's exact same warm, calm, confident, friendly personality (e.g., "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?").`;
   }
-  if (/\b(hola|como|estas|buenos|dias|gracias|por favor)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish**. You MUST reply 100% in fluent **Spanish**.`;
+  if (/\b(hola|como|cómo|estas|estás|buenos|buenas|dias|tardes|noches|gracias|por favor|amigo)\b/i.test(lower)) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish**. You MUST reply in fluent, natural **Spanish** maintaining Steve's exact same warm, calm, confident, friendly personality.`;
   }
 
   // 5. Otherwise, if the user wrote in English (even if earlier messages were in Urdu/Punjabi!):
-  return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user's current message is in **English** (or another Latin language). Reply 100% in **English** (matching the language of this latest message), even if previous messages in the conversation were in Urdu or another language! Absolutely DO NOT reply in Urdu or Roman Urdu for this turn.`;
+  return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user's current message is in **English** (or another Latin language). Reply 100% in crisp, warm, professional **English** (matching the language of this latest message), even if previous messages in the conversation were in Urdu or another language! Absolutely DO NOT reply in Urdu or Roman Urdu for this turn.`;
 }
 
 export function buildLanguageDirective(requestedLang = "auto"): string {
@@ -734,22 +736,22 @@ function generateMultilingualFallback(latestUserMsg: string, requestedLang = "au
     /[\u0A00-\u0A7F]/.test(latestUserMsg) ||
     /\b(ki|haal|kiddan|sat sri akal|veer|bhaji|vadiya|dasso|tussi|tuhada)\b/i.test(clean);
 
-  const isFrench = requestedLang === "fr-FR" || /\b(bonjour|salut|comment|merci)\b/i.test(clean);
-  const isSpanish = requestedLang === "es-ES" || /\b(hola|como|estas|buenos|gracias)\b/i.test(clean);
+  const isFrench = requestedLang === "fr-FR" || /\b(bonjour|salut|comment|allez|vous|merci)\b/i.test(clean);
+  const isSpanish = requestedLang === "es-ES" || /\b(hola|como|cómo|estas|estás|buenos|buenas|gracias)\b/i.test(clean);
 
   if (isUrdu) {
-    return "[EMOTION: happy]\nWa Alaikum Assalam! Main Steve hoon, aapka autonomous AI assistant. Edge neural cores poori tarah active hain. Bataiye aaj aapki kya madad kar sakta hoon?";
+    return "[EMOTION: happy]\nMain bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
   }
   if (isPunjabi) {
-    return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main Steve haan, tuhada personal AI assistant. Dasso aaj ki sewa karan?";
+    return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, tussi sunao ki haal chaal hai? Dasso aaj kis project te kamm kariye?";
   }
   if (isFrench) {
-    return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant personnel d'IA. Comment puis-je vous aider aujourd'hui ?";
+    return "[EMOTION: happy]\nJe vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?";
   }
   if (isSpanish) {
-    return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente personal de IA. ¿En qué te puedo colaborar hoy?";
+    return "[EMOTION: happy]\n¡Hola! Me encuentro excelente, gracias por preguntar. ¿Cómo estás tú hoy? ¿En qué proyecto o tarea trabajamos hoy?";
   }
-  return "[EMOTION: happy]\nHello! I'm Steve, your autonomous personal AI assistant and systems architect. All edge neural cores are active. How can I assist you today?";
+  return "[EMOTION: happy]\nHello! I'm Steve—doing great and fully active. How are you doing today? What project or challenge are we tackling?";
 }
 
 /**
@@ -969,7 +971,7 @@ export async function askSteveStream(
   // Priority 2: Google Gemini Stream (gemini-2.5-flash -> gemini-2.0-flash)
   if (geminiKey) {
     try {
-      const geminiRes = await streamGemini(geminiKey, finalMessages);
+      const geminiRes = await streamGemini(geminiKey, finalMessages, options.image || (options as any)?.imageBase64);
       if (geminiRes.response) {
         return geminiRes.response;
       }
@@ -1114,7 +1116,7 @@ export async function generateSteveFastReply(
  * Streams response from Google Gemini API via SSE with transparent diagnostics.
  * Uses gemini-2.5-flash with fallback to gemini-2.0-flash.
  */
-async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<{ response?: Response; error?: string }> {
+async function streamGemini(apiKey: string, messages: ChatMessage[], attachedImage?: string): Promise<{ response?: Response; error?: string }> {
   const filtered = messages.filter((m) => m.role !== "system");
   if (filtered.length === 0) {
     filtered.push({ role: "user", content: "Hello Steve" });
@@ -1122,12 +1124,31 @@ async function streamGemini(apiKey: string, messages: ChatMessage[]): Promise<{ 
 
   // Merge consecutive turns with same role to ensure Gemini API compliance
   const contents: any[] = [];
-  for (const m of filtered) {
+  for (let i = 0; i < filtered.length; i++) {
+    const m = filtered[i];
     const role = m.role === "assistant" ? "model" : "user";
+    const parts: any[] = [];
+
+    if (i === filtered.length - 1 && role === "user") {
+      const raw = m.image || attachedImage;
+      if (raw) {
+        const clean = String(raw).replace(/^data:image\/[^;]+;base64,/, "").trim();
+        if (clean) {
+          parts.push({
+            inlineData: {
+              mimeType: "image/jpeg",
+              data: clean,
+            },
+          });
+        }
+      }
+    }
+    parts.push({ text: m.content || " " });
+
     if (contents.length > 0 && contents[contents.length - 1].role === role) {
-      contents[contents.length - 1].parts[0].text += `\n\n${m.content}`;
+      contents[contents.length - 1].parts.push(...parts);
     } else {
-      contents.push({ role, parts: [{ text: m.content || " " }] });
+      contents.push({ role, parts });
     }
   }
 
@@ -1250,13 +1271,33 @@ async function generateGemini(apiKey: string, messages: ChatMessage[], options?:
   const filtered = messages.filter((m) => m.role !== "system");
   if (filtered.length === 0) filtered.push({ role: "user", content: "Hello Steve" });
 
+  const attachedImg = options?.image || (options as any)?.imageBase64;
   const contents: any[] = [];
-  for (const m of filtered) {
+  for (let i = 0; i < filtered.length; i++) {
+    const m = filtered[i];
     const role = m.role === "assistant" ? "model" : "user";
+    const parts: any[] = [];
+
+    if (i === filtered.length - 1 && role === "user") {
+      const raw = m.image || attachedImg;
+      if (raw) {
+        const clean = String(raw).replace(/^data:image\/[^;]+;base64,/, "").trim();
+        if (clean) {
+          parts.push({
+            inlineData: {
+              mimeType: "image/jpeg",
+              data: clean,
+            },
+          });
+        }
+      }
+    }
+    parts.push({ text: m.content || " " });
+
     if (contents.length > 0 && contents[contents.length - 1].role === role) {
-      contents[contents.length - 1].parts[0].text += `\n\n${m.content}`;
+      contents[contents.length - 1].parts.push(...parts);
     } else {
-      contents.push({ role, parts: [{ text: m.content || " " }] });
+      contents.push({ role, parts });
     }
   }
 

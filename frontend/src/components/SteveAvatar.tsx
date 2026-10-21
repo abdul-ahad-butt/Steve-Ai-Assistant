@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import type { SteveEmotion } from "../lib/api";
 
 export type AvatarStatus = "idle" | "listening" | "thinking" | "speaking";
@@ -7,9 +7,11 @@ export type { SteveEmotion };
 interface SteveAvatarProps {
   status: AvatarStatus;
   emotion?: SteveEmotion;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   className?: string;
   showMoodPill?: boolean;
+  viewMode?: "portrait" | "full";
+  audioLevel?: number;
 }
 
 export const SteveAvatar: React.FC<SteveAvatarProps> = ({
@@ -18,79 +20,75 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   size = "md",
   className = "",
   showMoodPill = false,
+  viewMode = "portrait",
+  audioLevel = 0,
 }) => {
   const [blink, setBlink] = useState(false);
-  const [pulsePhase, setPulsePhase] = useState(0);
+  const [speechPulse, setSpeechPulse] = useState(0);
 
-  // Blinking loop for natural humanoid behavior (more frequent when excited/happy)
+  // Blinking loop for natural humanoid realism
   useEffect(() => {
-    const blinkIntervalMs = emotion === "excited" || emotion === "happy" ? 3200 : 4200;
+    const intervalMs = emotion === "excited" || emotion === "happy" ? 3400 : 4400;
     const blinkInterval = setInterval(() => {
       setBlink(true);
-      setTimeout(() => setBlink(false), 160);
-    }, blinkIntervalMs);
+      setTimeout(() => setBlink(false), 140);
+    }, intervalMs);
 
     return () => clearInterval(blinkInterval);
   }, [emotion]);
 
-  // Waveform loop for speaking and thinking states
+  // Speaking rhythmic pulse when status === 'speaking'
   useEffect(() => {
-    let animId: number;
-    let count = 0;
-    const animate = () => {
-      count = (count + 1) % 360;
-      setPulsePhase(count);
-      animId = requestAnimationFrame(animate);
+    if (status !== "speaking") {
+      setSpeechPulse(0);
+      return;
+    }
+    let frameId: number;
+    let step = 0;
+    const loop = () => {
+      step = (step + 1) % 360;
+      setSpeechPulse(step);
+      frameId = requestAnimationFrame(loop);
     };
-    animId = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(animId);
-  }, []);
+    frameId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frameId);
+  }, [status]);
 
-  const sizeDimensions = {
-    sm: "w-10 h-10",
-    md: "w-24 h-24",
-    lg: "w-36 h-36",
-  };
+  // Effective amplitude (from Web Audio analyser if supplied, else procedural pulse)
+  const speakingAmp = useMemo(() => {
+    if (status !== "speaking") return 0;
+    if (audioLevel > 0.05) {
+      return Math.min(1, audioLevel * 1.8);
+    }
+    return 0.35 + 0.35 * Math.sin((speechPulse * Math.PI) / 18);
+  }, [status, audioLevel, speechPulse]);
 
-  // Dynamic emotional aura & glow
-  const getGlowColor = () => {
-    if (status === "speaking") return "rgba(0, 240, 255, 0.55)";
-    if (status === "listening") return "rgba(16, 185, 129, 0.55)";
-    if (status === "thinking") return "rgba(168, 85, 247, 0.5)";
+  // Dynamic Aura Glow based on State and Emotion
+  const getAuraColor = () => {
+    if (status === "speaking") return "rgba(0, 240, 255, 0.65)";
+    if (status === "listening") return "rgba(16, 185, 129, 0.6)";
+    if (status === "thinking") return "rgba(168, 85, 247, 0.6)";
 
     switch (emotion) {
       case "excited":
       case "happy":
-        return "rgba(16, 185, 129, 0.45)"; // Warm Cyan-Emerald
+        return "rgba(16, 185, 129, 0.5)";
       case "empathetic":
       case "calm":
-        return "rgba(20, 184, 166, 0.4)"; // Soft Teal-Amber
+        return "rgba(20, 184, 166, 0.45)";
       case "focused":
       case "vigilant":
-        return "rgba(99, 102, 241, 0.5)"; // Crisp Electric-Blue / Indigo
+        return "rgba(99, 102, 241, 0.55)";
       default:
-        return "rgba(0, 240, 255, 0.3)";
+        return "rgba(0, 240, 255, 0.4)";
     }
   };
 
-  const getHaloStroke = () => {
-    if (status === "thinking") return "#a855f7";
-    if (status === "listening") return "#10b981";
-    if (status === "speaking") return "#00f0ff";
-
-    switch (emotion) {
-      case "excited":
-      case "happy":
-        return "#10b981"; // Emerald
-      case "empathetic":
-      case "calm":
-        return "#14b8a6"; // Teal
-      case "focused":
-      case "vigilant":
-        return "#6366f1"; // Indigo
-      default:
-        return "#00f0ff";
-    }
+  const getBorderColor = () => {
+    if (status === "speaking") return "border-cyan-400/80 shadow-[0_0_25px_rgba(0,240,255,0.45)]";
+    if (status === "listening") return "border-emerald-400/80 shadow-[0_0_25px_rgba(16,185,129,0.4)]";
+    if (status === "thinking") return "border-purple-500/80 shadow-[0_0_25px_rgba(168,85,247,0.45)]";
+    return "border-[#1e2e4a]/70 shadow-[0_0_15px_rgba(0,240,255,0.15)]";
   };
 
   const getStatusText = () => {
@@ -110,18 +108,17 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   const getStatusBadgeColor = () => {
     switch (status) {
       case "listening":
-        return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+        return "bg-emerald-500/20 text-emerald-300 border-emerald-500/50";
       case "thinking":
-        return "bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse";
+        return "bg-purple-500/20 text-purple-300 border-purple-500/50 animate-pulse";
       case "speaking":
-        return "bg-cyan-500/20 text-cyan-300 border-cyan-500/40";
+        return "bg-cyan-500/20 text-cyan-300 border-cyan-500/50";
       case "idle":
       default:
-        return "bg-slate-800/60 text-slate-400 border-slate-700/50";
+        return "bg-slate-800/70 text-slate-400 border-slate-700/60";
     }
   };
 
-  // Live Mood Pill metadata based on Steve's live emotional state
   const getMoodPillInfo = () => {
     switch (emotion) {
       case "excited":
@@ -133,7 +130,7 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
       case "happy":
         return {
           icon: "😊",
-          label: "Mood: Enthusiastic & Ready",
+          label: "Mood: Enthusiastic & Warm",
           badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
         };
       case "empathetic":
@@ -171,297 +168,194 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
 
   const mood = getMoodPillInfo();
 
+  // Dimensions based on size
+  const cardDimensions = {
+    sm: "w-10 h-10 rounded-full",
+    md: "w-24 h-28 sm:w-28 sm:h-32 rounded-2xl",
+    lg: "w-56 h-72 sm:w-64 sm:h-80 md:w-72 md:h-96 rounded-3xl",
+    xl: "w-72 h-96 sm:w-80 sm:h-[420px] rounded-3xl",
+  };
+
+  // Background size to isolate one panel from the 3-panel turnaround image (300% width)
+  // In portrait view, zoom in on Steve's upper body / head
+  const isSmall = size === "sm";
+  const bgSize = isSmall
+    ? "360% auto"
+    : viewMode === "full"
+    ? "300% 100%"
+    : "315% auto";
+
+  // Front vs 3/4 Side Profile positions
+  // Panel 1 (Front view): 16.5% 12% (idle, listening, speaking)
+  // Panel 2 (3/4 Profile): 50% 12% (thinking, reasoning)
+  const frontPos = isSmall ? "16.5% 12%" : viewMode === "full" ? "16.5% 50%" : "16.5% 12%";
+  const sidePos = isSmall ? "50% 12%" : viewMode === "full" ? "50% 50%" : "50% 12%";
+
+  const isThinking = status === "thinking";
+  const isSpeaking = status === "speaking";
+
+  // 3D Transform values
+  const transformStyle: React.CSSProperties = {
+    perspective: "1000px",
+    transformStyle: "preserve-3d",
+  };
+
+  // 3D Card rotation
+  const cardTransform = isThinking
+    ? "rotateY(-18deg) rotateX(3deg) scale(1.02)"
+    : isSpeaking
+    ? `translateY(${Math.round(-2 * speakingAmp)}px) scale(${1 + 0.015 * speakingAmp}) rotateY(0deg)`
+    : "rotateY(0deg) rotateX(0deg) scale(1)";
+
   return (
     <div className={`flex flex-col items-center justify-center ${className}`}>
-      {/* Outer Glow Wrapper */}
+      {/* 3D Perspective Stage Wrapper */}
       <div
-        className={`relative ${sizeDimensions[size]} transition-all duration-500 ${
-          emotion === "calm" || emotion === "empathetic" ? "animate-pulse" : ""
-        }`}
-        style={{
-          filter: `drop-shadow(0 0 16px ${getGlowColor()})`,
-        }}
+        className="relative flex items-center justify-center transition-all duration-700"
+        style={transformStyle}
       >
-        <svg
-          viewBox="0 0 120 120"
-          className="w-full h-full"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          {/* Cybernetic Radial Halo Background */}
-          <circle
-            cx="60"
-            cy="60"
-            r="54"
-            stroke={getHaloStroke()}
-            strokeWidth="1.5"
-            strokeDasharray={status === "thinking" ? "6 4" : "100 0"}
-            strokeDashoffset={pulsePhase * 0.5}
-            opacity={status === "idle" ? 0.45 : 0.85}
-            className={status === "thinking" ? "animate-spin" : ""}
-            style={{ transformOrigin: "60px 60px" }}
-          />
+        {/* Ambient Acoustic / Neural Halo */}
+        <div
+          className={`absolute inset-0 rounded-full blur-xl pointer-events-none transition-all duration-700 ${
+            status === "idle" ? "opacity-30" : "opacity-75"
+          }`}
+          style={{
+            background: `radial-gradient(circle, ${getAuraColor()} 0%, transparent 70%)`,
+            transform: isSpeaking ? `scale(${1.15 + 0.25 * speakingAmp})` : "scale(1)",
+          }}
+        />
 
-          {/* Torso & Collar Chassis */}
-          <path
-            d="M26 112 C 34 94, 46 88, 60 88 C 74 88, 86 94, 94 112 Z"
-            fill="#0f172a"
-            stroke="#1e293b"
-            strokeWidth="2"
+        {/* Orbiting Synaptic Ring during Thinking State */}
+        {isThinking && (
+          <div
+            className="absolute -inset-3 sm:-inset-4 rounded-full border-2 border-dashed border-purple-400/50 animate-spin pointer-events-none z-20"
+            style={{ animationDuration: "10s" }}
           />
-          {/* Neck Support */}
-          <path
-            d="M52 74 L52 89 L68 89 L68 74 Z"
-            fill="#1e293b"
-            stroke="#334155"
-            strokeWidth="1.5"
-          />
-
-          {/* Cranial Head Hull */}
-          <path
-            d="M60 16 C 38 16, 32 34, 32 54 C 32 72, 44 80, 60 80 C 76 80, 88 72, 88 54 C 88 34, 82 16, 60 16 Z"
-            fill="#0b1120"
-            stroke={emotion === "focused" || emotion === "vigilant" ? "#312e81" : "#1e2e50"}
-            strokeWidth="2"
-          />
-
-          {/* Head Neural Circuit Nodes */}
-          <path
-            d="M44 26 L52 36 L68 36 L76 26"
-            stroke={
-              status === "thinking"
-                ? "#c084fc"
-                : emotion === "focused" || emotion === "vigilant"
-                ? "#818cf8"
-                : emotion === "happy" || emotion === "excited"
-                ? "#34d399"
-                : "#00f0ff"
-            }
-            strokeWidth="1.2"
-            opacity={status === "thinking" ? 0.9 : 0.4}
-            strokeDasharray={status === "thinking" ? "3 3" : "none"}
-          />
-          <circle
-            cx="52"
-            cy="36"
-            r="1.5"
-            fill={status === "thinking" ? "#a855f7" : emotion === "focused" ? "#6366f1" : "#00f0ff"}
-          />
-          <circle
-            cx="68"
-            cy="36"
-            r="1.5"
-            fill={status === "thinking" ? "#a855f7" : emotion === "focused" ? "#6366f1" : "#00f0ff"}
-          />
-
-          {/* Cyber Visor / Eye Brow Frame */}
-          <path
-            d="M38 43 L82 43"
-            stroke={emotion === "focused" ? "#3730a3" : "#1f2937"}
-            strokeWidth="3"
-            strokeLinecap="round"
-          />
-
-          {/* Eyes (Left & Right) with Emotional Modulation */}
-          {blink ? (
-            // Blinking Slit
-            <>
-              <line x1="43" y1="52" x2="53" y2="52" stroke="#38bdf8" strokeWidth="1.5" strokeLinecap="round" />
-              <line x1="67" y1="52" x2="77" y2="52" stroke="#38bdf8" strokeWidth="1.5" strokeLinecap="round" />
-            </>
-          ) : (
-            <>
-              {/* Left Eye */}
-              <rect
-                x="42"
-                y="48"
-                width="12"
-                height={emotion === "focused" || emotion === "vigilant" ? "7" : "8"}
-                rx="3"
-                fill="#030712"
-                stroke={
-                  status === "listening"
-                    ? "#34d399"
-                    : status === "thinking"
-                    ? "#c084fc"
-                    : emotion === "happy" || emotion === "excited"
-                    ? "#34d399"
-                    : emotion === "empathetic" || emotion === "calm"
-                    ? "#2dd4bf"
-                    : "#38bdf8"
-                }
-                strokeWidth="1.5"
-              />
-              <circle
-                cx={status === "listening" ? "49" : "48"}
-                cy="52"
-                r={emotion === "excited" ? "3" : "2.5"}
-                fill={
-                  status === "listening"
-                    ? "#10b981"
-                    : status === "thinking"
-                    ? "#a855f7"
-                    : emotion === "happy" || emotion === "excited"
-                    ? "#10b981"
-                    : emotion === "empathetic" || emotion === "calm"
-                    ? "#14b8a6"
-                    : emotion === "focused" || emotion === "vigilant"
-                    ? "#6366f1"
-                    : "#00f0ff"
-                }
-                className={status === "thinking" ? "animate-ping" : ""}
-              />
-
-              {/* Right Eye */}
-              <rect
-                x="66"
-                y="48"
-                width="12"
-                height={emotion === "focused" || emotion === "vigilant" ? "7" : "8"}
-                rx="3"
-                fill="#030712"
-                stroke={
-                  status === "listening"
-                    ? "#34d399"
-                    : status === "thinking"
-                    ? "#c084fc"
-                    : emotion === "happy" || emotion === "excited"
-                    ? "#34d399"
-                    : emotion === "empathetic" || emotion === "calm"
-                    ? "#2dd4bf"
-                    : "#38bdf8"
-                }
-                strokeWidth="1.5"
-              />
-              <circle
-                cx={status === "listening" ? "71" : "72"}
-                cy="52"
-                r={emotion === "excited" ? "3" : "2.5"}
-                fill={
-                  status === "listening"
-                    ? "#10b981"
-                    : status === "thinking"
-                    ? "#a855f7"
-                    : emotion === "happy" || emotion === "excited"
-                    ? "#10b981"
-                    : emotion === "empathetic" || emotion === "calm"
-                    ? "#14b8a6"
-                    : emotion === "focused" || emotion === "vigilant"
-                    ? "#6366f1"
-                    : "#00f0ff"
-                }
-                className={status === "thinking" ? "animate-ping" : ""}
-              />
-            </>
-          )}
-
-          {/* Ear Auditory Receivers */}
-          <rect
-            x="29"
-            y="48"
-            width="3"
-            height="10"
-            rx="1.5"
-            fill={status === "listening" ? "#10b981" : "#1e293b"}
-            stroke="#0ea5e9"
-            strokeWidth="0.8"
-          />
-          <rect
-            x="88"
-            y="48"
-            width="3"
-            height="10"
-            rx="1.5"
-            fill={status === "listening" ? "#10b981" : "#1e293b"}
-            stroke="#0ea5e9"
-            strokeWidth="0.8"
-          />
-
-          {/* Mouth / Voice Synthesizer Aperture with Dynamic Emotional Expressions */}
-          {status === "speaking" ? (
-            // Audio-reactive equalizer mouth
-            (() => {
-              const h0 = Math.max(2, 3 + Math.abs(Math.sin(pulsePhase * 0.25)) * 8);
-              const h1 = Math.max(2, 4 + Math.abs(Math.cos(pulsePhase * 0.35)) * 10);
-              const h2 = Math.max(2, 3 + Math.abs(Math.sin(pulsePhase * 0.3)) * 9);
-              const h3 = Math.max(2, 2 + Math.abs(Math.cos(pulsePhase * 0.2)) * 6);
-              const mouthColor =
-                emotion === "happy" || emotion === "excited"
-                  ? "#34d399"
-                  : emotion === "empathetic" || emotion === "calm"
-                  ? "#2dd4bf"
-                  : "#00f0ff";
-              return (
-                <g transform="translate(48, 62)">
-                  <rect x="0" y={Math.max(0, 7 - h0 / 2)} width="3" height={h0} rx="1" fill={mouthColor} />
-                  <rect x="7" y={Math.max(0, 7 - h1 / 2)} width="3" height={h1} rx="1" fill="#38bdf8" />
-                  <rect x="14" y={Math.max(0, 7 - h2 / 2)} width="3" height={h2} rx="1" fill={mouthColor} />
-                  <rect x="21" y={Math.max(0, 7 - h3 / 2)} width="3" height={h3} rx="1" fill="#38bdf8" />
-                </g>
-              );
-            })()
-          ) : status === "thinking" ? (
-            // Concentrated subtle mouth line
-            <line
-              x1="52"
-              y1="67"
-              x2="68"
-              y2="67"
-              stroke="#c084fc"
-              strokeWidth="2"
-              strokeLinecap="round"
-              opacity="0.8"
-            />
-          ) : emotion === "happy" || emotion === "excited" ? (
-            // Curved smiling mouth SVG path
-            <path
-              d="M49 63 Q60 74 71 63"
-              stroke="#10b981"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              fill="none"
-              opacity="0.95"
-            />
-          ) : emotion === "empathetic" || emotion === "calm" ? (
-            // Gentle reassuring warm curve
-            <path
-              d="M51 65 Q60 70 69 65"
-              stroke="#14b8a6"
-              strokeWidth="2"
-              strokeLinecap="round"
-              fill="none"
-              opacity="0.9"
-            />
-          ) : (
-            // Focused / Vigilant / Neutral deliberate line
-            <line
-              x1="52"
-              y1="66"
-              x2="68"
-              y2="66"
-              stroke="#6366f1"
-              strokeWidth="2"
-              strokeLinecap="round"
-              opacity="0.85"
-            />
-          )}
-        </svg>
-
-        {/* Synaptic Orbital Ring for Thinking State */}
-        {status === "thinking" && (
-          <div className="absolute inset-0 border-2 border-purple-500/40 rounded-full animate-ping pointer-events-none" />
         )}
+
+        {/* Main 3D Human Character Card */}
+        <div
+          className={`relative overflow-hidden border bg-[#050b14] transition-all duration-500 ease-out select-none shadow-2xl ${
+            cardDimensions[size]
+          } ${getBorderColor()}`}
+          style={{
+            transform: cardTransform,
+            transformStyle: "preserve-3d",
+          }}
+        >
+          {/* Subtle Cyber Grid Texture Background */}
+          <div
+            className="absolute inset-0 opacity-15 pointer-events-none bg-[radial-gradient(#38bdf8_1px,transparent_1px)] [background-size:12px_12px]"
+          />
+
+          {/* FRONT PANEL: Visible in idle, listening, speaking */}
+          <div
+            className="absolute inset-0 transition-opacity duration-500 ease-in-out"
+            style={{
+              backgroundImage: "url(/steve/steve-character.jpg)",
+              backgroundSize: bgSize,
+              backgroundPosition: frontPos,
+              backgroundRepeat: "no-repeat",
+              opacity: isThinking ? 0 : 1,
+              transform: isThinking ? "scale(0.96)" : "scale(1)",
+              transition: "opacity 0.45s ease-in-out, transform 0.45s ease-in-out",
+            }}
+          />
+
+          {/* 3/4 SIDE PROFILE PANEL: Crossfades in when thinking / reasoning */}
+          <div
+            className="absolute inset-0 transition-opacity duration-500 ease-in-out"
+            style={{
+              backgroundImage: "url(/steve/steve-character.jpg)",
+              backgroundSize: bgSize,
+              backgroundPosition: sidePos,
+              backgroundRepeat: "no-repeat",
+              opacity: isThinking ? 1 : 0,
+              transform: isThinking ? "scale(1)" : "scale(1.04)",
+              transition: "opacity 0.45s ease-in-out, transform 0.45s ease-in-out",
+            }}
+          />
+
+          {/* Natural Human Eye Blink Overlay */}
+          {blink && !isSmall && (
+            <div
+              className="absolute pointer-events-none bg-slate-900/60 backdrop-blur-[1px] transition-all duration-100"
+              style={{
+                top: "16%",
+                left: isThinking ? "42%" : "34%",
+                width: isThinking ? "22%" : "32%",
+                height: "3.5%",
+                borderRadius: "50%",
+              }}
+            />
+          )}
+
+          {/* Dynamic Audio-Reactive Jaw / Speaking Acoustic Halo inside Card */}
+          {isSpeaking && (
+            <div
+              className="absolute inset-x-0 bottom-0 h-1/3 pointer-events-none bg-gradient-to-t from-cyan-500/25 via-cyan-400/10 to-transparent transition-opacity duration-150"
+              style={{ opacity: 0.3 + 0.7 * speakingAmp }}
+            />
+          )}
+
+          {/* Real-time Breathing Chest Motion Shimmer */}
+          <div
+            className="absolute inset-0 pointer-events-none mix-blend-screen opacity-20"
+            style={{
+              background:
+                "linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.06) 50%, transparent 100%)",
+              animation: "steveBreath 4.2s ease-in-out infinite",
+            }}
+          />
+
+          {/* Speaking Live Equalizer Micro-Badge for md/lg sizes */}
+          {isSpeaking && !isSmall && (
+            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-400/50 backdrop-blur-md">
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+              <div className="flex items-end space-x-0.5 h-3">
+                {[0.4, 0.9, 0.6, 1.0, 0.5].map((h, i) => (
+                  <span
+                    key={i}
+                    className="w-0.5 bg-cyan-300 rounded-full transition-all duration-75"
+                    style={{
+                      height: `${Math.max(3, Math.round(12 * h * (0.4 + 0.6 * speakingAmp)))}px`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Thinking Neural Indicator Badge */}
+          {isThinking && !isSmall && (
+            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-400/50 backdrop-blur-md">
+              <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-ping" />
+              <span className="text-[9px] font-mono font-bold text-purple-300">3/4 COGNITION</span>
+            </div>
+          )}
+
+          {/* Listening Acoustic Indicator Badge */}
+          {status === "listening" && !isSmall && (
+            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-400/50 backdrop-blur-md">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-[9px] font-mono font-bold text-emerald-300">ATTENTIVE</span>
+            </div>
+          )}
+
+          {/* Subtle Bottom Vignette Gradient */}
+          <div className="absolute inset-x-0 bottom-0 h-16 pointer-events-none bg-gradient-to-t from-[#040811] via-[#040811]/40 to-transparent" />
+        </div>
       </div>
 
       {/* Telemetry Badge & Live Mood Pill */}
       {size !== "sm" && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 z-10">
           <div
-            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
+            className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
           >
             ● STEVE: {getStatusText()}
           </div>
-          {(showMoodPill || size === "lg" || size === "md") && (
+          {(showMoodPill || size === "lg" || size === "xl" || size === "md") && (
             <div
               className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border flex items-center space-x-1 transition-all ${mood.badgeClass}`}
             >
@@ -471,7 +365,18 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
           )}
         </div>
       )}
+
+      {/* Breathing Keyframes Injection */}
+      <style>{`
+        @keyframes steveBreath {
+          0%, 100% {
+            transform: translateY(0px) scale(1);
+          }
+          50% {
+            transform: translateY(-2px) scale(1.008);
+          }
+        }
+      `}</style>
     </div>
   );
 };
-

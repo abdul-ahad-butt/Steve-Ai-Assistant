@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
-import { X, Shield, Cpu, Key, LogOut, CheckCircle, Server, Activity, Globe, GraduationCap, Volume2, Play } from "lucide-react";
+import { X, Shield, Cpu, Key, LogOut, CheckCircle, Server, Activity, Globe, GraduationCap, Volume2, Play, Square } from "lucide-react";
 import { api } from "../lib/api";
 import type { HealthResponse, User } from "../lib/api";
-import { speakAsSteve, type VoiceProfile } from "../hooks/useVoice";
+import { speakAsSteve, playSteveReferenceAudio, stopSteveReferenceAudio, type VoiceProfile } from "../hooks/useVoice";
 import { getActiveApiKeys, saveApiKeys } from "../lib/storage";
 
 interface SettingsModalProps {
@@ -29,9 +29,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const stored = localStorage.getItem("steve_web_access");
     return stored !== null ? stored === "true" : true; // Default ON
   });
-  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile>(() => {
-    return (localStorage.getItem("steve_voice_profile") as VoiceProfile) || "natural_male";
-  });
+  const voiceProfile: VoiceProfile = "steve_signature_male";
+  const [isPlayingReference, setIsPlayingReference] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopSteveReferenceAudio();
+      setIsPlayingReference(false);
+    }
+  }, [isOpen]);
 
   // AI Mentor & Knowledge Distillation Network
   const [mentorDistillEnabled, setMentorDistillEnabled] = useState<boolean>(() => {
@@ -203,70 +209,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          {/* Steve Male Voice Profile Selector */}
+          {/* Steve Signature Male Voice (Locked — Multilingual Active) */}
           <div className="p-4 rounded-xl bg-cyber-900 border border-cyber-border space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-400 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-400 flex items-center justify-center flex-shrink-0">
                   <Volume2 className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-sm font-semibold text-white flex items-center space-x-2">
-                    <span>Steve Voice Profile</span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono border bg-cyan-500/10 text-cyan-300 border-cyan-500/30">
-                      MALE ENGINE LOCKED
+                    <span>Steve Signature Male Voice</span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono border bg-emerald-500/10 text-emerald-300 border-emerald-500/40">
+                      LOCKED • MULTILINGUAL ACTIVE
                     </span>
                   </div>
-                  <div className="text-xs text-slate-400">
-                    Acoustics calibrated for calm, crisp, authoritative male speech synthesis.
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    Modeled on reference recording (<span className="text-cyan-300 font-mono">voice-preview.mp3</span>). Warm conversational baritone (~125 Hz) across English, Urdu, Punjabi, French, and Spanish.
                   </div>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  speakAsSteve(
-                    "Greetings. This is Steve, operating on your calibrated male voice engine.",
-                    undefined,
-                    undefined,
-                    voiceProfile
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
-                title="Test Steve's Voice Output"
-              >
-                <Play className="w-3.5 h-3.5 fill-cyan-400" />
-                <span>Test Voice</span>
-              </button>
+              <div className="flex items-center space-x-2 flex-shrink-0">
+                {/* Play Original Reference MP3 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPlayingReference) {
+                      stopSteveReferenceAudio();
+                      setIsPlayingReference(false);
+                    } else {
+                      setIsPlayingReference(true);
+                      playSteveReferenceAudio(
+                        () => setIsPlayingReference(true),
+                        () => setIsPlayingReference(false)
+                      );
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer ${
+                    isPlayingReference
+                      ? "bg-rose-950/80 border-rose-500/50 text-rose-300 shadow-lg"
+                      : "bg-[#131e30] border-[#243859] text-slate-300 hover:text-white hover:border-cyan-500/50"
+                  }`}
+                  title="Play/Stop reference voice recording (voice-preview.mp3)"
+                >
+                  {isPlayingReference ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-rose-400 text-rose-400 animate-pulse" />
+                      <span>Stop Reference</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-cyan-400 text-cyan-400" />
+                      <span>Play Reference MP3</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Test Speech Synthesis */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    speakAsSteve(
+                      "Hello! Main Steve bol raha hoon. Multilingual neural core active, operating on calibrated male identity."
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
+                  title="Test Steve's Spoken Speech Output"
+                >
+                  <Play className="w-3.5 h-3.5 fill-cyan-400" />
+                  <span>Test Voice</span>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-xs">
-              {[
-                { id: "natural_male", label: "Natural Male Neural", desc: "Edge Guy/Ryan / Google Natural (Crisp & Calm)" },
-                { id: "deep_male", label: "Deep Male Engine", desc: "Lower pitch resonance (0.82) / Authoritative" },
-                { id: "british_male", label: "British Male", desc: "Daniel / Oliver / BBC English Cadence" },
-                { id: "system_male", label: "System Male Engine", desc: "Alex / Fred / Local OS Male Driver" },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setVoiceProfile(item.id as VoiceProfile)}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    voiceProfile === item.id
-                      ? "bg-cyan-950/60 border-cyan-500/60 text-white shadow-glow-cyan"
-                      : "bg-cyber-950/60 border-cyber-border text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-bold text-xs text-slate-200">{item.label}</span>
-                    {voiceProfile === item.id && (
-                      <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-                    )}
-                  </div>
-                  <div className="text-[10px] text-slate-400 font-sans">{item.desc}</div>
-                </button>
-              ))}
+            {/* Voice Calibration Specifications */}
+            <div className="p-3 rounded-lg bg-[#070d18] border border-[#1b2b46] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+              <div className="flex items-center space-x-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-slate-300 font-semibold">Identity:</span>
+                <span className="text-cyan-300">Steve Signature Male</span>
+              </div>
+              <div className="text-slate-400">
+                Pitch: <span className="text-white">0.96 (125 Hz baritone)</span> • Pace: <span className="text-white">0.98 (conversational)</span>
+              </div>
+              <div className="text-[11px] text-emerald-400">
+                ✓ All legacy female voices permanently disabled
+              </div>
             </div>
           </div>
 
