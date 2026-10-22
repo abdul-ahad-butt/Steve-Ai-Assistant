@@ -486,6 +486,12 @@ export async function speakAsSteve(
   // 1. PRIMARY: Stream Real Neural Male MP3 Audio via Web Audio API + HTML5 Audio + AnalyserNode
   try {
     const token = typeof window !== "undefined" ? localStorage.getItem("steve_auth_token") : null;
+    const clientGeminiKey =
+      typeof window !== "undefined"
+        ? localStorage.getItem("steve_gemini_api_key") ||
+          localStorage.getItem("gemini_api_key") ||
+          ""
+        : "";
     const reqHeaders: Record<string, string> = { "Content-Type": "application/json" };
     if (token) {
       reqHeaders["Authorization"] = `Bearer ${token}`;
@@ -494,7 +500,7 @@ export async function speakAsSteve(
     const res = await fetchWithRetry("/api/voice/synthesize", {
       method: "POST",
       headers: reqHeaders,
-      body: JSON.stringify({ text: cleanText, language: activeLang }),
+      body: JSON.stringify({ text: cleanText, language: activeLang, geminiKey: clientGeminiKey }),
     });
 
     let arrayBuf: ArrayBuffer | null = null;
@@ -642,90 +648,46 @@ export async function speakAsSteve(
       }
     }
   } catch (neuralErr) {
-    console.warn("[VOICE] Neural audio streaming fallback to SpeechSynthesis:", neuralErr);
+    console.warn("[VOICE] Neural audio streaming error:", neuralErr);
   }
 
-  // 2. FALLBACK: Built-in SpeechSynthesis with calibrated acoustics
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    onEnd?.();
-    return;
-  }
-
-  setTimeout(() => {
-    try {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-      }
-
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      currentUtterance = utterance;
-
-      if (maleVoice) {
-        utterance.voice = maleVoice;
-        utterance.lang = maleVoice.lang;
-      }
-
-      utterance.pitch = 0.96;
-      utterance.rate = 0.98;
-
-      utterance.onstart = () => {
-        onStart?.();
-        startSyllablePhonemeGenerator();
-      };
-
-      utterance.onend = () => {
-        stopSyllablePhonemeGenerator();
-        if (speechKeepaliveInterval) {
-          clearInterval(speechKeepaliveInterval);
-          speechKeepaliveInterval = null;
-        }
-        currentUtterance = null;
-        window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-        window.dispatchEvent(
-          new CustomEvent("steve:live-visemes", {
-            detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-          })
-        );
-        onEnd?.();
-      };
-
-      utterance.onerror = (e) => {
-        if (liveAudioFrameId) {
-          cancelAnimationFrame(liveAudioFrameId);
-          liveAudioFrameId = null;
-        }
-        if (speechKeepaliveInterval) {
-          clearInterval(speechKeepaliveInterval);
-          speechKeepaliveInterval = null;
-        }
-        currentUtterance = null;
-        window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-        window.dispatchEvent(
-          new CustomEvent("steve:live-visemes", {
-            detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-          })
-        );
-        if (e.error !== "interrupted" && e.error !== "canceled") {
-          console.warn("Speech synthesis error:", e);
-        }
-        onEnd?.();
-      };
-
-      speechKeepaliveInterval = setInterval(() => {
-        if (!window.speechSynthesis.speaking) {
-          clearInterval(speechKeepaliveInterval);
-          speechKeepaliveInterval = null;
-        } else if (window.speechSynthesis.paused) {
-          window.speechSynthesis.resume();
-        }
-      }, 5000);
-
-      window.speechSynthesis.speak(utterance);
-    } catch (err) {
-      console.warn("Failed to vocalize as Steve:", err);
+  // 2. FALLBACK: Steve Signature Voice Reference File (/steve/steve-voice.mp3)
+  // ZERO window.speechSynthesis fallback - Prevents robotic/random OS voices from ever playing!
+  try {
+    const audio = new Audio("/steve/steve-voice.mp3");
+    activeHtmlAudio = audio;
+    audio.onplay = () => {
+      onStart?.();
+      startSyllablePhonemeGenerator();
+    };
+    audio.onended = () => {
+      stopSyllablePhonemeGenerator();
+      activeHtmlAudio = null;
+      window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+      window.dispatchEvent(
+        new CustomEvent("steve:live-visemes", {
+          detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+        })
+      );
       onEnd?.();
-    }
-  }, 50);
+    };
+    audio.onerror = () => {
+      stopSyllablePhonemeGenerator();
+      activeHtmlAudio = null;
+      window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+      window.dispatchEvent(
+        new CustomEvent("steve:live-visemes", {
+          detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+        })
+      );
+      onEnd?.();
+    };
+    await audio.play();
+  } catch {
+    stopSyllablePhonemeGenerator();
+    activeHtmlAudio = null;
+    onEnd?.();
+  }
 }
 
 export function useVoice(onTranscriptReceived?: (text: string) => void) {

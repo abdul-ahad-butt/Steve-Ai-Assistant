@@ -39,6 +39,7 @@ import {
   runReconSurfaceMapper,
   scaffoldMultiFileProject,
 } from "./tools";
+import { synthesizeNeuralAudio } from "./tts";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -541,81 +542,43 @@ async function synthesizeNeuralSpeech(text: string, requestedLang = "auto"): Pro
   return combined.buffer;
 }
 
-// POST /api/voice/synthesize - Generates neural male speech MP3 audio
+// POST /api/voice/synthesize - Generates neural male speech MP3/WAV audio
 app.post("/api/voice/synthesize", async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const text = String(body.text || "").trim();
     const language = String(body.language || "auto");
+    const clientGeminiKey = String(body.geminiKey || "").trim();
 
     if (!text) {
       return c.json({ error: "Text is required for voice synthesis" }, 400);
     }
 
-    // Check if local engine is online with XTTS/edge-tts voice clone
-    const engineUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL;
-    if (engineUrl && engineUrl.startsWith("http")) {
-      try {
-        const engineRes = await fetch(`${engineUrl}/api/voice/synthesize`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, language }),
-        });
-        if (engineRes.ok) {
-          const ct = engineRes.headers.get("content-type") || "";
-          if (ct.includes("json")) {
-            const data: any = await engineRes.json();
-            if (data && data.audioBase64) {
-              return c.json(data);
-            }
-          } else if (ct.includes("audio")) {
-            const audioData = await engineRes.arrayBuffer();
-            const bytes = new Uint8Array(audioData);
-            let binary = "";
-            for (let i = 0; i < bytes.length; i++) {
-              binary += String.fromCharCode(bytes[i]);
-            }
-            return c.json({
-              success: true,
-              audioBase64: btoa(binary),
-              mimeType: "audio/mpeg",
-              language,
-              voice: "Steve Signature Multilingual Male (Madhur/Asad Neural)",
-            });
-          }
-        }
-      } catch {}
-    }
-
-    // Edge Neural Audio generation (Multilingual Male calibrated to voice-preview.mp3)
-    const mp3Buffer = await synthesizeNeuralSpeech(text, language);
-
-    const bytes = new Uint8Array(mp3Buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    const audioBase64 = btoa(binary);
+    const result = await synthesizeNeuralAudio(text, c.env, language, clientGeminiKey);
 
     // If client explicitly requests raw binary stream
     if (c.req.query("format") === "audio") {
-      return new Response(mp3Buffer, {
+      const binary = atob(result.audioBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Response(bytes.buffer, {
         status: 200,
         headers: {
-          "Content-Type": "audio/mpeg",
+          "Content-Type": result.mimeType || "audio/mpeg",
           "Access-Control-Allow-Origin": "*",
           "Cache-Control": "public, max-age=3600",
         },
       });
     }
 
-    // Default to JSON with audioBase64 so frontend Web Audio AnalyserNode plays it & syncs lips
     return c.json({
       success: true,
-      audioBase64,
-      mimeType: "audio/mpeg",
+      audioBase64: result.audioBase64,
+      mimeType: result.mimeType || "audio/mpeg",
       language,
-      voice: "Steve Signature Multilingual Male (Andrew / Asad Neural)",
+      voice: result.voice,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);

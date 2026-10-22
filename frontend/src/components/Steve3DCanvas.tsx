@@ -23,6 +23,8 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
   // Chroma-keyed offscreen canvas holding ONLY the front portrait
   const portraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgWidthRef = useRef(1376);
+  const imgHeightRef = useRef(768);
   const isLoadedRef = useRef(false);
   const [hasLoaded, setHasLoaded] = useState(false);
 
@@ -51,22 +53,26 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
     return () => window.removeEventListener("steve:live-visemes", handleVisemes);
   }, []);
 
-  // Load image, crop front-facing portrait dead-center, and strip white background
+  // Load image, crop front-facing portrait centered on srcX = 240.5, and strip white background
   useEffect(() => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.src = "/steve/steve-character.jpg";
 
     img.onload = () => {
-      const nw = img.naturalWidth || img.width;
-      const nh = img.naturalHeight || img.height;
+      const nw = img.naturalWidth || 1376;
+      const nh = img.naturalHeight || 768;
+      imgWidthRef.current = nw;
+      imgHeightRef.current = nh;
+      const scaleNormX = nw / 1376;
+      const scaleNormY = nh / 768;
 
-      // Clean dead-center crop of front-facing head and upper chest:
-      // Left character on sheet: x ~ 6.8% to 26.6%, y ~ 2.5% to 50.5%
-      const sx = nw * 0.068;
-      const sy = nh * 0.025;
-      const sw = nw * 0.198;
-      const sh = nh * 0.48;
+      // Crop centered horizontally on srcX = 240.5:
+      // sx = 105.5, sy = 24.0, sw = 270.0, sh = 340.0
+      const sx = 105.5 * scaleNormX;
+      const sy = 24.0 * scaleNormY;
+      const sw = 270.0 * scaleNormX;
+      const sh = 340.0 * scaleNormY;
 
       const offCanvas = document.createElement("canvas");
       offCanvas.width = Math.floor(sw);
@@ -217,21 +223,26 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
         // Scaling to center Steve's head & chest in the stationary frame
         const scale = Math.max(width / pw, height / ph) * 0.98;
-        const dw = pw * scale;
-        const dh = ph * scale;
+        const drawW = pw * scale;
+        const drawH = ph * scale;
 
         // Continuous Lifelike Head & Chest Micro-Motion (Inside stationary frame)
-        // Head micro-nod:
         const headDy = Math.sin(time * 2.0) * (status === "listening" ? 3.0 : 2.5);
         const headDx = Math.cos(time * 1.3) * 1.8;
-        // Torso breathing:
         const breathDy = Math.sin(time * 1.8) * 2.0;
-        // Subtle eyebrow lift when listening or speaking:
         const eyebrowLift = status === "speaking" ? 1.5 : (status === "listening" ? 1.0 : 0);
 
         // Center coordinates
-        const cx = (width - dw) * 0.5;
-        const cy = (height - dh) * 0.5 + 4;
+        const drawX = (width - drawW) * 0.5;
+        const drawY = (height - drawH) * 0.5 + 4;
+
+        // Exact source-pixel-to-canvas-pixel mappers (centered horizontally on srcX = 240.5):
+        const toCanvasX = (srcX: number) => drawX + ((srcX - 105.5) / 270.0) * drawW + headDx;
+        const toCanvasY = (srcY: number) => drawY + ((srcY - 24.0) / 340.0) * drawH + headDy + breathDy;
+        const scaleX = drawW / 270.0;
+        const scaleY = drawH / 340.0;
+        const scaleNormX = (imgWidthRef.current || 1376) / 1376;
+        const scaleNormY = (imgHeightRef.current || 768) / 768;
 
         // 1. Draw Steve's complete upper-body portrait as ONE un-sliced continuous image
         ctx.drawImage(
@@ -240,119 +251,127 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           0,
           pw,
           ph,
-          cx + headDx,
-          cy + headDy + breathDy,
-          dw,
-          dh
+          drawX + headDx,
+          drawY + headDy + breathDy,
+          drawW,
+          drawH
         );
 
-        // 2. Smooth Anatomical Mouth & Chin Parting (Steve's exact mouth x = 48.5%, y = 33.2%, chin y = 35.2%)
+        // 2. Exact Anatomical Lip & Jaw Articulation at (srcX = 240.5, srcY = 126.5)
         if (isTalking && (curOpen > 0.03 || amp > 0.03)) {
-          const mouthCenterX = cx + headDx + dw * 0.485;
-          const mouthCenterY = cy + headDy + breathDy + dh * 0.332;
-          const chinCenterX = cx + headDx + dw * 0.485;
-          const chinCenterY = cy + headDy + breathDy + dh * 0.352;
-          const chinRx = dw * 0.055;
-          const chinRy = dh * 0.032;
+          const syllableWave = 0.55 + 0.45 * Math.sin(time * 24) * Math.cos(time * 11);
+          const effectiveLevel = Math.max(0.22, amp) * syllableWave;
+          const jawDropSrcPx = effectiveLevel * 5.2; // 0 to 5.2 source pixels of vertical lip/jaw opening
 
-          // Dynamic jaw drop articulation up to 9px
-          const openAmount = Math.max(0.18, amp) * (0.6 + 0.4 * Math.sin(time * 26)) * 9.0;
-
-          if (openAmount > 0.4) {
-            // A. Smooth feathered jaw & chin drop
-            const chinShift = openAmount * 0.65;
-            ctx.save();
-            ctx.beginPath();
-            ctx.ellipse(chinCenterX, chinCenterY + chinShift, chinRx, chinRy, 0, 0, Math.PI * 2);
-            ctx.clip();
-            const srcChinX = pw * 0.485 - (chinRx / dw) * pw;
-            const srcChinY = ph * 0.352 - (chinRy / dh) * ph;
-            const srcChinW = (chinRx * 2 / dw) * pw;
-            const srcChinH = (chinRy * 2 / dh) * ph;
-            ctx.drawImage(
-              pCanvas,
-              srcChinX,
-              srcChinY,
-              srcChinW,
-              srcChinH,
-              chinCenterX - chinRx,
-              chinCenterY - chinRy + chinShift,
-              chinRx * 2,
-              chinRy * 2
-            );
-            ctx.restore();
-
-            // B. Parted lips and dark inner oral cavity with upper-teeth shading
-            const mouthCavityRx = dw * 0.032 * (1.0 + curWide * 0.15);
-            const mouthCavityRy = Math.max(0.8, openAmount * 0.55);
+          // A. Move real lower lip & chin texture downward (srcY: 126.5 to 146.5)
+          if (jawDropSrcPx > 0.3) {
+            const chinSrcX = (240.5 - 16.0 - 105.5) * scaleNormX;
+            const chinSrcY = (135.5 - 10.0 - 24.0) * scaleNormY;
+            const chinSrcW = 32.0 * scaleNormX;
+            const chinSrcH = 20.0 * scaleNormY;
 
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(
-              mouthCenterX,
-              mouthCenterY + openAmount * 0.18,
-              mouthCavityRx,
-              mouthCavityRy,
+              toCanvasX(240.5),
+              toCanvasY(135.5) + jawDropSrcPx * scaleY,
+              16.0 * scaleX,
+              10.0 * scaleY,
+              0,
+              0,
+              Math.PI * 2
+            );
+            ctx.clip();
+            ctx.drawImage(
+              pCanvas,
+              chinSrcX,
+              chinSrcY,
+              chinSrcW,
+              chinSrcH,
+              toCanvasX(240.5) - 16.0 * scaleX,
+              toCanvasY(135.5) - 10.0 * scaleY + jawDropSrcPx * scaleY,
+              32.0 * scaleX,
+              20.0 * scaleY
+            );
+            ctx.restore();
+          }
+
+          // B. Render parted lip opening at exact (toCanvasX(240.5), toCanvasY(126.8))
+          if (jawDropSrcPx > 0.4) {
+            const lipOpenH = Math.max(0.8, jawDropSrcPx * 0.52) * scaleY;
+            const lipOpenW = 11.5 * scaleX * (1.0 + curWide * 0.12);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.ellipse(
+              toCanvasX(240.5),
+              toCanvasY(126.8),
+              lipOpenW,
+              lipOpenH,
               0,
               0,
               Math.PI * 2
             );
             ctx.clip();
 
-            // Natural dark inner-mouth cavity depth
+            // Center: warm dark oral cavity
             const mouthGrad = ctx.createRadialGradient(
-              mouthCenterX,
-              mouthCenterY,
+              toCanvasX(240.5),
+              toCanvasY(126.8),
               1,
-              mouthCenterX,
-              mouthCenterY + openAmount * 0.18,
-              mouthCavityRx
+              toCanvasX(240.5),
+              toCanvasY(126.8),
+              lipOpenW
             );
-            mouthGrad.addColorStop(0, "rgba(10, 5, 5, 0.98)");
-            mouthGrad.addColorStop(0.7, "rgba(22, 10, 10, 0.95)");
-            mouthGrad.addColorStop(1, "rgba(35, 18, 18, 0.85)");
+            mouthGrad.addColorStop(0, "rgba(48, 18, 18, 0.95)");
+            mouthGrad.addColorStop(0.7, "rgba(35, 12, 12, 0.90)");
+            mouthGrad.addColorStop(1, "rgba(175, 105, 92, 0.65)");
             ctx.fillStyle = mouthGrad;
             ctx.fill();
 
-            // Subtle upper-teeth shading at top edge
-            if (openAmount > 1.8) {
-              const teethY = mouthCenterY - mouthCavityRy * 0.2;
-              const teethW = mouthCavityRx * (0.68 + curWide * 0.15);
-              const teethH = Math.min(mouthCavityRy * 0.55, openAmount * 0.32);
-              ctx.fillStyle = "rgba(245, 243, 238, 0.92)";
+            // Top 30% of opening: subtle off-white upper teeth hint
+            if (jawDropSrcPx > 1.4) {
+              const teethY = toCanvasY(126.8) - lipOpenH * 0.25;
+              const teethW = lipOpenW * 0.74;
+              const teethH = Math.min(jawDropSrcPx * 0.35 * scaleY, 2.5 * scaleY);
+              ctx.fillStyle = "rgba(238, 232, 225, 0.78)";
               ctx.beginPath();
-              ctx.ellipse(mouthCenterX, teethY, teethW, teethH, 0, 0, Math.PI);
+              ctx.ellipse(toCanvasX(240.5), teethY, teethW, teethH, 0, 0, Math.PI);
               ctx.fill();
             }
-
-            // Lower lip interior soft pink shading
-            const lipGrad = ctx.createLinearGradient(0, mouthCenterY, 0, mouthCenterY + mouthCavityRy * 2);
-            lipGrad.addColorStop(0, "rgba(160, 50, 50, 0)");
-            lipGrad.addColorStop(1, "rgba(130, 35, 35, 0.35)");
-            ctx.fillStyle = lipGrad;
-            ctx.fill();
 
             ctx.restore();
           }
         }
 
-        // 3. Natural Eye Blinks (Steve's exact eyes y = 25.5%, leftX = 44.5%, rightX = 52.5%)
+        // 3. Exact Eye Blinking at (srcX = 227.0, srcY = 101.0) and (srcX = 254.0, srcY = 101.0)
         if (blink.isBlinking && blink.progress > 0) {
           ctx.save();
-          const eyeY = cy + headDy + breathDy + dh * 0.255 - eyebrowLift * 0.5;
-          const leftEyeX = cx + headDx + dw * 0.445;
-          const rightEyeX = cx + headDx + dw * 0.525;
-          const eyeRx = dw * 0.022;
-          const eyeRy = Math.max(0.6, blink.progress * dh * 0.009);
+          const eyeProgress = blink.progress;
+          const eyeRx = 6.5 * scaleX;
+          const eyeRy = Math.max(0.6, eyeProgress * 3.2 * scaleY);
+          const eyeLashY = toCanvasY(102.0) - eyebrowLift * 0.5;
 
-          ctx.fillStyle = "#382921"; // Natural skin crease tone
+          ctx.fillStyle = "rgb(205, 148, 118)";
           ctx.beginPath();
-          ctx.ellipse(leftEyeX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+          ctx.ellipse(toCanvasX(227.0), toCanvasY(101.0) - eyebrowLift * 0.5, eyeRx, eyeRy, 0, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.beginPath();
-          ctx.ellipse(rightEyeX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+          ctx.ellipse(toCanvasX(254.0), toCanvasY(101.0) - eyebrowLift * 0.5, eyeRx, eyeRy, 0, 0, Math.PI * 2);
           ctx.fill();
+
+          ctx.strokeStyle = "rgba(45, 30, 24, 0.85)";
+          ctx.lineWidth = Math.max(1, 1.2 * scaleY);
+          ctx.beginPath();
+          ctx.moveTo(toCanvasX(227.0) - eyeRx * 0.9, eyeLashY);
+          ctx.lineTo(toCanvasX(227.0) + eyeRx * 0.9, eyeLashY);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(toCanvasX(254.0) - eyeRx * 0.9, eyeLashY);
+          ctx.lineTo(toCanvasX(254.0) + eyeRx * 0.9, eyeLashY);
+          ctx.stroke();
           ctx.restore();
         }
 
