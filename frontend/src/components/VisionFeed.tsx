@@ -128,7 +128,7 @@ export const VisionFeed: React.FC<VisionFeedProps> = ({
       )}
 
       {/* Error Callout */}
-      {error && (
+      {error && !isActive && (
         <div className="mb-2 p-2 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-300 text-xs font-mono flex items-center space-x-2 animate-fade-in">
           <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
           <span>{error}</span>

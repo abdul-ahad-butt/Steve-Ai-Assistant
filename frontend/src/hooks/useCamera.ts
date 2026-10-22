@@ -7,22 +7,43 @@ export function useCamera() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraPendingRef = useRef(false);
 
   const stopCamera = useCallback(() => {
+    cameraPendingRef.current = false;
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current.getTracks().forEach((track) => {
+        track.enabled = false;
+        track.stop();
+      });
       streamRef.current = null;
     }
     if (videoRef.current) {
+      videoRef.current.pause();
       videoRef.current.srcObject = null;
     }
     setIsActive(false);
+    setError(null);
   }, []);
 
   const startCamera = useCallback(async () => {
+    if (cameraPendingRef.current) return;
+    if (streamRef.current && streamRef.current.active) {
+      setError(null);
+      setIsActive(true);
+      if (videoRef.current && videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+        videoRef.current.play().catch(() => {});
+      }
+      return;
+    }
+
+    cameraPendingRef.current = true;
     setError(null);
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setError("Camera API not supported in this browser.");
+      cameraPendingRef.current = false;
       return;
     }
 
@@ -38,6 +59,7 @@ export function useCamera() {
 
       streamRef.current = stream;
       setIsActive(true);
+      setError(null);
 
       // Bind immediately if element is already present
       if (videoRef.current) {
@@ -45,9 +67,13 @@ export function useCamera() {
         videoRef.current.play().catch(() => null);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to access camera.";
-      setError(msg);
-      setIsActive(false);
+      if (!streamRef.current?.active) {
+        const msg = err instanceof Error ? err.message : "Camera is busy or permission was declined.";
+        setError(msg);
+        setIsActive(false);
+      }
+    } finally {
+      cameraPendingRef.current = false;
     }
   }, []);
 

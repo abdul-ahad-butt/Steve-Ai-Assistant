@@ -210,91 +210,28 @@ export function getSteveMaleVoice(
   return lockedSteveVoice;
 }
 
-let currentUtterance: SpeechSynthesisUtterance | null = null;
-let speechKeepaliveInterval: any = null;
+let activeAudio: HTMLAudioElement | null = null;
+let lipSyncRafId: number | null = null;
 
-// Web Audio API & HTML5 Audio singletons for neural audio streaming & live visualizer analysis
-let neuralAudioCtx: AudioContext | null = null;
-let neuralAnalyserNode: AnalyserNode | null = null;
-let activeSourceNode: AudioBufferSourceNode | null = null;
-let activeHtmlAudio: HTMLAudioElement | null = null;
-let liveAudioFrameId: number | null = null;
-let syllableInterval: any = null;
-
-/**
- * Synchronized Syllable Phoneme Envelope Generator.
- * Pulses rhythmically with conversational cadence (3-5 Hz) whenever Steve is speaking,
- * guaranteeing audioLevel > 0 on every syllable across both Web Audio and HTML5/SpeechSynthesis!
- */
 export function startSyllablePhonemeGenerator() {
-  stopSyllablePhonemeGenerator();
-  const startTime = Date.now();
-  syllableInterval = setInterval(() => {
-    const elapsed = (Date.now() - startTime) / 1000;
-    const syllableWave = Math.sin(elapsed * 24);
-    const audioLevel = Math.max(0.18, 0.42 + 0.35 * syllableWave + 0.15 * Math.sin(elapsed * 13));
-    const mouthOpen = Math.min(1.0, Math.max(0.15, audioLevel * 1.1));
-    const mouthWide = Math.min(1.0, Math.max(0.15, 0.32 + 0.26 * Math.cos(elapsed * 18)));
-
-    window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
-    window.dispatchEvent(
-      new CustomEvent("steve:live-visemes", {
-        detail: { audioLevel, mouthOpen, mouthWide },
-      })
-    );
-  }, 40);
+  // Maintained for backward compatibility; lip-sync now driven directly from activeAudio.currentTime
 }
 
 export function stopSyllablePhonemeGenerator() {
-  if (syllableInterval) {
-    clearInterval(syllableInterval);
-    syllableInterval = null;
-  }
-}
-
-export function getAudioContext(): AudioContext | null {
-  if (typeof window === "undefined") return null;
-  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-  if (!AudioContextClass) return null;
-  if (!neuralAudioCtx || neuralAudioCtx.state === "closed") {
-    neuralAudioCtx = new AudioContextClass();
-  }
-  if (neuralAudioCtx.state === "suspended") {
-    neuralAudioCtx.resume().catch(() => {});
-  }
-  return neuralAudioCtx;
-}
-
-export function getAnalyserNode(): AnalyserNode | null {
-  const ctx = getAudioContext();
-  if (!ctx) return null;
-  if (!neuralAnalyserNode) {
-    neuralAnalyserNode = ctx.createAnalyser();
-    neuralAnalyserNode.fftSize = 512;
-    neuralAnalyserNode.smoothingTimeConstant = 0.75;
-  }
-  return neuralAnalyserNode;
+  // Maintained for backward compatibility
 }
 
 export function stopSpeaking() {
-  stopSyllablePhonemeGenerator();
-  if (liveAudioFrameId) {
-    cancelAnimationFrame(liveAudioFrameId);
-    liveAudioFrameId = null;
+  if (lipSyncRafId) {
+    cancelAnimationFrame(lipSyncRafId);
+    lipSyncRafId = null;
   }
-  if (activeSourceNode) {
+  if (activeAudio) {
     try {
-      activeSourceNode.stop();
-      activeSourceNode.disconnect();
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
     } catch {}
-    activeSourceNode = null;
-  }
-  if (activeHtmlAudio) {
-    try {
-      activeHtmlAudio.pause();
-      activeHtmlAudio.currentTime = 0;
-    } catch {}
-    activeHtmlAudio = null;
+    activeAudio = null;
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
@@ -303,21 +240,16 @@ export function stopSpeaking() {
         detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
       })
     );
-    if ("speechSynthesis" in window) {
-      if (speechKeepaliveInterval) {
-        clearInterval(speechKeepaliveInterval);
-        speechKeepaliveInterval = null;
-      }
-      if (currentUtterance || window.speechSynthesis.speaking) {
-        window.speechSynthesis.cancel();
-      }
-      currentUtterance = null;
+    if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel();
     }
   }
 }
 
+export const stopSteveSpeaking = stopSpeaking;
+
 export function getCurrentUtterance(): SpeechSynthesisUtterance | null {
-  return currentUtterance;
+  return null;
 }
 
 /**
@@ -439,51 +371,115 @@ export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: b
 }
 
 /**
- * Vocalize text using the calibrated Steve Signature Multilingual Male Voice.
- * Exact pitch (0.96-0.98) and calm conversational pace (0.98) matching voice-preview.mp3.
+ * Vocalize text using Steve Signature Male Voice via native HTML5 Audio element.
+ * Zero AudioContext hardware output rendering prevents collisions with Windows WASAPI mic/cam.
+ * Drives 60-FPS lip-sync from audio.currentTime and syllable cadence.
  */
 export async function speakAsSteve(
   text: string,
-  onStart?: () => void,
-  onEnd?: () => void,
-  _profile?: VoiceProfile | string,
-  _emotion?: SteveEmotion,
-  preferredLang: VoiceLanguage = "auto"
+  arg2?: string | (() => void),
+  arg3?: ((v: { audioLevel: number; mouthOpen: number; mouthWide: number }) => void) | (() => void),
+  arg4?: (() => void) | string,
+  arg5?: (() => void) | SteveEmotion,
+  preferredLangArg?: VoiceLanguage
 ) {
   stopSpeaking();
 
-  // Clean out emotion tags, thought tags, code blocks, and markdown
-  let cleanText = text
+  let language = "auto";
+  let onViseme: ((v: { audioLevel: number; mouthOpen: number; mouthWide: number }) => void) | undefined;
+  let onStart: (() => void) | undefined;
+  let onEnd: (() => void) | undefined;
+
+  if (typeof arg2 === "string") {
+    language = arg2;
+    if (typeof arg3 === "function") {
+      onViseme = arg3 as (v: { audioLevel: number; mouthOpen: number; mouthWide: number }) => void;
+    }
+    if (typeof arg4 === "function") {
+      onStart = arg4 as () => void;
+    }
+    if (typeof arg5 === "function") {
+      onEnd = arg5 as () => void;
+    }
+  } else if (typeof arg2 === "function") {
+    onStart = arg2;
+    if (typeof arg3 === "function") {
+      onEnd = arg3 as () => void;
+    }
+    if (typeof preferredLangArg === "string") {
+      language = preferredLangArg;
+    } else if (typeof arg4 === "string" && arg4 !== "steve_signature_male") {
+      language = arg4;
+    }
+  }
+
+  if (!language || language === "auto") {
+    if (typeof window !== "undefined") {
+      language = (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto";
+    }
+  }
+
+  const cleanText = text
     .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
     .replace(/\[EMOTION:\s*\w+\]/gi, "")
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
     .replace(/```filepath:[^\n]*\n[\s\S]*?```/gi, "Project blueprint generated.")
-    .replace(/```[\s\S]*?```/gi, "Code blueprint shown.")
+    .replace(/```[\s\S]*?```/g, "")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/[*#_`~>|]/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 
-  const activeLang =
-    preferredLang ||
-    (typeof window !== "undefined"
-      ? (localStorage.getItem("steve_voice_lang") as VoiceLanguage) || "auto"
-      : "auto");
-
-  const maleVoice = getSteveMaleVoice("steve_signature_male", activeLang, cleanText);
-  const hasNativeUrVoice = Boolean(
-    maleVoice && (maleVoice.lang.startsWith("ur") || maleVoice.lang.startsWith("pa") || maleVoice.name.toLowerCase().includes("urdu") || maleVoice.name.toLowerCase().includes("punjabi"))
-  );
-
-  cleanText = convertScriptToRomanIfNeeded(cleanText, hasNativeUrVoice);
-
   if (!cleanText) {
     onEnd?.();
     return;
   }
 
-  // 1. PRIMARY: Stream Real Neural Male MP3 Audio via Web Audio API + HTML5 Audio + AnalyserNode
+  const finish = () => {
+    if (lipSyncRafId) cancelAnimationFrame(lipSyncRafId);
+    lipSyncRafId = null;
+    const zeroViseme = { audioLevel: 0, mouthOpen: 0, mouthWide: 0 };
+    onViseme?.(zeroViseme);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+      window.dispatchEvent(new CustomEvent("steve:live-visemes", { detail: zeroViseme }));
+    }
+    activeAudio = null;
+    onEnd?.();
+  };
+
+  const startLipSyncLoop = () => {
+    const tick = () => {
+      if (!activeAudio || activeAudio.paused || activeAudio.ended) return;
+      const t = activeAudio.currentTime;
+      const duration = Math.max(0.5, activeAudio.duration || cleanText.length * 0.065);
+      const charIdx = Math.min(cleanText.length - 1, Math.floor((t / duration) * cleanText.length));
+      const ch = (cleanText[charIdx] || "a").toLowerCase();
+
+      // Natural syllable cadence based on current spoken character + time wave
+      const isPause = /[\s.,!?;:\-]/.test(ch);
+      const isOpenVowel = /[aouآا]/.test(ch);
+      const isWideVowel = /[eiیے]/.test(ch);
+      const syllablePulse = 0.55 + 0.45 * Math.sin(t * 26) * Math.cos(t * 13);
+
+      const audioLevel = isPause ? 0.08 * syllablePulse : 0.55 + 0.4 * syllablePulse;
+      const mouthOpen = isPause ? 0.05 : (isOpenVowel ? 0.85 : 0.5) * syllablePulse;
+      const mouthWide = isWideVowel ? 0.75 : 0.35;
+
+      const visemeData = { audioLevel, mouthOpen, mouthWide };
+      onViseme?.(visemeData);
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
+        window.dispatchEvent(new CustomEvent("steve:live-visemes", { detail: visemeData }));
+      }
+
+      lipSyncRafId = requestAnimationFrame(tick);
+    };
+    lipSyncRafId = requestAnimationFrame(tick);
+  };
+
   try {
     const token = typeof window !== "undefined" ? localStorage.getItem("steve_auth_token") : null;
     const clientGeminiKey =
@@ -500,193 +496,47 @@ export async function speakAsSteve(
     const res = await fetchWithRetry("/api/voice/synthesize", {
       method: "POST",
       headers: reqHeaders,
-      body: JSON.stringify({ text: cleanText, language: activeLang, geminiKey: clientGeminiKey }),
+      body: JSON.stringify({ text: cleanText, language, geminiKey: clientGeminiKey }),
     });
 
-    let arrayBuf: ArrayBuffer | null = null;
-    if (res.ok) {
-      const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("json")) {
-        const data = await res.json().catch(() => null);
-        if (data && data.audioBase64) {
-          const binary = atob(data.audioBase64);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
-          }
-          arrayBuf = bytes.buffer;
-        }
-      } else if (contentType.includes("audio")) {
-        arrayBuf = await res.arrayBuffer();
-      }
-    }
-
-    if (arrayBuf) {
-      startSyllablePhonemeGenerator();
-      let playedViaWebAudio = false;
-
-      const ctx = getAudioContext();
-      const analyser = getAnalyserNode();
-
-      if (ctx && analyser) {
-        try {
-          const audioBuffer = await ctx.decodeAudioData(arrayBuf.slice(0));
-          const source = ctx.createBufferSource();
-          source.buffer = audioBuffer;
-          activeSourceNode = source;
-
-          // Web Audio Vocal Timbre Lock: 130Hz warm baritone boost + 2.8kHz presence clarity
-          const lowShelf = ctx.createBiquadFilter();
-          lowShelf.type = "lowshelf";
-          lowShelf.frequency.value = 130;
-          lowShelf.gain.value = 3.5;
-
-          const presence = ctx.createBiquadFilter();
-          presence.type = "peaking";
-          presence.frequency.value = 2800;
-          presence.Q.value = 1.0;
-          presence.gain.value = 2.0;
-
-          source.connect(lowShelf);
-          lowShelf.connect(presence);
-          presence.connect(analyser);
-          analyser.connect(ctx.destination);
-
-          const binCount = analyser.frequencyBinCount;
-          const freqData = new Uint8Array(binCount);
-
-          const pollAudioLevel = () => {
-            if (!activeSourceNode) return;
-            analyser.getByteFrequencyData(freqData);
-
-            let totalSum = 0;
-            for (let i = 0; i < binCount; i++) {
-              totalSum += freqData[i];
-            }
-            const rms = (totalSum / binCount / 255) * 2.2;
-            const audioLevel = Math.max(0.18, Math.min(1, rms));
-
-            const nyquist = (ctx.sampleRate || 44100) / 2;
-            const lowStart = Math.max(1, Math.floor((120 / nyquist) * binCount));
-            const lowEnd = Math.min(binCount - 1, Math.ceil((700 / nyquist) * binCount));
-            let lowSum = 0;
-            let lowCount = 0;
-            for (let i = lowStart; i <= lowEnd; i++) {
-              lowSum += freqData[i];
-              lowCount++;
-            }
-            const lowAvg = lowCount > 0 ? lowSum / lowCount / 255 : 0;
-            const mouthOpen = Math.min(1, Math.max(0.18, (lowAvg - 0.05) * 2.5));
-
-            const midStart = Math.max(1, Math.floor((800 / nyquist) * binCount));
-            const midEnd = Math.min(binCount - 1, Math.ceil((2400 / nyquist) * binCount));
-            let midSum = 0;
-            let midCount = 0;
-            for (let i = midStart; i <= midEnd; i++) {
-              midSum += freqData[i];
-              midCount++;
-            }
-            const midAvg = midCount > 0 ? midSum / midCount / 255 : 0;
-            const mouthWide = Math.min(1, Math.max(0.15, (midAvg - 0.03) * 2.6));
-
-            window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
-            window.dispatchEvent(
-              new CustomEvent("steve:live-visemes", {
-                detail: { audioLevel, mouthOpen, mouthWide },
-              })
-            );
-            liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
-          };
-
-          source.onended = () => {
-            stopSyllablePhonemeGenerator();
-            if (liveAudioFrameId) {
-              cancelAnimationFrame(liveAudioFrameId);
-              liveAudioFrameId = null;
-            }
-            activeSourceNode = null;
-            window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-            window.dispatchEvent(
-              new CustomEvent("steve:live-visemes", {
-                detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-              })
-            );
-            onEnd?.();
-          };
-
-          source.start(0);
+    const data = await res.json().catch(() => null);
+    if (!data?.audioBase64) {
+      // Fallback: Steve Reference Voice (/steve/steve-voice.mp3)
+      try {
+        const fallbackAudio = new Audio("/steve/steve-voice.mp3");
+        fallbackAudio.volume = 1.0;
+        activeAudio = fallbackAudio;
+        fallbackAudio.onplay = () => {
           onStart?.();
-          liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
-          playedViaWebAudio = true;
-          return;
-        } catch (webaudioErr) {
-          console.warn("[VOICE] Web Audio decode error, falling back to HTML5 Audio element:", webaudioErr);
-        }
-      }
-
-      // If Web Audio buffer was restricted or threw, stream directly via HTML5 Audio + Blob URL
-      if (!playedViaWebAudio) {
-        const blob = new Blob([arrayBuf], { type: "audio/mpeg" });
-        const blobUrl = URL.createObjectURL(blob);
-        const audio = new Audio(blobUrl);
-        activeHtmlAudio = audio;
-        audio.onplay = () => onStart?.();
-        audio.onended = () => {
-          stopSyllablePhonemeGenerator();
-          URL.revokeObjectURL(blobUrl);
-          activeHtmlAudio = null;
-          onEnd?.();
+          startLipSyncLoop();
         };
-        audio.onerror = () => {
-          stopSyllablePhonemeGenerator();
-          URL.revokeObjectURL(blobUrl);
-          activeHtmlAudio = null;
-          onEnd?.();
-        };
-        await audio.play();
+        fallbackAudio.onended = finish;
+        fallbackAudio.onerror = finish;
+        await fallbackAudio.play();
+        return;
+      } catch {
+        finish();
         return;
       }
     }
-  } catch (neuralErr) {
-    console.warn("[VOICE] Neural audio streaming error:", neuralErr);
-  }
 
-  // 2. FALLBACK: Steve Signature Voice Reference File (/steve/steve-voice.mp3)
-  // ZERO window.speechSynthesis fallback - Prevents robotic/random OS voices from ever playing!
-  try {
-    const audio = new Audio("/steve/steve-voice.mp3");
-    activeHtmlAudio = audio;
+    const mime = data.mimeType || "audio/mpeg";
+    const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+    audio.volume = 1.0;
+    activeAudio = audio;
+
     audio.onplay = () => {
       onStart?.();
-      startSyllablePhonemeGenerator();
+      startLipSyncLoop();
     };
-    audio.onended = () => {
-      stopSyllablePhonemeGenerator();
-      activeHtmlAudio = null;
-      window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-      window.dispatchEvent(
-        new CustomEvent("steve:live-visemes", {
-          detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-        })
-      );
-      onEnd?.();
-    };
-    audio.onerror = () => {
-      stopSyllablePhonemeGenerator();
-      activeHtmlAudio = null;
-      window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-      window.dispatchEvent(
-        new CustomEvent("steve:live-visemes", {
-          detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-        })
-      );
-      onEnd?.();
-    };
+
+    audio.onended = finish;
+    audio.onerror = finish;
+
     await audio.play();
-  } catch {
-    stopSyllablePhonemeGenerator();
-    activeHtmlAudio = null;
-    onEnd?.();
+  } catch (err) {
+    console.warn("[VOICE] Native audio playback notice:", err);
+    finish();
   }
 }
 
@@ -723,7 +573,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     return "auto";
   });
   const [hasSTTSupport, setHasSTTSupport] = useState(false);
-  const [hasTTSSupport, setHasTTSSupport] = useState(false);
+  const [hasTTSSupport, setHasTTSSupport] = useState(typeof window !== "undefined" && typeof Audio !== "undefined");
   const [transcript, setTranscript] = useState("");
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);

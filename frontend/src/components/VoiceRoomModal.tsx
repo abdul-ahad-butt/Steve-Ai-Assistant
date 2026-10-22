@@ -70,11 +70,68 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   // Live Camera Co-Presence references
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraPendingRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Active call & recognition restart control flags
   const isCallActiveRef = useRef<boolean>(isOpen);
   const shouldRestartRecognitionRef = useRef<boolean>(false);
+
+  // Cleanly shut off camera hardware tracks and release webcam light
+  const disableCamera = useCallback(() => {
+    cameraPendingRef.current = false;
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => {
+        track.enabled = false;
+        track.stop();
+      });
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraActive(false);
+    setCameraPermissionError(null);
+  }, []);
+
+  // Safe mutex-protected camera activator preventing duplicate concurrent getUserMedia calls
+  const enableCamera = useCallback(async () => {
+    if (cameraPendingRef.current) return;
+    if (cameraStreamRef.current && cameraStreamRef.current.active) {
+      setCameraPermissionError(null);
+      setIsCameraActive(true);
+      if (videoRef.current && videoRef.current.srcObject !== cameraStreamRef.current) {
+        videoRef.current.srcObject = cameraStreamRef.current;
+        videoRef.current.play().catch(() => {});
+      }
+      return;
+    }
+    cameraPendingRef.current = true;
+    setCameraPermissionError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      setIsCameraActive(true);
+      setCameraPermissionError(null);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch (err: any) {
+      console.warn("[VOICE ROOM] Camera access error:", err);
+      // Only set error if no active stream exists
+      if (!cameraStreamRef.current?.active) {
+        setIsCameraActive(false);
+        setCameraPermissionError("Camera is busy or permission was declined.");
+      }
+    } finally {
+      cameraPendingRef.current = false;
+    }
+  }, []);
 
   // Hard teardown function that terminates all voice recognition, mic/camera tracks, and synthesis
   const terminateAllVoiceAndMedia = useCallback(() => {
@@ -104,17 +161,17 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       recognitionRef.current = null;
     }
 
-    // 3. Stop every MediaStreamTrack on mic and camera streams so browser recording indicator shuts off
-    [mediaStreamRef.current, cameraStreamRef.current].forEach((stream) => {
-      if (stream) {
-        stream.getTracks().forEach((track) => {
-          track.enabled = false;
-          track.stop();
-        });
-      }
-    });
-    mediaStreamRef.current = null;
-    cameraStreamRef.current = null;
+    // 3. Completely shut off camera hardware light
+    disableCamera();
+
+    // 4. Stop microphone MediaStream tracks so browser recording indicator shuts off
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        track.enabled = false;
+        track.stop();
+      });
+      mediaStreamRef.current = null;
+    }
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
@@ -174,13 +231,18 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         mediaStreamRef.current = stream;
         const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
         if (!AudioContextClass) return;
-        const ctx = new AudioContextClass();
-        audioContextRef.current = ctx;
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
-        analyserRef.current = analyser;
-        const source = ctx.createMediaStreamSource(stream);
-        source.connect(analyser);
+        let analyser: AnalyserNode | null = null;
+        try {
+          const ctx = new AudioContextClass();
+          audioContextRef.current = ctx;
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          analyserRef.current = analyser;
+          const source = ctx.createMediaStreamSource(stream);
+          source.connect(analyser);
+        } catch (audioCtxErr) {
+          console.warn("[VOICE ROOM] Microphone AudioContext init note:", audioCtxErr);
+        }
 
         try {
           if (typeof MediaRecorder !== "undefined") {
@@ -208,7 +270,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           console.warn("[VOICE ROOM] MediaRecorder setup:", recErr);
         }
 
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const dataArray = analyser ? new Uint8Array(analyser.frequencyBinCount) : new Uint8Array(32);
         let liveNeuralLevel = 0;
 
         const onLiveLevel = (e: Event) => {
@@ -224,7 +286,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           if (callStatusRef.current === "speaking") {
             // Direct Web Audio AnalyserNode neural voice amplitude
             setAudioLevel(Math.max(0.12, liveNeuralLevel));
-          } else {
+          } else if (analyser) {
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;
             for (let i = 0; i < dataArray.length; i++) {
@@ -261,32 +323,11 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   }, [isOpen]);
 
   // Toggle Live Webcam Co-Presence
-  const toggleCamera = async () => {
-    if (isCameraActive) {
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-        cameraStreamRef.current = null;
-      }
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
-      setIsCameraActive(false);
-      setCameraPermissionError(null);
+  const toggleCamera = () => {
+    if (isCameraActive || (cameraStreamRef.current && cameraStreamRef.current.active)) {
+      disableCamera();
     } else {
-      try {
-        setCameraPermissionError(null);
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-        });
-        cameraStreamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-        setIsCameraActive(true);
-      } catch (err: any) {
-        console.warn("[VOICE ROOM] Camera access error:", err);
-        setCameraPermissionError("Camera access was not granted or is unavailable.");
-      }
+      enableCamera();
     }
   };
 
@@ -504,6 +545,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       // Vocalize using Steve Signature Male Voice
       speakAsSteve(
         cleanSpoken || cleanAnswer,
+        voiceLang,
+        (viseme) => {
+          if (isOpenRef.current) {
+            setAudioLevel(viseme.audioLevel);
+          }
+        },
         () => {
           if (isOpenRef.current) setCallStatus("speaking");
         },
@@ -520,10 +567,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               }
             }, 120);
           }
-        },
-        "steve_signature_male",
-        undefined,
-        voiceLang
+        }
       );
     },
     [systemPrompt, onMessageLogged, voiceLang, isCameraActive]
@@ -947,7 +991,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               )}
             </div>
 
-            {cameraPermissionError && (
+            {cameraPermissionError && !isCameraActive && !cameraStreamRef.current?.active && (
               <p className="text-[10px] text-rose-400 font-mono mt-1 max-w-[220px] text-center">
                 {cameraPermissionError}
               </p>
