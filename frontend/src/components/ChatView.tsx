@@ -30,6 +30,7 @@ import { api } from "../lib/api";
 import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
+import { Steve3DCanvas } from "./Steve3DCanvas";
 import { VoiceRoomModal } from "./VoiceRoomModal";
 import { VisionFeed } from "./VisionFeed";
 import { useVoice, VOICE_LANGUAGES } from "../hooks/useVoice";
@@ -423,6 +424,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const {
     isListening,
     isSpeaking,
+    audioLevel: voiceAudioLevel,
     autoRead,
     voiceLang,
     updateVoiceLang,
@@ -914,7 +916,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <SteveAvatar status={avatarStatus} size="sm" emotion={currentEmotion} />
+            <SteveAvatar
+              status={avatarStatus}
+              size="sm"
+              emotion={currentEmotion}
+              audioLevel={voiceAudioLevel}
+            />
             <div>
               <div className="flex items-center space-x-2">
                 <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
@@ -1715,6 +1722,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
     </div>
+
+      {/* Live Speaking Telepresence Card with Steve's Real Lip Sync */}
+      {isSpeaking && (
+        <div className="fixed bottom-28 right-6 z-40 p-2 rounded-2xl bg-[#09101d]/95 border border-cyan-500/60 shadow-[0_0_30px_rgba(0,240,255,0.25)] backdrop-blur-xl animate-fade-in flex flex-col items-center">
+          <div className="relative w-36 h-44 sm:w-44 sm:h-52 rounded-xl overflow-hidden border border-cyan-400/50 shadow-inner bg-[#050b14]">
+            <Steve3DCanvas
+              status="speaking"
+              audioLevel={voiceAudioLevel}
+              emotion={currentEmotion}
+              isSpeaking={true}
+              className="w-full h-full"
+            />
+          </div>
+          <div className="mt-2 flex items-center space-x-1.5 px-3 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-[10px] font-mono text-cyan-300">
+            <Volume2 className="w-3.5 h-3.5 text-cyan-400 animate-bounce" />
+            <span>Steve Speaking</span>
+          </div>
+        </div>
+      )}
 
       {/* Voice Room Modal */}
       <VoiceRoomModal

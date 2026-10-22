@@ -561,20 +561,28 @@ app.post("/api/voice/synthesize", async (c) => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text, language }),
         });
-        if (engineRes.ok && engineRes.headers.get("content-type")?.includes("audio")) {
-          const audioData = await engineRes.arrayBuffer();
-          const bytes = new Uint8Array(audioData);
-          let binary = "";
-          for (let i = 0; i < bytes.length; i++) {
-            binary += String.fromCharCode(bytes[i]);
+        if (engineRes.ok) {
+          const ct = engineRes.headers.get("content-type") || "";
+          if (ct.includes("json")) {
+            const data: any = await engineRes.json();
+            if (data && data.audioBase64) {
+              return c.json(data);
+            }
+          } else if (ct.includes("audio")) {
+            const audioData = await engineRes.arrayBuffer();
+            const bytes = new Uint8Array(audioData);
+            let binary = "";
+            for (let i = 0; i < bytes.length; i++) {
+              binary += String.fromCharCode(bytes[i]);
+            }
+            return c.json({
+              success: true,
+              audioBase64: btoa(binary),
+              mimeType: "audio/mpeg",
+              language,
+              voice: "Steve Signature Multilingual Male (Madhur/Asad Neural)",
+            });
           }
-          return c.json({
-            success: true,
-            audioBase64: btoa(binary),
-            mimeType: "audio/mpeg",
-            language,
-            voice: "Steve Signature Multilingual Male",
-          });
         }
       } catch {}
     }

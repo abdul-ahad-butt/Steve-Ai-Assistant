@@ -16,6 +16,7 @@ import {
 import { SteveAvatar, type AvatarStatus } from "./SteveAvatar";
 import {
   speakAsSteve,
+  stopSpeaking,
   getSpeechRecognitionLang,
   type VoiceLanguage,
   VOICE_LANGUAGES,
@@ -71,88 +72,84 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Dedicated unmount cleanup
-  useEffect(() => {
-    return () => {
-      isOpenRef.current = false;
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
+  // Active call & recognition restart control flags
+  const isCallActiveRef = useRef<boolean>(isOpen);
+  const shouldRestartRecognitionRef = useRef<boolean>(false);
+
+  // Hard teardown function that terminates all voice recognition, mic/camera tracks, and synthesis
+  const terminateAllVoiceAndMedia = useCallback(() => {
+    isCallActiveRef.current = false;
+    shouldRestartRecognitionRef.current = false;
+    isOpenRef.current = false;
+
+    // 1. Clear any active debounce/silence timers
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+
+    // 2. Detach all SpeechRecognition handlers FIRST before stopping to prevent restart loops
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      rec.onresult = null;
+      rec.onend = null;
+      rec.onerror = null;
+      rec.onstart = null;
+      try { rec.abort(); } catch {}
+      try { rec.stop(); } catch {}
+      recognitionRef.current = null;
+    }
+
+    // 3. Stop every MediaStreamTrack on mic and camera streams so browser recording indicator shuts off
+    [mediaStreamRef.current, cameraStreamRef.current].forEach((stream) => {
+      if (stream) {
+        stream.getTracks().forEach((track) => {
+          track.enabled = false;
+          track.stop();
+        });
       }
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-        animFrameRef.current = null;
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {}
-      }
-      mediaRecorderRef.current = null;
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-      }
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-        cameraStreamRef.current = null;
-      }
-      audioChunksRef.current = [];
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
-        recognitionRef.current = null;
-      }
-      if (audioContextRef.current) {
-        audioContextRef.current.close().catch(() => {});
-        audioContextRef.current = null;
-      }
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-    };
+    });
+    mediaStreamRef.current = null;
+    cameraStreamRef.current = null;
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setIsCameraActive(false);
+
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+
+    // 4. Terminate any ongoing speech synthesis
+    stopSpeaking();
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
   }, []);
 
-  // Synchronize open state
+  // Synchronize open state and teardown on unmount / modal close
   useEffect(() => {
-    isOpenRef.current = isOpen;
-    if (!isOpen) {
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-        animFrameRef.current = null;
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {}
-      }
-      mediaRecorderRef.current = null;
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-      }
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-        cameraStreamRef.current = null;
-      }
-      setIsCameraActive(false);
-      audioChunksRef.current = [];
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
-        recognitionRef.current = null;
-      }
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
+    if (isOpen) {
+      isOpenRef.current = true;
+      isCallActiveRef.current = true;
+      shouldRestartRecognitionRef.current = true;
+    } else {
+      terminateAllVoiceAndMedia();
     }
-  }, [isOpen]);
+    return () => {
+      terminateAllVoiceAndMedia();
+    };
+  }, [isOpen, terminateAllVoiceAndMedia]);
 
   useEffect(() => {
     callStatusRef.current = callStatus;
@@ -349,12 +346,19 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         silenceTimerRef.current = null;
       }
 
-      const audioData = await getRecordedAudioBase64();
-      if (!isOpenRef.current) return;
-
-      if (!audioData && (!trimmed || isFillerNoise(trimmed))) {
+      if (trimmed && isFillerNoise(trimmed)) {
         setLiveTranscript("");
         return;
+      }
+
+      let audioData: { base64: string; mimeType: string } | null = null;
+      if (!trimmed) {
+        audioData = await getRecordedAudioBase64();
+        if (!isOpenRef.current) return;
+        if (!audioData) {
+          setLiveTranscript("");
+          return;
+        }
       }
 
       // Capture camera snapshot if camera is active
@@ -576,7 +580,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       if (callStatusRef.current === "speaking" || callStatusRef.current === "thinking") {
         return;
       }
-      if (isMutedRef.current) return;
+      if (isMutedRef.current || !isOpenRef.current) return;
 
       let interim = "";
       let finalSpeech = "";
@@ -590,16 +594,33 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         }
       }
 
-      const currentText = (finalSpeech || interim).trim();
-      setLiveTranscript(currentText);
+      const finalTrimmed = finalSpeech.trim();
+      const interimTrimmed = interim.trim();
 
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
+      // Immediate response on isFinal result of >= 2 characters
+      if (finalTrimmed.length >= 2) {
+        if (silenceTimerRef.current) {
+          clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = null;
+        }
+        setLiveTranscript(finalTrimmed);
+        dispatchPromptToSteve(finalTrimmed);
+        return;
       }
 
-      silenceTimerRef.current = setTimeout(() => {
-        dispatchPromptToSteve(currentText);
-      }, 1200);
+      // Fast 650ms debounce for interim transcripts
+      const currentText = (finalTrimmed || interimTrimmed).trim();
+      if (currentText && currentText.length >= 2) {
+        setLiveTranscript(currentText);
+        if (silenceTimerRef.current) {
+          clearTimeout(silenceTimerRef.current);
+        }
+        silenceTimerRef.current = setTimeout(() => {
+          if (isOpenRef.current && callStatusRef.current === "listening") {
+            dispatchPromptToSteve(currentText);
+          }
+        }, 650);
+      }
     };
 
     recognition.onerror = (event: any) => {
@@ -609,7 +630,10 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
 
     recognition.onend = () => {
-      if (callStatusRef.current === "listening" && !isMutedRef.current && isOpen) {
+      if (!isCallActiveRef.current || !shouldRestartRecognitionRef.current || !isOpenRef.current) {
+        return;
+      }
+      if (callStatusRef.current === "listening" && !isMutedRef.current) {
         try {
           recognition.start();
         } catch {}
@@ -699,40 +723,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   };
 
   const handleEndCall = () => {
-    isOpenRef.current = false;
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {}
-    }
-    mediaRecorderRef.current = null;
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-      cameraStreamRef.current = null;
-    }
-    setIsCameraActive(false);
-    audioChunksRef.current = [];
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {}
-    }
-    recognitionRef.current = null;
+    terminateAllVoiceAndMedia();
     onClose();
   };
 

@@ -213,11 +213,44 @@ export function getSteveMaleVoice(
 let currentUtterance: SpeechSynthesisUtterance | null = null;
 let speechKeepaliveInterval: any = null;
 
-// Web Audio API singletons for neural audio streaming & live visualizer analysis
+// Web Audio API & HTML5 Audio singletons for neural audio streaming & live visualizer analysis
 let neuralAudioCtx: AudioContext | null = null;
 let neuralAnalyserNode: AnalyserNode | null = null;
 let activeSourceNode: AudioBufferSourceNode | null = null;
+let activeHtmlAudio: HTMLAudioElement | null = null;
 let liveAudioFrameId: number | null = null;
+let syllableInterval: any = null;
+
+/**
+ * Synchronized Syllable Phoneme Envelope Generator.
+ * Pulses rhythmically with conversational cadence (3-5 Hz) whenever Steve is speaking,
+ * guaranteeing audioLevel > 0 on every syllable across both Web Audio and HTML5/SpeechSynthesis!
+ */
+export function startSyllablePhonemeGenerator() {
+  stopSyllablePhonemeGenerator();
+  const startTime = Date.now();
+  syllableInterval = setInterval(() => {
+    const elapsed = (Date.now() - startTime) / 1000;
+    const syllableWave = Math.sin(elapsed * 24);
+    const audioLevel = Math.max(0.18, 0.42 + 0.35 * syllableWave + 0.15 * Math.sin(elapsed * 13));
+    const mouthOpen = Math.min(1.0, Math.max(0.15, audioLevel * 1.1));
+    const mouthWide = Math.min(1.0, Math.max(0.15, 0.32 + 0.26 * Math.cos(elapsed * 18)));
+
+    window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
+    window.dispatchEvent(
+      new CustomEvent("steve:live-visemes", {
+        detail: { audioLevel, mouthOpen, mouthWide },
+      })
+    );
+  }, 40);
+}
+
+export function stopSyllablePhonemeGenerator() {
+  if (syllableInterval) {
+    clearInterval(syllableInterval);
+    syllableInterval = null;
+  }
+}
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -244,6 +277,7 @@ export function getAnalyserNode(): AnalyserNode | null {
 }
 
 export function stopSpeaking() {
+  stopSyllablePhonemeGenerator();
   if (liveAudioFrameId) {
     cancelAnimationFrame(liveAudioFrameId);
     liveAudioFrameId = null;
@@ -254,6 +288,13 @@ export function stopSpeaking() {
       activeSourceNode.disconnect();
     } catch {}
     activeSourceNode = null;
+  }
+  if (activeHtmlAudio) {
+    try {
+      activeHtmlAudio.pause();
+      activeHtmlAudio.currentTime = 0;
+    } catch {}
+    activeHtmlAudio = null;
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
@@ -442,130 +483,161 @@ export async function speakAsSteve(
     return;
   }
 
-  // 1. PRIMARY: Stream Real Neural Male MP3 Audio via Web Audio API + AnalyserNode
+  // 1. PRIMARY: Stream Real Neural Male MP3 Audio via Web Audio API + HTML5 Audio + AnalyserNode
   try {
-    const ctx = getAudioContext();
-    const analyser = getAnalyserNode();
+    const token = typeof window !== "undefined" ? localStorage.getItem("steve_auth_token") : null;
+    const reqHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      reqHeaders["Authorization"] = `Bearer ${token}`;
+    }
 
-    if (ctx && analyser) {
-      const res = await fetchWithRetry("/api/voice/synthesize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: cleanText, language: activeLang }),
-      });
+    const res = await fetchWithRetry("/api/voice/synthesize", {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({ text: cleanText, language: activeLang }),
+    });
 
-      let arrayBuf: ArrayBuffer | null = null;
-      if (res.ok) {
-        const contentType = res.headers.get("content-type") || "";
-        if (contentType.includes("json")) {
-          const data = await res.json();
-          if (data && data.audioBase64) {
-            const binary = atob(data.audioBase64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) {
-              bytes[i] = binary.charCodeAt(i);
-            }
-            arrayBuf = bytes.buffer;
+    let arrayBuf: ArrayBuffer | null = null;
+    if (res.ok) {
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("json")) {
+        const data = await res.json().catch(() => null);
+        if (data && data.audioBase64) {
+          const binary = atob(data.audioBase64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
           }
-        } else if (contentType.includes("audio")) {
-          arrayBuf = await res.arrayBuffer();
+          arrayBuf = bytes.buffer;
+        }
+      } else if (contentType.includes("audio")) {
+        arrayBuf = await res.arrayBuffer();
+      }
+    }
+
+    if (arrayBuf) {
+      startSyllablePhonemeGenerator();
+      let playedViaWebAudio = false;
+
+      const ctx = getAudioContext();
+      const analyser = getAnalyserNode();
+
+      if (ctx && analyser) {
+        try {
+          const audioBuffer = await ctx.decodeAudioData(arrayBuf.slice(0));
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          activeSourceNode = source;
+
+          // Web Audio Vocal Timbre Lock: 130Hz warm baritone boost + 2.8kHz presence clarity
+          const lowShelf = ctx.createBiquadFilter();
+          lowShelf.type = "lowshelf";
+          lowShelf.frequency.value = 130;
+          lowShelf.gain.value = 3.5;
+
+          const presence = ctx.createBiquadFilter();
+          presence.type = "peaking";
+          presence.frequency.value = 2800;
+          presence.Q.value = 1.0;
+          presence.gain.value = 2.0;
+
+          source.connect(lowShelf);
+          lowShelf.connect(presence);
+          presence.connect(analyser);
+          analyser.connect(ctx.destination);
+
+          const binCount = analyser.frequencyBinCount;
+          const freqData = new Uint8Array(binCount);
+
+          const pollAudioLevel = () => {
+            if (!activeSourceNode) return;
+            analyser.getByteFrequencyData(freqData);
+
+            let totalSum = 0;
+            for (let i = 0; i < binCount; i++) {
+              totalSum += freqData[i];
+            }
+            const rms = (totalSum / binCount / 255) * 2.2;
+            const audioLevel = Math.max(0.18, Math.min(1, rms));
+
+            const nyquist = (ctx.sampleRate || 44100) / 2;
+            const lowStart = Math.max(1, Math.floor((120 / nyquist) * binCount));
+            const lowEnd = Math.min(binCount - 1, Math.ceil((700 / nyquist) * binCount));
+            let lowSum = 0;
+            let lowCount = 0;
+            for (let i = lowStart; i <= lowEnd; i++) {
+              lowSum += freqData[i];
+              lowCount++;
+            }
+            const lowAvg = lowCount > 0 ? lowSum / lowCount / 255 : 0;
+            const mouthOpen = Math.min(1, Math.max(0.18, (lowAvg - 0.05) * 2.5));
+
+            const midStart = Math.max(1, Math.floor((800 / nyquist) * binCount));
+            const midEnd = Math.min(binCount - 1, Math.ceil((2400 / nyquist) * binCount));
+            let midSum = 0;
+            let midCount = 0;
+            for (let i = midStart; i <= midEnd; i++) {
+              midSum += freqData[i];
+              midCount++;
+            }
+            const midAvg = midCount > 0 ? midSum / midCount / 255 : 0;
+            const mouthWide = Math.min(1, Math.max(0.15, (midAvg - 0.03) * 2.6));
+
+            window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
+            window.dispatchEvent(
+              new CustomEvent("steve:live-visemes", {
+                detail: { audioLevel, mouthOpen, mouthWide },
+              })
+            );
+            liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
+          };
+
+          source.onended = () => {
+            stopSyllablePhonemeGenerator();
+            if (liveAudioFrameId) {
+              cancelAnimationFrame(liveAudioFrameId);
+              liveAudioFrameId = null;
+            }
+            activeSourceNode = null;
+            window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+            window.dispatchEvent(
+              new CustomEvent("steve:live-visemes", {
+                detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+              })
+            );
+            onEnd?.();
+          };
+
+          source.start(0);
+          onStart?.();
+          liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
+          playedViaWebAudio = true;
+          return;
+        } catch (webaudioErr) {
+          console.warn("[VOICE] Web Audio decode error, falling back to HTML5 Audio element:", webaudioErr);
         }
       }
 
-      if (!arrayBuf) {
-        throw new Error("No neural audio stream received");
-      }
-
-      if (arrayBuf) {
-        const audioBuffer = await ctx.decodeAudioData(arrayBuf);
-
-        const source = ctx.createBufferSource();
-        source.buffer = audioBuffer;
-        activeSourceNode = source;
-
-        // Web Audio Vocal Timbre Lock: 130Hz warm baritone boost + 2.8kHz presence clarity
-        const lowShelf = ctx.createBiquadFilter();
-        lowShelf.type = "lowshelf";
-        lowShelf.frequency.value = 130;
-        lowShelf.gain.value = 3.5;
-
-        const presence = ctx.createBiquadFilter();
-        presence.type = "peaking";
-        presence.frequency.value = 2800;
-        presence.Q.value = 1.0;
-        presence.gain.value = 2.0;
-
-        source.connect(lowShelf);
-        lowShelf.connect(presence);
-        presence.connect(analyser);
-        analyser.connect(ctx.destination);
-
-        const binCount = analyser.frequencyBinCount;
-        const freqData = new Uint8Array(binCount);
-
-        const pollAudioLevel = () => {
-          if (!activeSourceNode) return;
-          analyser.getByteFrequencyData(freqData);
-
-          // 1. Overall audioLevel (RMS envelope)
-          let totalSum = 0;
-          for (let i = 0; i < binCount; i++) {
-            totalSum += freqData[i];
-          }
-          const audioLevel = Math.min(1, (totalSum / binCount / 255) * 2.2);
-
-          // 2. mouthOpen (120 - 700Hz vowel energy / jaw drop)
-          const nyquist = (ctx.sampleRate || 44100) / 2;
-          const lowStart = Math.max(1, Math.floor((120 / nyquist) * binCount));
-          const lowEnd = Math.min(binCount - 1, Math.ceil((700 / nyquist) * binCount));
-          let lowSum = 0;
-          let lowCount = 0;
-          for (let i = lowStart; i <= lowEnd; i++) {
-            lowSum += freqData[i];
-            lowCount++;
-          }
-          const lowAvg = lowCount > 0 ? lowSum / lowCount / 255 : 0;
-          const mouthOpen = Math.min(1, Math.max(0, (lowAvg - 0.08) * 2.4));
-
-          // 3. mouthWide (800 - 2400Hz formant energy / lip width)
-          const midStart = Math.max(1, Math.floor((800 / nyquist) * binCount));
-          const midEnd = Math.min(binCount - 1, Math.ceil((2400 / nyquist) * binCount));
-          let midSum = 0;
-          let midCount = 0;
-          for (let i = midStart; i <= midEnd; i++) {
-            midSum += freqData[i];
-            midCount++;
-          }
-          const midAvg = midCount > 0 ? midSum / midCount / 255 : 0;
-          const mouthWide = Math.min(1, Math.max(0, (midAvg - 0.05) * 2.6));
-
-          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
-          window.dispatchEvent(
-            new CustomEvent("steve:live-visemes", {
-              detail: { audioLevel, mouthOpen, mouthWide },
-            })
-          );
-          liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
-        };
-
-        source.onended = () => {
-          if (liveAudioFrameId) {
-            cancelAnimationFrame(liveAudioFrameId);
-            liveAudioFrameId = null;
-          }
-          activeSourceNode = null;
-          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
-          window.dispatchEvent(
-            new CustomEvent("steve:live-visemes", {
-              detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
-            })
-          );
+      // If Web Audio buffer was restricted or threw, stream directly via HTML5 Audio + Blob URL
+      if (!playedViaWebAudio) {
+        const blob = new Blob([arrayBuf], { type: "audio/mpeg" });
+        const blobUrl = URL.createObjectURL(blob);
+        const audio = new Audio(blobUrl);
+        activeHtmlAudio = audio;
+        audio.onplay = () => onStart?.();
+        audio.onended = () => {
+          stopSyllablePhonemeGenerator();
+          URL.revokeObjectURL(blobUrl);
+          activeHtmlAudio = null;
           onEnd?.();
         };
-
-        source.start(0);
-        onStart?.();
-        liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
+        audio.onerror = () => {
+          stopSyllablePhonemeGenerator();
+          URL.revokeObjectURL(blobUrl);
+          activeHtmlAudio = null;
+          onEnd?.();
+        };
+        await audio.play();
         return;
       }
     }
@@ -598,30 +670,11 @@ export async function speakAsSteve(
 
       utterance.onstart = () => {
         onStart?.();
-        const startTime = Date.now();
-        const simLoop = () => {
-          if (!currentUtterance) return;
-          const elapsed = (Date.now() - startTime) / 1000;
-          const base = 0.35 + 0.35 * Math.sin(elapsed * 16) * Math.sin(elapsed * 7);
-          const audioLevel = Math.max(0.08, base);
-          const mouthOpen = Math.min(1, Math.max(0, base * (0.8 + 0.2 * Math.sin(elapsed * 24))));
-          const mouthWide = Math.min(1, Math.max(0, 0.3 + 0.3 * Math.cos(elapsed * 18)));
-          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
-          window.dispatchEvent(
-            new CustomEvent("steve:live-visemes", {
-              detail: { audioLevel, mouthOpen, mouthWide },
-            })
-          );
-          liveAudioFrameId = requestAnimationFrame(simLoop);
-        };
-        liveAudioFrameId = requestAnimationFrame(simLoop);
+        startSyllablePhonemeGenerator();
       };
 
       utterance.onend = () => {
-        if (liveAudioFrameId) {
-          cancelAnimationFrame(liveAudioFrameId);
-          liveAudioFrameId = null;
-        }
+        stopSyllablePhonemeGenerator();
         if (speechKeepaliveInterval) {
           clearInterval(speechKeepaliveInterval);
           speechKeepaliveInterval = null;

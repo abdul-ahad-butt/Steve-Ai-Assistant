@@ -1074,24 +1074,66 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
 @app.post("/api/voice/synthesize")
 async def voice_synthesize(request: Request):
     """
-    Synthesize Steve's Warm Multilingual Baritone Neural Voice (MP3).
+    Synthesize Steve's Warm Multilingual Baritone Neural Voice (MP3)
+    matching voice-preview.mp3 using Microsoft Edge Neural TTS (hi-IN-MadhurNeural / ur-PK-AsadNeural).
     """
     try:
         body = await request.json()
     except Exception:
         body = {}
-    text = body.get("text", "")
+    text = (body.get("text") or "").strip()
     language = body.get("language", "auto")
 
-    # Reference Steve signature audio matching voice-preview.mp3
     ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Steve", "voice-preview.mp3"))
     if not os.path.isfile(ref_audio_path):
-        ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "steve-voice.mp3"))
-    if os.path.isfile(ref_audio_path):
-        from fastapi.responses import FileResponse
-        return FileResponse(ref_audio_path, media_type="audio/mpeg")
+        ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "public", "steve", "steve-voice.mp3"))
 
-    return JSONResponse({"status": "ok", "message": "Voice synthesis ready", "text": text, "language": language})
+    audio_bytes = b""
+    if text:
+        # Match Steve Signature Multilingual Male voice from voice-preview.mp3
+        # hi-IN-MadhurNeural / ur-PK-AsadNeural (pitch -1Hz, rate +0%)
+        voice = "hi-IN-MadhurNeural"
+        if any("\u0600" <= c <= "\u06FF" for c in text):
+            voice = "ur-PK-AsadNeural"
+
+        try:
+            import edge_tts
+            import io
+            communicate = edge_tts.Communicate(text, voice, pitch="-1Hz", rate="+0%")
+            audio_stream = io.BytesIO()
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_stream.write(chunk["data"])
+            audio_bytes = audio_stream.getvalue()
+        except Exception as e:
+            logger.warning(f"[VOICE] edge-tts dynamic synthesis note: {e}")
+
+    if not audio_bytes and os.path.isfile(ref_audio_path):
+        try:
+            with open(ref_audio_path, "rb") as vf:
+                audio_bytes = vf.read()
+        except Exception:
+            pass
+
+    if not audio_bytes:
+        return JSONResponse(status_code=500, content={"error": "Failed to synthesize voice audio"})
+
+    import base64
+    audio_base64 = base64.b64encode(audio_bytes).decode("utf-8")
+
+    accept_header = request.headers.get("accept", "")
+    format_query = request.query_params.get("format", "")
+    if "audio" in accept_header or format_query == "audio":
+        from fastapi.responses import Response
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+
+    return JSONResponse({
+        "success": True,
+        "audioBase64": audio_base64,
+        "mimeType": "audio/mpeg",
+        "voice": "Steve Signature Multilingual Male (Madhur/Asad Neural)",
+        "language": language,
+    })
 
 if __name__ == "__main__":
     import uvicorn

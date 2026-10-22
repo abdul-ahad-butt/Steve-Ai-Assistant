@@ -246,54 +246,89 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           dh
         );
 
-        // 2. Smooth Anatomical Viseme Lip-Sync (Confined strictly inside lip boundary)
+        // 2. Smooth Anatomical Mouth & Chin Parting (Steve's exact mouth x = 48.5%, y = 33.2%, chin y = 35.2%)
         if (isTalking && (curOpen > 0.03 || amp > 0.03)) {
-          const mouthX = cx + headDx + dw * 0.50;
-          const mouthY = cy + headDy + breathDy + dh * 0.262;
-          const radiusX = dw * 0.030 * (1.0 + curWide * 0.15); // Dynamic lip widening on E/I sounds
-          const radiusY = dh * 0.013;
-          const lipPartPx = curOpen * 7.0; // Dynamic 0-7px anatomical lip separation
+          const mouthCenterX = cx + headDx + dw * 0.485;
+          const mouthCenterY = cy + headDy + breathDy + dh * 0.332;
+          const chinCenterX = cx + headDx + dw * 0.485;
+          const chinCenterY = cy + headDy + breathDy + dh * 0.352;
+          const chinRx = dw * 0.055;
+          const chinRy = dh * 0.032;
 
-          if (lipPartPx > 0.3) {
+          // Dynamic jaw drop articulation up to 9px
+          const openAmount = Math.max(0.18, amp) * (0.6 + 0.4 * Math.sin(time * 26)) * 9.0;
+
+          if (openAmount > 0.4) {
+            // A. Smooth feathered jaw & chin drop
+            const chinShift = openAmount * 0.65;
+            ctx.save();
+            ctx.beginPath();
+            ctx.ellipse(chinCenterX, chinCenterY + chinShift, chinRx, chinRy, 0, 0, Math.PI * 2);
+            ctx.clip();
+            const srcChinX = pw * 0.485 - (chinRx / dw) * pw;
+            const srcChinY = ph * 0.352 - (chinRy / dh) * ph;
+            const srcChinW = (chinRx * 2 / dw) * pw;
+            const srcChinH = (chinRy * 2 / dh) * ph;
+            ctx.drawImage(
+              pCanvas,
+              srcChinX,
+              srcChinY,
+              srcChinW,
+              srcChinH,
+              chinCenterX - chinRx,
+              chinCenterY - chinRy + chinShift,
+              chinRx * 2,
+              chinRy * 2
+            );
+            ctx.restore();
+
+            // B. Parted lips and dark inner oral cavity with upper-teeth shading
+            const mouthCavityRx = dw * 0.032 * (1.0 + curWide * 0.15);
+            const mouthCavityRy = Math.max(0.8, openAmount * 0.55);
+
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(
-              mouthX,
-              mouthY + lipPartPx * 0.22,
-              radiusX,
-              Math.max(1.2, radiusY * (lipPartPx / 3.2)),
+              mouthCenterX,
+              mouthCenterY + openAmount * 0.18,
+              mouthCavityRx,
+              mouthCavityRy,
               0,
               0,
               Math.PI * 2
             );
             ctx.clip();
 
-            // Natural dark oral cavity depth with soft radial gradient
+            // Natural dark inner-mouth cavity depth
             const mouthGrad = ctx.createRadialGradient(
-              mouthX, mouthY, 1,
-              mouthX, mouthY + lipPartPx * 0.22, radiusX
+              mouthCenterX,
+              mouthCenterY,
+              1,
+              mouthCenterX,
+              mouthCenterY + openAmount * 0.18,
+              mouthCavityRx
             );
-            mouthGrad.addColorStop(0, "rgba(14, 8, 8, 0.98)");
-            mouthGrad.addColorStop(0.7, "rgba(24, 12, 12, 0.95)");
-            mouthGrad.addColorStop(1, "rgba(35, 20, 20, 0.85)");
+            mouthGrad.addColorStop(0, "rgba(10, 5, 5, 0.98)");
+            mouthGrad.addColorStop(0.7, "rgba(22, 10, 10, 0.95)");
+            mouthGrad.addColorStop(1, "rgba(35, 18, 18, 0.85)");
             ctx.fillStyle = mouthGrad;
             ctx.fill();
 
-            // Subtle natural teeth line
-            if (lipPartPx > 1.8) {
-              const teethY = mouthY - radiusY * 0.25;
-              const teethW = radiusX * (0.65 + curWide * 0.15);
-              const teethH = Math.min(radiusY * 0.6, lipPartPx * 0.35);
-              ctx.fillStyle = "rgba(240, 238, 232, 0.88)";
+            // Subtle upper-teeth shading at top edge
+            if (openAmount > 1.8) {
+              const teethY = mouthCenterY - mouthCavityRy * 0.2;
+              const teethW = mouthCavityRx * (0.68 + curWide * 0.15);
+              const teethH = Math.min(mouthCavityRy * 0.55, openAmount * 0.32);
+              ctx.fillStyle = "rgba(245, 243, 238, 0.92)";
               ctx.beginPath();
-              ctx.ellipse(mouthX, teethY, teethW, teethH, 0, 0, Math.PI);
+              ctx.ellipse(mouthCenterX, teethY, teethW, teethH, 0, 0, Math.PI);
               ctx.fill();
             }
 
             // Lower lip interior soft pink shading
-            const lipGrad = ctx.createLinearGradient(0, mouthY, 0, mouthY + radiusY * 1.5);
-            lipGrad.addColorStop(0, "rgba(160, 60, 60, 0)");
-            lipGrad.addColorStop(1, "rgba(120, 40, 40, 0.35)");
+            const lipGrad = ctx.createLinearGradient(0, mouthCenterY, 0, mouthCenterY + mouthCavityRy * 2);
+            lipGrad.addColorStop(0, "rgba(160, 50, 50, 0)");
+            lipGrad.addColorStop(1, "rgba(130, 35, 35, 0.35)");
             ctx.fillStyle = lipGrad;
             ctx.fill();
 
@@ -301,12 +336,12 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           }
         }
 
-        // 3. Natural Eye Blinks (Confined strictly to eye ellipses)
+        // 3. Natural Eye Blinks (Steve's exact eyes y = 25.5%, leftX = 44.5%, rightX = 52.5%)
         if (blink.isBlinking && blink.progress > 0) {
           ctx.save();
-          const eyeY = cy + headDy + breathDy + dh * 0.212 - eyebrowLift * 0.5;
-          const leftEyeX = cx + headDx + dw * 0.435;
-          const rightEyeX = cx + headDx + dw * 0.565;
+          const eyeY = cy + headDy + breathDy + dh * 0.255 - eyebrowLift * 0.5;
+          const leftEyeX = cx + headDx + dw * 0.445;
+          const rightEyeX = cx + headDx + dw * 0.525;
           const eyeRx = dw * 0.022;
           const eyeRy = Math.max(0.6, blink.progress * dh * 0.009);
 
