@@ -40,7 +40,7 @@ export interface VoiceLanguageOption {
 }
 
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
-  { code: "auto", label: "Auto (Multilingual Neural Male)", nativeLabel: "خودکار / Roman Urdu / Punjabi", flag: "🌐", speechLang: "ur-PK" },
+  { code: "auto", label: "Auto (Multilingual Neural Male)", nativeLabel: "Auto / English / Español / Français / Roman Urdu", flag: "🌐", speechLang: "en-US" },
   { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "ur-PK" },
   { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "pa-IN" },
   { code: "en-US", label: "English", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
@@ -54,7 +54,7 @@ export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
 
 export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
   const match = VOICE_LANGUAGES.find((l) => l.code === lang);
-  return match?.speechLang || (lang === "en-US" ? "en-US" : "ur-PK");
+  return match?.speechLang || "en-US";
 }
 
 /**
@@ -420,13 +420,13 @@ export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: b
   if (/[\u0600-\u06FF]/.test(converted)) {
     converted = converted.replace(/[\u0600-\u06FF]+/g, " ").trim();
     if (!converted || converted.length < 5) {
-      converted = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
+      converted = "Walaikum Assalam! Main Steve hoon. Aapki kya madad kar sakta hoon?";
     }
   }
   if (/[\u0A00-\u0A7F]/.test(converted)) {
     converted = converted.replace(/[\u0A00-\u0A7F]+/g, " ").trim();
     if (!converted || converted.length < 5) {
-      converted = "Sat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, dasso aaj ki sewa karan?";
+      converted = "Sat Sri Akal! Main Steve haan, dasso aaj ki madad karan?";
     }
   }
   return converted;

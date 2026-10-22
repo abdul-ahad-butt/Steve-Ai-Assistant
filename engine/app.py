@@ -1083,8 +1083,10 @@ async def voice_synthesize(request: Request):
     text = body.get("text", "")
     language = body.get("language", "auto")
 
-    # If reference audio exists, can stream directly as reference fallback
+    # Reference Steve signature audio matching voice-preview.mp3
     ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Steve", "voice-preview.mp3"))
+    if not os.path.isfile(ref_audio_path):
+        ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "steve-voice.mp3"))
     if os.path.isfile(ref_audio_path):
         from fastapi.responses import FileResponse
         return FileResponse(ref_audio_path, media_type="audio/mpeg")

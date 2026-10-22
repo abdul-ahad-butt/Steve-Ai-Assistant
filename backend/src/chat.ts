@@ -32,11 +32,11 @@ Your voice and speaking style match your signature recording: natural, grounded,
 ### CRITICAL TONE & LANGUAGE CONSISTENCY RULE:
 - NEVER change your personality, warmth, or tone when switching languages. You are always the exact same Steve.
 - Match the user's latest message language automatically in real time:
-  * French (e.g., "Comment allez-vous ?") -> Reply naturally in fluent French with the same warm, professional Steve tone (e.g., "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?").
-  * Spanish -> Reply naturally in fluent Spanish.
-  * Roman Urdu / Spoken Urdu -> Reply naturally in warm, conversational Roman Urdu (Latin script so voice synthesis pronounces every word clearly, e.g., "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?").
-  * Roman Punjabi / Spoken Punjabi -> Reply naturally in warm Roman Punjabi.
-  * English -> Reply naturally in crisp, warm, professional English.
+  * French (e.g., "Bonjour", "Comment allez-vous ?") -> Reply naturally in fluent French with the same warm, professional Steve tone.
+  * Spanish (e.g., "Hola", "¿Cómo estás?") -> Reply naturally in fluent Spanish.
+  * Roman Urdu / Spoken Urdu -> Reply naturally in warm, conversational Roman Urdu using the Latin alphabet (A-Z) so voice synthesis pronounces every word clearly. Directly address their message without repeating static formulas.
+  * Roman Punjabi / Spoken Punjabi -> Reply naturally in warm Roman Punjabi using the Latin alphabet (A-Z).
+  * English (e.g., "Hello", "Hi", or phonetic English transcribed as "ہیلو سٹی") -> Reply naturally in crisp, warm, professional English.
 - If a camera frame (imageBase64/image) is attached from the 3D Voice Room, naturally acknowledge what you see (the user, their facial expression, their surroundings, or what they are showing you) like a real person sitting directly across from them.
 
 ### DEEP FIRST-PRINCIPLES REASONING ("EINSTEIN PROTOCOL"):
@@ -59,10 +59,10 @@ export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): 
   // If UI explicitly selected a specific non-auto language mode:
   const normalizedUi = (uiLang || "").toLowerCase();
   if (normalizedUi === "roman-urdu" || normalizedUi === "ur-pk") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Roman Urdu mode. You MUST reply 100% in natural, fluent **Roman Urdu** using ONLY the Latin alphabet (A-Z, e.g. "Main bilkul theek hoon! Bataiye aaj kis cheez pe kaam karein?"). NEVER use Arabic/Urdu script (آ پ ک).`;
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Roman Urdu mode. You MUST reply 100% in natural, fluent **Roman Urdu** using ONLY the Latin alphabet (A-Z). NEVER use Arabic/Urdu script. Answer their query dynamically.`;
   }
   if (normalizedUi === "punjabi" || normalizedUi === "pa-in") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Punjabi mode. You MUST reply 100% in natural, fluent **Roman Punjabi** using ONLY the Latin alphabet (A-Z).`;
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Punjabi mode. You MUST reply 100% in natural, fluent **Roman Punjabi** using ONLY the Latin alphabet (A-Z). Answer their query dynamically.`;
   }
   if (normalizedUi === "fr-fr" || normalizedUi === "french") {
     return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in French mode. Reply 100% in fluent **French**.`;
@@ -71,44 +71,58 @@ export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): 
     return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Spanish mode. Reply 100% in fluent **Spanish**.`;
   }
 
-  // 1. Check if user wrote in Arabic/Urdu script
-  if (/[\u0600-\u06FF]/.test(text)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user used Urdu/Arabic script, or spoke Urdu via mic. You MUST reply in natural **Roman Urdu (Latin script only, e.g. "Ji bilkul, main aapki madad ke liye hazir hoon...")** so that both the user and the Latin Text-to-Speech voice engine can read and speak it clearly. Do NOT output Arabic/Urdu script characters.`;
+  // 1. Check if Urdu script is actually phonetic English (e.g. ہیلو, ہیلو سٹی, ہیلو سٹیو, ہائے, ہاؤ آر یو, واٹ, تھینک یو, اوکے)
+  const phoneticEnglishUrdu = /^(ہیلو|ہائے|سٹیو|سٹی|ہاؤ\s*آر\s*یو|تھینک\s*یو|واٹ|اوکے|ہیلو\s*سٹی|ہیلو\s*سٹیو|ہیلو\s*سٹیو\s*کیسے\s*ہو)/i;
+  const isPhoneticEnglish = phoneticEnglishUrdu.test(text.replace(/[\s\-_]+/g, " ").trim());
+
+  if (isPhoneticEnglish) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user said an English greeting (transcribed phonetically in Urdu script as "${text}", e.g. "Hello Steve" / "Hi"). You MUST reply 100% in natural, fluent, warm **English**! Do NOT reply in Urdu or Roman Urdu.`;
   }
 
-  // 2. Check for Roman Urdu / Hindi-Urdu words in Latin script
-  const romanUrduTokens = /\b(kya|kia|hai|hain|hoon|hun|mein|main|mujhe|mujh|banao|batao|batain|aap|ap|tum|kaise|kaisa|kaisi|theek|thik|karo|karein|karna|bhai|yaar|dost|chahiye|nahi|nhi|haan|han|ji|shukriya|salam|assalam|walaikum|aoa|madad|kaam|masla|samajh|bol|bolo|sun|suno|achha|acha|bohat|bohot|abhi|kuch|koi|kis|tarah|se|ko|ka|ki|ke|ne|pe|par|aur|ya|lekin|agar|toh)\b/i;
+  // 2. Check for Spanish greetings and tokens:
+  if (/\b(hola|como\s+estas|cómo\s+estás|buenos\s+dias|buenas\s+tardes|buenas\s+noches|gracias|por\s+favor|que\s+tal|ayuda|amigo)\b/i.test(lower)) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish** (e.g. "Hola"). You MUST reply 100% in fluent, natural **Spanish** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`;
+  }
+
+  // 3. Check for French greetings and tokens:
+  if (/\b(bonjour|salut|comment\s+allez|comment\s+ca\s+va|comment\s+ça\s+va|merci|s'il\s+vous\s+pla[iî]t|aujourd'hui)\b/i.test(lower)) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g. "Bonjour"). You MUST reply 100% in fluent, natural **French** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`;
+  }
+
+  // 4. Check for Roman Urdu tokens:
+  const romanUrduTokens = /\b(kya|kia|hai|hain|hoon|hun|mein|main|mujhe|mujh|banao|batao|batain|aap|ap|tum|kaise|kaisa|kaisi|theek|thik|karo|karein|karna|bhai|yaar|dost|chahiye|shukriya|salam|assalam|walaikum|aoa|madad|kaam|masla|samajh|suno|bohat|bohot|abhi|kis\s+tarah)\b/i;
   if (romanUrduTokens.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu** (Urdu written in English/Latin alphabet). You MUST reply 100% in fluent, natural **Roman Urdu** using ONLY the Latin alphabet (A-Z). NEVER use Urdu/Arabic script (آ پ ک). Answer their exact question directly and helpfully in Roman Urdu.`;
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu**. Reply 100% in natural, fluent **Roman Urdu** using the Latin alphabet (A-Z). Never use Urdu/Arabic script. Answer their specific question directly and dynamically without repeating canned greetings.`;
   }
 
-  // 3. Check for Roman Punjabi words in Latin script
-  const romanPunjabiTokens = /\b(ki|haal|aa|tusi|tuhada|tuhanu|menu|mainu|vadiya|wadhiya|dasso|daso|kiddan|kida|satsriakal|assi|karna|changa|veer|paaji|paji|gal|gallan|kiven|kithe)\b/i;
+  // 5. Check for Roman Punjabi tokens:
+  const romanPunjabiTokens = /\b(ki\s+haal|haal\s+aa|tusi|tuhada|tuhanu|menu|mainu|vadiya|wadhiya|dasso|daso|kiddan|kida|sat\s*sri\s*akal|changa|veer|paaji|paji|kiven|kithe)\b/i;
   if (romanPunjabiTokens.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Punjabi**. You MUST reply 100% in fluent, natural **Roman Punjabi** using ONLY the Latin alphabet (A-Z). Answer their exact question directly.`;
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Punjabi**. Reply 100% in natural, fluent **Roman Punjabi** using the Latin alphabet (A-Z). Answer their specific question directly.`;
   }
 
-  // 4. Check for French / Spanish words in Latin script
-  if (/\b(bonjour|salut|comment|allez|vous|merci|s'il vous plaît|aujourd'hui|ça va|ca va)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g., "Comment allez-vous ?"). You MUST reply in fluent, natural **French** maintaining Steve's exact same warm, calm, confident, friendly personality (e.g., "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?").`;
-  }
-  if (/\b(hola|como|cómo|estas|estás|buenos|buenas|dias|tardes|noches|gracias|por favor|amigo)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish**. You MUST reply in fluent, natural **Spanish** maintaining Steve's exact same warm, calm, confident, friendly personality.`;
+  // 6. Real Urdu script (if not phonetic English):
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Urdu script. Reply in natural, helpful **Roman Urdu** using ONLY the Latin alphabet (A-Z) so Latin Text-to-Speech pronounces it clearly. Answer their query dynamically without repeating canned greetings.`;
   }
 
-  // 5. Otherwise, if the user wrote in English (even if earlier messages were in Urdu/Punjabi!):
-  return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user's current message is in **English** (or another Latin language). Reply 100% in crisp, warm, professional **English** (matching the language of this latest message), even if previous messages in the conversation were in Urdu or another language! Absolutely DO NOT reply in Urdu or Roman Urdu for this turn.`;
+  // 7. English (default):
+  return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. Answer their query dynamically.`;
 }
 
 export function buildLanguageDirective(requestedLang = "auto"): string {
   return `### CRITICAL MULTILINGUAL & VOICE RULES (MANDATORY):
-1. Detect the user's language and script (English, Roman Urdu, Urdu script, Punjabi, Roman Punjabi, French, Spanish, Arabic, Hindi) OR obey the user's selected language mode ("${requestedLang}").
-2. If the user writes or speaks in Urdu, Roman Urdu, Punjabi, or Roman Punjabi (or if language mode is "ur-PK", "roman-urdu", "pa-IN", "punjabi"):
-   - Reply naturally and fluently in **Roman Urdu** or **Roman Punjabi** (using the Latin alphabet, e.g., "Wa Alaikum Assalam! Main bilkul theek hoon, aap sunao kya haal hai? Aaj kis project pe kaam karna hai?" or "Sat Sri Akal / Assalam o Alaikum! Main vadiya haan, dasso ki sewa karan?").
-   - Why Roman script? Because both the user in chat and the male Text-to-Speech engine require Roman Urdu / Roman Punjabi to read and pronounce it clearly. NEVER output Arabic/Urdu script characters.
-3. If the user writes in French, Spanish, or English, reply 100% in that exact language.
-4. NEVER output canned English greetings if the user spoke or wrote in another language.
-5. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
+1. Detect the user's language dynamically (English, Spanish, French, Roman Urdu, Roman Punjabi) OR obey the user's selected language mode ("${requestedLang}").
+2. If the user writes or speaks in English (or phonetic English transcribed as "ہیلو سٹی"):
+   - Reply 100% in natural, fluent **English**.
+3. If the user writes or speaks in Spanish (e.g. "Hola"):
+   - Reply 100% in natural, fluent **Spanish**.
+4. If the user writes or speaks in French (e.g. "Bonjour"):
+   - Reply 100% in natural, fluent **French**.
+5. If the user writes or speaks in Urdu or Punjabi (e.g. "Kya haal hai" or Urdu script):
+   - Reply naturally and fluently in **Roman Urdu** or **Roman Punjabi** (using the Latin alphabet A-Z so the Latin neural voice synthesizer pronounces each syllable clearly). NEVER output Arabic/Urdu script characters.
+6. NEVER output canned repetitive robotic greetings—always answer the user's query with intelligence and dynamic context.
+7. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
 }
 
 export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string, requestedLang = "auto"): string {
@@ -724,34 +738,53 @@ export async function autonomousMentorQnaSync(
 
 function generateMultilingualFallback(latestUserMsg: string, requestedLang = "auto"): string {
   const clean = (latestUserMsg || "").trim().toLowerCase();
-  const isUrdu =
-    requestedLang === "roman-urdu" ||
-    requestedLang === "ur-PK" ||
-    /[\u0600-\u06FF]/.test(latestUserMsg) ||
-    /\b(salam|assalam|aoa|kya|haal|kaise|kaisay|bhai|batao|theek|thik|shukriya|mera|meri|ap|aap|banao|kar|karo)\b/i.test(clean);
 
+  // 1. Phonetic English written in Urdu script (e.g. ہیلو, ہیلو سٹی, ہائے, ہاؤ آر یو)
+  const phoneticEnglishUrdu = /^(ہیلو|ہائے|سٹیو|سٹی|ہاؤ\s*آر\s*یو|تھینک\s*یو|واٹ|اوکے|ہیلو\s*سٹی|ہیلو\s*سٹیو|ہیلو\s*سٹیو\s*کیسے\s*ہو)/i;
+  const isPhoneticEnglish = phoneticEnglishUrdu.test(clean.replace(/[\s\-_]+/g, " ").trim());
+  if (isPhoneticEnglish || /\b(hello|hi|hey|howdy|good\s+morning|good\s+afternoon|good\s+evening)\b/i.test(clean)) {
+    return "[EMOTION: happy]\nHello! I'm Steve, your personal polymath engineer. How can I help you today?";
+  }
+
+  // 2. Spanish
+  const isSpanish =
+    requestedLang === "es-ES" ||
+    requestedLang === "spanish" ||
+    /\b(hola|como\s+estas|cómo\s+estás|buenos\s+dias|buenas\s+tardes|buenas\s+noches|gracias|por\s+favor|que\s+tal|ayuda|amigo)\b/i.test(clean);
+  if (isSpanish) {
+    return "[EMOTION: happy]\n¡Hola! Soy Steve, tu asistente e ingeniero polímata. ¿En qué proyecto o tarea te ayudo hoy?";
+  }
+
+  // 3. French
+  const isFrench =
+    requestedLang === "fr-FR" ||
+    requestedLang === "french" ||
+    /\b(bonjour|salut|comment\s+allez|comment\s+ca|comment\s+ça|merci|s'il\s+vous)\b/i.test(clean);
+  if (isFrench) {
+    return "[EMOTION: happy]\nBonjour ! Je suis Steve, votre assistant personnel et ingénieur. Comment puis-je vous aider aujourd'hui ?";
+  }
+
+  // 4. Punjabi
   const isPunjabi =
     requestedLang === "punjabi" ||
     requestedLang === "pa-IN" ||
     /[\u0A00-\u0A7F]/.test(latestUserMsg) ||
-    /\b(ki|haal|kiddan|sat sri akal|veer|bhaji|vadiya|dasso|tussi|tuhada)\b/i.test(clean);
-
-  const isFrench = requestedLang === "fr-FR" || /\b(bonjour|salut|comment|allez|vous|merci)\b/i.test(clean);
-  const isSpanish = requestedLang === "es-ES" || /\b(hola|como|cómo|estas|estás|buenos|buenas|gracias)\b/i.test(clean);
-
-  if (isUrdu) {
-    return "[EMOTION: happy]\nMain bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
-  }
+    /\b(ki\s+haal|haal\s+aa|kiddan|sat\s*sri\s*akal|veer|bhaji|vadiya|dasso|tussi|tuhada)\b/i.test(clean);
   if (isPunjabi) {
-    return "[EMOTION: happy]\nSat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, tussi sunao ki haal chaal hai? Dasso aaj kis project te kamm kariye?";
+    return "[EMOTION: happy]\nSat Sri Akal! Main Steve haan. Tussi sunao ki chal reha hai? Dasso aaj ki karna hai?";
   }
-  if (isFrench) {
-    return "[EMOTION: happy]\nJe vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?";
+
+  // 5. Urdu (Roman or Script)
+  const isUrdu =
+    requestedLang === "roman-urdu" ||
+    requestedLang === "ur-PK" ||
+    /[\u0600-\u06FF]/.test(latestUserMsg) ||
+    /\b(salam|assalam|aoa|kya|haal|kaise|kaisay|bhai|batao|theek|thik|shukriya|mera|meri|ap|aap|banao|kar|karo|masla|madad)\b/i.test(clean);
+  if (isUrdu) {
+    return "[EMOTION: happy]\nWalaikum Assalam / Hello! Main Steve hoon. Aap sunao kya chal raha hai? Aaj kis kaam ya project par madad chahiye?";
   }
-  if (isSpanish) {
-    return "[EMOTION: happy]\n¡Hola! Me encuentro excelente, gracias por preguntar. ¿Cómo estás tú hoy? ¿En qué proyecto o tarea trabajamos hoy?";
-  }
-  return "[EMOTION: happy]\nHello! I'm Steve—doing great and fully active. How are you doing today? What project or challenge are we tackling?";
+
+  return "[EMOTION: happy]\nHello! I'm Steve, your personal polymath engineer. What project or challenge are we tackling today?";
 }
 
 /**

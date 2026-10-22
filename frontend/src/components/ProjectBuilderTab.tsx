@@ -438,18 +438,38 @@ export const ProjectBuilderTab: React.FC = () => {
 })();
 </script>`;
 
-    // Inject live CSS, JS, and storage shim directly into the iframe bundle
+    // Inline style.css and app.js into index.html so the browser never fetches /style.css or /app.js from pages.dev
     let bundled = html;
-    if (bundled.includes("<head>")) {
-      bundled = bundled.replace("<head>", `<head>${storageShim}`);
-    } else {
-      bundled = storageShim + bundled;
+    bundled = bundled.replace(
+      /<link[^>]*href=["']\.?\/?style\.css["'][^>]*>/gi,
+      css ? `<style>\n${css}\n</style>` : ""
+    );
+    bundled = bundled.replace(
+      /<script[^>]*src=["']\.?\/?app\.js["'][^>]*><\/script>/gi,
+      js ? `${storageShim}\n<script>\n${js}\n</script>` : ""
+    );
+
+    // If style.css or app.js wasn't linked via tag, inject them into head/body
+    if (css && !bundled.includes(css)) {
+      if (bundled.includes("</head>")) {
+        bundled = bundled.replace("</head>", `<style>\n${css}\n</style></head>`);
+      } else {
+        bundled = `<style>\n${css}\n</style>${bundled}`;
+      }
     }
-    if (css) {
-      bundled = bundled.replace("</head>", `<style>${css}</style></head>`);
+    if (!bundled.includes(storageShim)) {
+      if (bundled.includes("<head>")) {
+        bundled = bundled.replace("<head>", `<head>\n${storageShim}`);
+      } else {
+        bundled = `${storageShim}\n${bundled}`;
+      }
     }
-    if (js) {
-      bundled = bundled.replace("</body>", `<script>${js}</script></body>`);
+    if (js && !bundled.includes(js)) {
+      if (bundled.includes("</body>")) {
+        bundled = bundled.replace("</body>", `<script>\n${js}\n</script></body>`);
+      } else {
+        bundled = `${bundled}\n<script>\n${js}\n</script>`;
+      }
     }
     return bundled;
   }, [files]);
@@ -804,7 +824,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Mobile Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+                  sandbox="allow-scripts allow-forms allow-modals"
                   className="w-full h-full border-none bg-[#070b14]"
                 />
                 {/* Home Indicator Bar */}
@@ -818,7 +838,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Android Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+                  sandbox="allow-scripts allow-forms allow-modals"
                   className="w-full h-full border-none bg-[#070b14]"
                 />
               </div>
@@ -828,7 +848,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 <iframe
                   title="Desktop Preview"
                   srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+                  sandbox="allow-scripts allow-forms allow-modals"
                   className="w-full h-full border-none bg-white"
                 />
               </div>

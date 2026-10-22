@@ -208,107 +208,73 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         const cx = (width - dw) * 0.5;
         const cy = (height - dh) * 0.5 + 4;
 
-        // JAW & LIP-SYNC WARP:
-        // Lower lip starts at ~31.2% of cropped portrait height, chin extends to ~38%
-        // Dynamically warp lower lip and chin downward in sync with live audio waveform
-        const jawDrop = (isTalking && amp > 0.04)
-          ? Math.min(11, amp * 14 * (0.65 + 0.35 * Math.sin(time * 32)))
-          : 0;
 
-        // SLICE 1: Torso / Chest / Shoulders (from y: 36% to 100%)
-        const torsoSy = Math.floor(ph * 0.36);
-        const torsoSh = ph - torsoSy;
+        // 1. Draw Steve's complete upper-body portrait as ONE un-sliced continuous image
         ctx.drawImage(
           pCanvas,
           0,
-          torsoSy,
-          pw,
-          torsoSh,
-          cx,
-          cy + torsoSy * scale + breathDy,
-          dw,
-          torsoSh * scale
-        );
-
-        // SLICE 2: Upper Head, Eyes & Nose (from y: 0 to 30.5%)
-        const upperSy = 0;
-        const upperSh = Math.floor(ph * 0.305);
-        ctx.drawImage(
-          pCanvas,
           0,
-          upperSy,
           pw,
-          upperSh,
+          ph,
           cx + headDx,
-          cy + upperSy * scale + headDy,
+          cy + headDy + breathDy,
           dw,
-          upperSh * scale
+          dh
         );
 
-        // SLICE 3: Lower Lip, Jaw & Chin (from y: 30.5% to 37.5%)
-        // Warped downward by jawDrop when speaking to visibly open mouth!
-        const jawSy = Math.floor(ph * 0.305);
-        const jawSh = Math.floor(ph * 0.07);
-        ctx.drawImage(
-          pCanvas,
-          0,
-          jawSy,
-          pw,
-          jawSh,
-          cx + headDx,
-          cy + jawSy * scale + headDy + jawDrop,
-          dw,
-          jawSh * scale
-        );
+        // 2. Smooth Localized Lip-Only Articulation (Confined strictly inside lip boundary)
+        if (isTalking && amp > 0.03) {
+          const mouthX = cx + headDx + dw * 0.50;
+          const mouthY = cy + headDy + breathDy + dh * 0.258;
+          const radiusX = dw * 0.032; // ~14px lip width radius
+          const radiusY = dh * 0.014; // ~6px lip height radius
+          const jawMotion = Math.min(3.5, amp * 5.0 * (0.65 + 0.35 * Math.sin(time * 30)));
 
-        // REALISTIC INNER-MOUTH / ORAL CAVITY
-        // Rendered in the gap created between upper lip and displaced lower lip
-        if (jawDrop > 1.2) {
-          ctx.save();
-          const mouthCenterX = cx + dw * 0.5 + headDx;
-          const mouthCenterY = cy + ph * 0.315 * scale + headDy + jawDrop * 0.45;
-          const mouthW = dw * 0.075;
-          const mouthH = Math.max(1, jawDrop * 0.42);
-
-          // Dark oral cavity
-          ctx.fillStyle = "#180d0d";
-          ctx.beginPath();
-          ctx.ellipse(mouthCenterX, mouthCenterY, mouthW, mouthH, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Subtle upper tooth line
-          if (jawDrop > 2.5) {
-            ctx.fillStyle = "rgba(245, 245, 240, 0.82)";
+          if (jawMotion > 0.5) {
+            ctx.save();
             ctx.beginPath();
-            ctx.ellipse(mouthCenterX, mouthCenterY - mouthH * 0.35, mouthW * 0.65, mouthH * 0.35, 0, 0, Math.PI);
-            ctx.fill();
-          }
+            ctx.ellipse(
+              mouthX,
+              mouthY + jawMotion * 0.25,
+              radiusX,
+              Math.max(1, radiusY * (jawMotion / 2.8)),
+              0,
+              0,
+              Math.PI * 2
+            );
+            ctx.clip();
 
-          // Subtle internal speech resonance glow
-          ctx.fillStyle = glowColor + "0.2)";
-          ctx.beginPath();
-          ctx.ellipse(mouthCenterX, mouthCenterY, mouthW * 0.5, mouthH * 0.3, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+            // Natural dark oral cavity depth
+            ctx.fillStyle = "rgba(18, 10, 10, 0.95)";
+            ctx.fill();
+
+            // Subtle natural teeth line
+            if (jawMotion > 1.6) {
+              ctx.fillStyle = "rgba(242, 240, 235, 0.88)";
+              ctx.beginPath();
+              ctx.ellipse(mouthX, mouthY - radiusY * 0.2, radiusX * 0.65, radiusY * 0.45, 0, 0, Math.PI);
+              ctx.fill();
+            }
+            ctx.restore();
+          }
         }
 
-        // NATURAL EYE BLINKING PATCH
-        // Eyes are located at ~22.5% of portrait height (130ms duration)
+        // 3. Natural Eye Blinks (Confined strictly to eye ellipses)
         if (blink.isBlinking && blink.progress > 0) {
           ctx.save();
-          const eyeY = cy + ph * 0.222 * scale + headDy;
-          const leftEyeX = cx + dw * 0.428 + headDx;
-          const rightEyeX = cx + dw * 0.572 + headDx;
-          const eyeW = dw * 0.048;
-          const blinkH = Math.max(1, blink.progress * 4.2);
+          const eyeY = cy + headDy + breathDy + dh * 0.212;
+          const leftEyeX = cx + headDx + dw * 0.435;
+          const rightEyeX = cx + headDx + dw * 0.565;
+          const eyeRx = dw * 0.022;
+          const eyeRy = Math.max(0.6, blink.progress * dh * 0.009);
 
-          ctx.fillStyle = "#3a2c24"; // Natural skin crease shadow tone
+          ctx.fillStyle = "#382921"; // Natural skin crease tone
           ctx.beginPath();
-          ctx.ellipse(leftEyeX, eyeY, eyeW, blinkH, 0, 0, Math.PI * 2);
+          ctx.ellipse(leftEyeX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.beginPath();
-          ctx.ellipse(rightEyeX, eyeY, eyeW, blinkH, 0, 0, Math.PI * 2);
+          ctx.ellipse(rightEyeX, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }

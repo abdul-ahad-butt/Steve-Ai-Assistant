@@ -447,19 +447,19 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         const isSpanishLang = voiceLang === "es-ES";
 
         if (isUrduLang) {
-          finalReply = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
+          finalReply = "Walaikum Assalam / Hello! Main Steve hoon. Aaj kis project ya issue pe baat karni hai?";
           finalSpoken = finalReply;
         } else if (isPunjabiLang) {
-          finalReply = "Sat Sri Akal / Assalam o Alaikum! Main bilkul vadiya haan, tussi sunao ki haal chaal hai? Dasso aaj kis project te kamm kariye?";
+          finalReply = "Sat Sri Akal! Main Steve haan. Dasso aaj kis project te kamm kariye?";
           finalSpoken = finalReply;
         } else if (isFrenchLang) {
-          finalReply = "Je vais très bien, merci ! Et vous, comment ça se passe aujourd'hui ? Sur quoi travaillons-nous ?";
+          finalReply = "Bonjour ! Je suis Steve, votre assistant personnel. Sur quoi travaillons-nous aujourd'hui ?";
           finalSpoken = finalReply;
         } else if (isSpanishLang) {
-          finalReply = "¡Hola! Me encuentro excelente, gracias por preguntar. ¿En qué proyecto o tarea trabajamos hoy?";
+          finalReply = "¡Hola! Soy Steve, tu asistente e ingeniero personal. ¿En qué proyecto o tarea trabajamos hoy?";
           finalSpoken = finalReply;
         } else {
-          finalReply = "Hello! I'm Steve—doing great and fully active. How are you doing today? What project or challenge are we tackling?";
+          finalReply = "Hello! I'm Steve, your personal assistant and engineer. How can I help you today?";
           finalSpoken = finalReply;
         }
       }
@@ -480,13 +480,13 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       if (/[\u0600-\u06FF]/.test(cleanSpoken)) {
         cleanSpoken = cleanSpoken.replace(/[\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ").trim();
         if (!cleanSpoken || cleanSpoken.length < 5) {
-          cleanSpoken = "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
+          cleanSpoken = "Walaikum Assalam! Main Steve hoon. Aapki kya madad kar sakta hoon?";
         }
       }
 
       let displayedAnswer = cleanAnswer;
       if (/[\u0600-\u06FF]/.test(displayedAnswer)) {
-        displayedAnswer = cleanSpoken || "Main bilkul theek hoon! Suno, batao aaj kis project ya kaam pe baat karni hai?";
+        displayedAnswer = cleanSpoken || "Walaikum Assalam! Main Steve hoon. Aapki kya madad kar sakta hoon?";
       }
 
       setLastUserSpeech(userPromptToDisplay);
