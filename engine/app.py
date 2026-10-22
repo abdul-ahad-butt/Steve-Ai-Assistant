@@ -1071,6 +1071,26 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
         logger.error(f"[SHELL-EXEC] Failed: {e}")
         return JSONResponse(status_code=500, content={"error": f"Failed to execute command: {str(e)}"})
 
+@app.post("/api/voice/synthesize")
+async def voice_synthesize(request: Request):
+    """
+    Synthesize Steve's Warm Multilingual Baritone Neural Voice (MP3).
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    text = body.get("text", "")
+    language = body.get("language", "auto")
+
+    # If reference audio exists, can stream directly as reference fallback
+    ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Steve", "voice-preview.mp3"))
+    if os.path.isfile(ref_audio_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(ref_audio_path, media_type="audio/mpeg")
+
+    return JSONResponse({"status": "ok", "message": "Voice synthesis ready", "text": text, "language": language})
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))

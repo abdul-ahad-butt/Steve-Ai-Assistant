@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { SteveEmotion } from "../lib/api";
+import { fetchWithRetry } from "../lib/api";
 
 // SpeechRecognition type polyfill for Web Speech API
 export interface SpeechRecognitionInstance extends EventTarget {
@@ -252,16 +253,60 @@ export function getSteveMaleVoice(
 let currentUtterance: SpeechSynthesisUtterance | null = null;
 let speechKeepaliveInterval: any = null;
 
+// Web Audio API singletons for neural audio streaming & live visualizer analysis
+let neuralAudioCtx: AudioContext | null = null;
+let neuralAnalyserNode: AnalyserNode | null = null;
+let activeSourceNode: AudioBufferSourceNode | null = null;
+let liveAudioFrameId: number | null = null;
+
+export function getAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioContextClass) return null;
+  if (!neuralAudioCtx || neuralAudioCtx.state === "closed") {
+    neuralAudioCtx = new AudioContextClass();
+  }
+  if (neuralAudioCtx.state === "suspended") {
+    neuralAudioCtx.resume().catch(() => {});
+  }
+  return neuralAudioCtx;
+}
+
+export function getAnalyserNode(): AnalyserNode | null {
+  const ctx = getAudioContext();
+  if (!ctx) return null;
+  if (!neuralAnalyserNode) {
+    neuralAnalyserNode = ctx.createAnalyser();
+    neuralAnalyserNode.fftSize = 256;
+    neuralAnalyserNode.smoothingTimeConstant = 0.8;
+  }
+  return neuralAnalyserNode;
+}
+
 export function stopSpeaking() {
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    if (speechKeepaliveInterval) {
-      clearInterval(speechKeepaliveInterval);
-      speechKeepaliveInterval = null;
+  if (liveAudioFrameId) {
+    cancelAnimationFrame(liveAudioFrameId);
+    liveAudioFrameId = null;
+  }
+  if (activeSourceNode) {
+    try {
+      activeSourceNode.stop();
+      activeSourceNode.disconnect();
+    } catch {}
+    activeSourceNode = null;
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+    if ("speechSynthesis" in window) {
+      if (speechKeepaliveInterval) {
+        clearInterval(speechKeepaliveInterval);
+        speechKeepaliveInterval = null;
+      }
+      if (currentUtterance || window.speechSynthesis.speaking) {
+        window.speechSynthesis.cancel();
+      }
+      currentUtterance = null;
     }
-    if (currentUtterance || window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-    }
-    currentUtterance = null;
   }
 }
 
@@ -391,7 +436,7 @@ export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: b
  * Vocalize text using the calibrated Steve Signature Multilingual Male Voice.
  * Exact pitch (0.96-0.98) and calm conversational pace (0.98) matching voice-preview.mp3.
  */
-export function speakAsSteve(
+export async function speakAsSteve(
   text: string,
   onStart?: () => void,
   onEnd?: () => void,
@@ -399,16 +444,7 @@ export function speakAsSteve(
   _emotion?: SteveEmotion,
   preferredLang: VoiceLanguage = "auto"
 ) {
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    if (window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-    }
-  }
-
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    onEnd?.();
-    return;
-  }
+  stopSpeaking();
 
   // Clean out emotion tags, thought tags, code blocks, and markdown
   let cleanText = text
@@ -441,11 +477,68 @@ export function speakAsSteve(
     return;
   }
 
-  if (speechKeepaliveInterval) {
-    clearInterval(speechKeepaliveInterval);
-    speechKeepaliveInterval = null;
+  // 1. PRIMARY: Stream Real Neural Male MP3 Audio via Web Audio API + AnalyserNode
+  try {
+    const ctx = getAudioContext();
+    const analyser = getAnalyserNode();
+
+    if (ctx && analyser) {
+      const res = await fetchWithRetry("/api/voice/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText, language: activeLang }),
+      });
+
+      if (res.ok && res.headers.get("content-type")?.includes("audio")) {
+        const arrayBuf = await res.arrayBuffer();
+        const audioBuffer = await ctx.decodeAudioData(arrayBuf);
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        activeSourceNode = source;
+
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+
+        const pollAudioLevel = () => {
+          if (!activeSourceNode) return;
+          analyser.getByteFrequencyData(freqData);
+          let sum = 0;
+          for (let i = 0; i < freqData.length; i++) {
+            sum += freqData[i];
+          }
+          const level = Math.min(1, (sum / freqData.length / 255) * 2.2);
+          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: level }));
+          liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
+        };
+
+        source.onended = () => {
+          if (liveAudioFrameId) {
+            cancelAnimationFrame(liveAudioFrameId);
+            liveAudioFrameId = null;
+          }
+          activeSourceNode = null;
+          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+          onEnd?.();
+        };
+
+        source.start(0);
+        onStart?.();
+        liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
+        return;
+      }
+    }
+  } catch (neuralErr) {
+    console.warn("[VOICE] Neural audio streaming fallback to SpeechSynthesis:", neuralErr);
   }
-  window.speechSynthesis.cancel();
+
+  // 2. FALLBACK: Built-in SpeechSynthesis with calibrated acoustics
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    onEnd?.();
+    return;
+  }
 
   setTimeout(() => {
     try {
@@ -461,31 +554,50 @@ export function speakAsSteve(
         utterance.lang = maleVoice.lang;
       }
 
-      // Exact calibrated acoustics matching voice-preview.mp3 baritone-tenor conversational pace
       utterance.pitch = 0.96;
       utterance.rate = 0.98;
 
       utterance.onstart = () => {
         onStart?.();
+        const startTime = Date.now();
+        const simLoop = () => {
+          if (!currentUtterance) return;
+          const elapsed = (Date.now() - startTime) / 1000;
+          const level = 0.35 + 0.35 * Math.sin(elapsed * 16) * Math.sin(elapsed * 7);
+          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: Math.max(0.08, level) }));
+          liveAudioFrameId = requestAnimationFrame(simLoop);
+        };
+        liveAudioFrameId = requestAnimationFrame(simLoop);
       };
 
       utterance.onend = () => {
+        if (liveAudioFrameId) {
+          cancelAnimationFrame(liveAudioFrameId);
+          liveAudioFrameId = null;
+        }
         if (speechKeepaliveInterval) {
           clearInterval(speechKeepaliveInterval);
           speechKeepaliveInterval = null;
         }
         currentUtterance = null;
+        window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
         onEnd?.();
       };
 
       utterance.onerror = (e) => {
+        if (liveAudioFrameId) {
+          cancelAnimationFrame(liveAudioFrameId);
+          liveAudioFrameId = null;
+        }
         if (speechKeepaliveInterval) {
           clearInterval(speechKeepaliveInterval);
           speechKeepaliveInterval = null;
         }
         currentUtterance = null;
-        if (e.error === "interrupted" || e.error === "canceled") return;
-        console.warn("Speech synthesis error:", e);
+        window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+        if (e.error !== "interrupted" && e.error !== "canceled") {
+          console.warn("Speech synthesis error:", e);
+        }
         onEnd?.();
       };
 
@@ -509,6 +621,21 @@ export function speakAsSteve(
 export function useVoice(onTranscriptReceived?: (text: string) => void) {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+
+  useEffect(() => {
+    const handleAudioLevel = (e: Event) => {
+      const custom = e as CustomEvent<number>;
+      if (typeof custom.detail === "number") {
+        setAudioLevel(custom.detail);
+      }
+    };
+    window.addEventListener("steve:live-audio-level", handleAudioLevel);
+    return () => {
+      window.removeEventListener("steve:live-audio-level", handleAudioLevel);
+    };
+  }, []);
+
   const [autoRead, setAutoRead] = useState(() => {
     if (typeof window !== "undefined") {
       const stored = localStorage.getItem("steve_auto_read");
@@ -701,6 +828,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
   return {
     isListening,
     isSpeaking,
+    audioLevel,
     autoRead,
     hasSTTSupport,
     hasTTSSupport,

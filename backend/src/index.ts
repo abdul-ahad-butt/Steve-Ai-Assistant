@@ -455,6 +455,156 @@ app.post("/api/auth/login", async (c) => {
   }
 });
 
+/**
+ * Neural Male Audio Synthesizer (audio/mpeg)
+ * Generates neural male speech audio matching Steve's warm baritone persona.
+ */
+async function synthesizeNeuralSpeech(text: string, requestedLang = "auto"): Promise<ArrayBuffer> {
+  const clean = text
+    .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
+    .replace(/\[EMOTION:\s*\w+\]/gi, "")
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    .replace(/```[\s\S]*?```/gi, "Code blueprint generated.")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[*#_`~>|]/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!clean) {
+    throw new Error("Text is empty");
+  }
+
+  // Determine language code for South Asian / Multilingual male profile
+  let lang = "en";
+  const lower = clean.toLowerCase();
+  if (/[\u0600-\u06FF]/.test(clean) || requestedLang === "ur-PK" || requestedLang === "roman-urdu" || requestedLang === "ur") {
+    lang = "ur";
+  } else if (/[\u0A00-\u0A7F]/.test(clean) || requestedLang === "pa-IN" || requestedLang === "punjabi" || requestedLang === "pa") {
+    lang = "pa";
+  } else if (/[\u0900-\u097F]/.test(clean) || requestedLang === "hi-IN" || requestedLang === "hi") {
+    lang = "hi";
+  } else if (requestedLang === "fr-FR" || requestedLang === "fr" || /\b(bonjour|salut|merci|ça va)\b/i.test(lower)) {
+    lang = "fr";
+  } else if (requestedLang === "es-ES" || requestedLang === "es" || /\b(hola|cómo|gracias|amigo)\b/i.test(lower)) {
+    lang = "es";
+  } else if (requestedLang === "ar-SA" || requestedLang === "ar") {
+    lang = "ar";
+  }
+
+  // Chunk text <= 180 chars
+  const sentences = clean.match(/[^.!?،؛\n]+[.!?،؛\n]+|[^.!?،؛\n]+$/g) || [clean];
+  const chunks: string[] = [];
+  let currentChunk = "";
+
+  for (const s of sentences) {
+    const trimmed = s.trim();
+    if (!trimmed) continue;
+    if ((currentChunk + " " + trimmed).length <= 180) {
+      currentChunk = currentChunk ? `${currentChunk} ${trimmed}` : trimmed;
+    } else {
+      if (currentChunk) chunks.push(currentChunk);
+      if (trimmed.length > 180) {
+        const words = trimmed.split(" ");
+        let sub = "";
+        for (const w of words) {
+          if ((sub + " " + w).length <= 180) {
+            sub = sub ? `${sub} ${w}` : w;
+          } else {
+            if (sub) chunks.push(sub);
+            sub = w;
+          }
+        }
+        if (sub) chunks.push(sub);
+        currentChunk = "";
+      } else {
+        currentChunk = trimmed;
+      }
+    }
+  }
+  if (currentChunk) chunks.push(currentChunk);
+
+  const audioBuffers: ArrayBuffer[] = [];
+  for (const chunk of chunks) {
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
+    const res = await fetch(ttsUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://translate.google.com/",
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`TTS provider returned HTTP ${res.status}`);
+    }
+    const buf = await res.arrayBuffer();
+    audioBuffers.push(buf);
+  }
+
+  const totalLength = audioBuffers.reduce((acc, b) => acc + b.byteLength, 0);
+  const combined = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const b of audioBuffers) {
+    combined.set(new Uint8Array(b), offset);
+    offset += b.byteLength;
+  }
+
+  return combined.buffer;
+}
+
+// POST /api/voice/synthesize - Generates neural male speech MP3 audio
+app.post("/api/voice/synthesize", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const text = String(body.text || "").trim();
+    const language = String(body.language || "auto");
+
+    if (!text) {
+      return c.json({ error: "Text is required for voice synthesis" }, 400);
+    }
+
+    // Check if local engine is online with XTTS/edge-tts voice clone
+    const engineUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL;
+    if (engineUrl && engineUrl.startsWith("http")) {
+      try {
+        const engineRes = await fetch(`${engineUrl}/api/voice/synthesize`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, language }),
+        });
+        if (engineRes.ok && engineRes.headers.get("content-type")?.includes("audio")) {
+          const audioData = await engineRes.arrayBuffer();
+          return new Response(audioData, {
+            status: 200,
+            headers: {
+              "Content-Type": "audio/mpeg",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "public, max-age=3600",
+            },
+          });
+        }
+      } catch {}
+    }
+
+    // Edge Neural Audio generation
+    const mp3Buffer = await synthesizeNeuralSpeech(text, language);
+
+    return new Response(mp3Buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "*",
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.warn("[VOICE SYNTHESIS] Edge synthesis note:", errorMsg);
+    return c.json({ error: "Failed to synthesize speech", details: errorMsg }, 500);
+  }
+});
+
 // Telegram Webhook receiver (Public, verified via Secret Token)
 app.post("/api/telegram/webhook", async (c) => {
   // Validate secret token if configured

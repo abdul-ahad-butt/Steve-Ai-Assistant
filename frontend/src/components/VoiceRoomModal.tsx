@@ -212,12 +212,21 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         }
 
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        let liveNeuralLevel = 0;
+
+        const onLiveLevel = (e: Event) => {
+          const custom = e as CustomEvent<number>;
+          if (typeof custom.detail === "number") {
+            liveNeuralLevel = custom.detail;
+          }
+        };
+        window.addEventListener("steve:live-audio-level", onLiveLevel);
+
         const updateLevel = () => {
           if (!isSubscribed) return;
           if (callStatusRef.current === "speaking") {
-            const t = Date.now() / 140;
-            const synthCadence = 0.38 + 0.32 * Math.sin(t) + 0.18 * Math.sin(t * 2.3);
-            setAudioLevel(Math.max(0.15, Math.min(1, synthCadence)));
+            // Direct Web Audio AnalyserNode neural voice amplitude
+            setAudioLevel(Math.max(0.12, liveNeuralLevel));
           } else {
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;

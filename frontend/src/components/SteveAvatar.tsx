@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import type { SteveEmotion } from "../lib/api";
+import { Steve3DCanvas } from "./Steve3DCanvas";
 
 export type AvatarStatus = "idle" | "listening" | "thinking" | "speaking";
 export type { SteveEmotion };
@@ -20,22 +21,10 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   size = "md",
   className = "",
   showMoodPill = false,
-  viewMode = "portrait",
+  viewMode: _viewMode = "portrait",
   audioLevel = 0,
 }) => {
-  const [blink, setBlink] = useState(false);
   const [speechPulse, setSpeechPulse] = useState(0);
-
-  // Blinking loop for natural humanoid realism
-  useEffect(() => {
-    const intervalMs = emotion === "excited" || emotion === "happy" ? 3400 : 4400;
-    const blinkInterval = setInterval(() => {
-      setBlink(true);
-      setTimeout(() => setBlink(false), 140);
-    }, intervalMs);
-
-    return () => clearInterval(blinkInterval);
-  }, [emotion]);
 
   // Speaking rhythmic pulse when status === 'speaking'
   useEffect(() => {
@@ -179,17 +168,6 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   // Background size to isolate one panel from the 3-panel turnaround image (300% width)
   // In portrait view, zoom in on Steve's upper body / head
   const isSmall = size === "sm";
-  const bgSize = isSmall
-    ? "360% auto"
-    : viewMode === "full"
-    ? "300% 100%"
-    : "315% auto";
-
-  // Front vs 3/4 Side Profile positions
-  // Panel 1 (Front view): 16.5% 12% (idle, listening, speaking)
-  // Panel 2 (3/4 Profile): 50% 12% (thinking, reasoning)
-  const frontPos = isSmall ? "16.5% 12%" : viewMode === "full" ? "16.5% 50%" : "16.5% 12%";
-  const sidePos = isSmall ? "50% 12%" : viewMode === "full" ? "50% 50%" : "50% 12%";
 
   const isThinking = status === "thinking";
   const isSpeaking = status === "speaking";
@@ -243,70 +221,29 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             transformStyle: "preserve-3d",
           }}
         >
-          {/* Subtle Cyber Grid Texture Background */}
-          <div
-            className="absolute inset-0 opacity-15 pointer-events-none bg-[radial-gradient(#38bdf8_1px,transparent_1px)] [background-size:12px_12px]"
-          />
-
-          {/* FRONT PANEL: Visible in idle, listening, speaking */}
-          <div
-            className="absolute inset-0 transition-opacity duration-500 ease-in-out"
-            style={{
-              backgroundImage: "url(/steve/steve-character.jpg)",
-              backgroundSize: bgSize,
-              backgroundPosition: frontPos,
-              backgroundRepeat: "no-repeat",
-              opacity: isThinking ? 0 : 1,
-              transform: isThinking ? "scale(0.96)" : "scale(1)",
-              transition: "opacity 0.45s ease-in-out, transform 0.45s ease-in-out",
-            }}
-          />
-
-          {/* 3/4 SIDE PROFILE PANEL: Crossfades in when thinking / reasoning */}
-          <div
-            className="absolute inset-0 transition-opacity duration-500 ease-in-out"
-            style={{
-              backgroundImage: "url(/steve/steve-character.jpg)",
-              backgroundSize: bgSize,
-              backgroundPosition: sidePos,
-              backgroundRepeat: "no-repeat",
-              opacity: isThinking ? 1 : 0,
-              transform: isThinking ? "scale(1)" : "scale(1.04)",
-              transition: "opacity 0.45s ease-in-out, transform 0.45s ease-in-out",
-            }}
-          />
-
-          {/* Natural Human Eye Blink Overlay */}
-          {blink && !isSmall && (
+          {isSmall ? (
+            /* Compact Circular Avatar for sm size */
             <div
-              className="absolute pointer-events-none bg-slate-900/60 backdrop-blur-[1px] transition-all duration-100"
+              className="w-full h-full rounded-full overflow-hidden relative bg-cyber-900 flex items-center justify-center border border-cyan-500/40"
               style={{
-                top: "16%",
-                left: isThinking ? "42%" : "34%",
-                width: isThinking ? "22%" : "32%",
-                height: "3.5%",
-                borderRadius: "50%",
+                backgroundImage: "url(/steve/steve-character.jpg)",
+                backgroundSize: "360% auto",
+                backgroundPosition: "16.5% 12%",
+                backgroundRepeat: "no-repeat",
               }}
+            >
+              <div className="absolute inset-0 bg-cyan-950/20 pointer-events-none" />
+            </div>
+          ) : (
+            /* True 60-FPS 3D WebGL / Canvas Talking Character Rig (No White Box!) */
+            <Steve3DCanvas
+              status={status}
+              audioLevel={speakingAmp}
+              emotion={emotion}
+              className="w-full h-full"
+              interactive={true}
             />
           )}
-
-          {/* Dynamic Audio-Reactive Jaw / Speaking Acoustic Halo inside Card */}
-          {isSpeaking && (
-            <div
-              className="absolute inset-x-0 bottom-0 h-1/3 pointer-events-none bg-gradient-to-t from-cyan-500/25 via-cyan-400/10 to-transparent transition-opacity duration-150"
-              style={{ opacity: 0.3 + 0.7 * speakingAmp }}
-            />
-          )}
-
-          {/* Real-time Breathing Chest Motion Shimmer */}
-          <div
-            className="absolute inset-0 pointer-events-none mix-blend-screen opacity-20"
-            style={{
-              background:
-                "linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.06) 50%, transparent 100%)",
-              animation: "steveBreath 4.2s ease-in-out infinite",
-            }}
-          />
 
           {/* Speaking Live Equalizer Micro-Badge for md/lg sizes */}
           {isSpeaking && !isSmall && (
@@ -341,9 +278,6 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
               <span className="text-[9px] font-mono font-bold text-emerald-300">ATTENTIVE</span>
             </div>
           )}
-
-          {/* Subtle Bottom Vignette Gradient */}
-          <div className="absolute inset-x-0 bottom-0 h-16 pointer-events-none bg-gradient-to-t from-[#040811] via-[#040811]/40 to-transparent" />
         </div>
       </div>
 
