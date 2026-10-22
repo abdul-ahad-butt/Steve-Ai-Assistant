@@ -208,10 +208,18 @@ export async function fetchWithRetry(
 ): Promise<Response> {
   const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
 
-  // Always route same-origin relative /api/... first (Pages proxy functions/api/[[path]].ts)
+  // When on pages.dev or localhost, 100% of requests route through same-origin (/api/...)
+  // backed by the Cloudflare Pages proxy (functions/api/[[path]].ts) to eliminate QUIC protocol errors!
+  const isPagesDevOrLocal =
+    typeof window !== "undefined" &&
+    (window.location.hostname.endsWith("pages.dev") ||
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1");
+
   const urlsToTry: string[] = [cleanEndpoint];
-  // Secondary fallback if same-origin fails
-  urlsToTry.push(`${WORKER_DIRECT_BASE}${cleanEndpoint}`);
+  if (!isPagesDevOrLocal) {
+    urlsToTry.push(`${WORKER_DIRECT_BASE}${cleanEndpoint}`);
+  }
 
   const uniqueUrls = Array.from(new Set(urlsToTry));
   let lastError: any = null;

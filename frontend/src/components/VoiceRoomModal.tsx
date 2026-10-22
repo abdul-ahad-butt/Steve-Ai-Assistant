@@ -377,10 +377,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       let finalReply = "";
       let finalSpoken = "";
 
-      // 1. Only invoke transcribeVoice if Web Speech Recognition did NOT provide a transcript
-      const hasSpeechTranscript = Boolean(trimmed && trimmed.length > 2);
+      // 1. Only invoke transcribeVoice if Web Speech API is NOT supported in this browser
+      const hasSpeechApi =
+        typeof window !== "undefined" &&
+        Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
-      if (!hasSpeechTranscript && audioData && isOpenRef.current) {
+      if (!hasSpeechApi && !trimmed && audioData && isOpenRef.current) {
         try {
           const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
           if (isOpenRef.current && transcribeRes && transcribeRes.reply && !transcribeRes.skipped) {
@@ -389,8 +391,8 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
             answered = true;
           }
-        } catch (tErr) {
-          console.warn("[VOICE ROOM] Multimodal transcribe fallback:", tErr);
+        } catch {
+          // Handled gracefully without console noise
         }
       }
 
@@ -894,7 +896,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
                 <>
                   <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping" />
                   <span className="text-xs font-mono text-purple-300 font-semibold">
-                    ⚡ 3/4 Perspective Head Turn • Steve is formulating answer...
+                    ⚡ Steve is thinking & formulating answer...
                   </span>
                 </>
               )}

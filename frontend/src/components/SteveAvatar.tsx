@@ -192,29 +192,14 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             cardDimensions[size]
           } ${getBorderColor()}`}
         >
-          {isSmall ? (
-            /* Compact Circular Avatar for sm size */
-            <div
-              className="w-full h-full rounded-full overflow-hidden relative bg-cyber-900 flex items-center justify-center border border-cyan-500/40"
-              style={{
-                backgroundImage: "url(/steve/steve-character.jpg)",
-                backgroundSize: "480% auto",
-                backgroundPosition: "11% 6%",
-                backgroundRepeat: "no-repeat",
-              }}
-            >
-              <div className="absolute inset-0 bg-cyan-950/20 pointer-events-none" />
-            </div>
-          ) : (
-            /* True 60-FPS Live-Video Talking Character Rig */
-            <Steve3DCanvas
-              status={status}
-              audioLevel={speakingAmp}
-              emotion={emotion}
-              isSpeaking={isSpeaking}
-              className="w-full h-full"
-            />
-          )}
+          {/* True 60-FPS Live-Video Talking Character Rig */}
+          <Steve3DCanvas
+            status={status}
+            audioLevel={speakingAmp}
+            emotion={emotion}
+            isSpeaking={isSpeaking}
+            className="w-full h-full"
+          />
 
           {/* Speaking Live Equalizer Micro-Badge for md/lg sizes */}
           {isSpeaking && !isSmall && (

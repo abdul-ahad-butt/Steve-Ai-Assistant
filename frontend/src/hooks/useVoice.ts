@@ -507,12 +507,8 @@ export async function speakAsSteve(
         }
       }
 
-      // If synthesis failed, load Steve's calibrated reference audio
       if (!arrayBuf) {
-        const refRes = await fetch("/steve/steve-voice.mp3");
-        if (refRes.ok) {
-          arrayBuf = await refRes.arrayBuffer();
-        }
+        throw new Error("No neural audio stream received");
       }
 
       if (arrayBuf) {

@@ -26,9 +26,10 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
   const isLoadedRef = useRef(false);
   const [hasLoaded, setHasLoaded] = useState(false);
 
-  // Blinking state
+  // Blinking state (130ms every ~3.8s)
   const blinkRef = useRef({
     isBlinking: false,
+    startTime: 0,
     progress: 0,
     nextBlinkTime: Date.now() + 2800,
   });
@@ -130,18 +131,20 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
       smoothAudioRef.current += (rawAmp - smoothAudioRef.current) * 0.25;
       const amp = smoothAudioRef.current;
 
-      // Eye blink state
+      // Natural Eye Blinks (130ms every ~3.8s)
       const blink = blinkRef.current;
       if (now > blink.nextBlinkTime && !blink.isBlinking) {
         blink.isBlinking = true;
-        blink.progress = 0;
+        blink.startTime = now;
       }
       if (blink.isBlinking) {
-        blink.progress += 0.16;
-        if (blink.progress >= 1) {
+        const elapsed = now - blink.startTime;
+        if (elapsed >= 130) {
           blink.isBlinking = false;
           blink.progress = 0;
-          blink.nextBlinkTime = now + 3500 + Math.random() * 2000;
+          blink.nextBlinkTime = now + 3500 + Math.random() * 1500;
+        } else {
+          blink.progress = Math.sin((elapsed / 130) * Math.PI);
         }
       }
 
@@ -196,10 +199,10 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
         // Continuous Lifelike Head & Chest Micro-Motion (Inside stationary frame)
         // Head micro-nod:
-        const headDy = Math.sin(time * 2.0) * (status === "listening" ? 3.0 : 1.8);
-        const headDx = Math.cos(time * 1.3) * 1.2;
+        const headDy = Math.sin(time * 2.0) * (status === "listening" ? 3.0 : 2.5);
+        const headDx = Math.cos(time * 1.3) * 1.8;
         // Torso breathing:
-        const breathDy = Math.sin(time * 1.8) * 1.5;
+        const breathDy = Math.sin(time * 1.8) * 2.0;
 
         // Center coordinates
         const cx = (width - dw) * 0.5;
@@ -207,10 +210,10 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
         // JAW & LIP-SYNC WARP:
         // Lower lip starts at ~31.2% of cropped portrait height, chin extends to ~38%
-        const jawOscillation = isTalking ? Math.sin(time * 28) * amp * 3 : 0;
-        const jawDrop = isTalking
-          ? Math.min(10, Math.max(0, amp * 12 + jawOscillation))
-          : Math.min(3, audioLevel * 8);
+        // Dynamically warp lower lip and chin downward in sync with live audio waveform
+        const jawDrop = (isTalking && amp > 0.04)
+          ? Math.min(11, amp * 14 * (0.65 + 0.35 * Math.sin(time * 32)))
+          : 0;
 
         // SLICE 1: Torso / Chest / Shoulders (from y: 36% to 100%)
         const torsoSy = Math.floor(ph * 0.36);
@@ -290,22 +293,22 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         }
 
         // NATURAL EYE BLINKING PATCH
-        // Eyes are located at ~22.5% of portrait height
-        if (blink.isBlinking) {
+        // Eyes are located at ~22.5% of portrait height (130ms duration)
+        if (blink.isBlinking && blink.progress > 0) {
           ctx.save();
           const eyeY = cy + ph * 0.222 * scale + headDy;
           const leftEyeX = cx + dw * 0.428 + headDx;
           const rightEyeX = cx + dw * 0.572 + headDx;
           const eyeW = dw * 0.048;
-          const blinkH = Math.sin(blink.progress * Math.PI) * 4.5;
+          const blinkH = Math.max(1, blink.progress * 4.2);
 
           ctx.fillStyle = "#3a2c24"; // Natural skin crease shadow tone
           ctx.beginPath();
-          ctx.ellipse(leftEyeX, eyeY, eyeW, Math.max(1, blinkH), 0, 0, Math.PI * 2);
+          ctx.ellipse(leftEyeX, eyeY, eyeW, blinkH, 0, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.beginPath();
-          ctx.ellipse(rightEyeX, eyeY, eyeW, Math.max(1, blinkH), 0, 0, Math.PI * 2);
+          ctx.ellipse(rightEyeX, eyeY, eyeW, blinkH, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }

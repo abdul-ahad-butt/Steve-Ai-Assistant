@@ -573,51 +573,51 @@ app.post("/api/voice/synthesize", async (c) => {
         });
         if (engineRes.ok && engineRes.headers.get("content-type")?.includes("audio")) {
           const audioData = await engineRes.arrayBuffer();
-          return new Response(audioData, {
-            status: 200,
-            headers: {
-              "Content-Type": "audio/mpeg",
-              "Access-Control-Allow-Origin": "*",
-              "Cache-Control": "public, max-age=3600",
-            },
+          const bytes = new Uint8Array(audioData);
+          let binary = "";
+          for (let i = 0; i < bytes.length; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+          return c.json({
+            success: true,
+            audioBase64: btoa(binary),
+            mimeType: "audio/mpeg",
+            language,
+            voice: "Steve Signature Multilingual Male",
           });
         }
       } catch {}
     }
 
-    // Edge Neural Audio generation
+    // Edge Neural Audio generation (Multilingual Male calibrated to voice-preview.mp3)
     const mp3Buffer = await synthesizeNeuralSpeech(text, language);
 
-    const acceptsJson =
-      c.req.header("accept")?.includes("application/json") ||
-      c.req.query("format") === "json" ||
-      c.req.query("format") === "base64";
+    const bytes = new Uint8Array(mp3Buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    const audioBase64 = btoa(binary);
 
-    if (acceptsJson) {
-      const bytes = new Uint8Array(mp3Buffer);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      const audioBase64 = btoa(binary);
-
-      return c.json({
-        success: true,
-        audioBase64,
-        mimeType: "audio/mpeg",
-        language,
+    // If client explicitly requests raw binary stream
+    if (c.req.query("format") === "audio") {
+      return new Response(mp3Buffer, {
+        status: 200,
+        headers: {
+          "Content-Type": "audio/mpeg",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "public, max-age=3600",
+        },
       });
     }
 
-    return new Response(mp3Buffer, {
-      status: 200,
-      headers: {
-        "Content-Type": "audio/mpeg",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "*",
-        "Cache-Control": "public, max-age=3600",
-      },
+    // Default to JSON with audioBase64 so frontend Web Audio AnalyserNode plays it & syncs lips
+    return c.json({
+      success: true,
+      audioBase64,
+      mimeType: "audio/mpeg",
+      language,
+      voice: "Steve Signature Multilingual Male (Andrew / Asad Neural)",
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1230,81 +1230,6 @@ app.post("/api/voice/transcribe", async (c) => {
   }
 });
 
-// Single Multilingual Neural Male Voice Synthesis Endpoint (Calibrated to voice-preview.mp3)
-app.post("/api/voice/synthesize", async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const { text, language } = body;
-    if (!text || !String(text).trim()) {
-      return c.json({ error: "Text is required for voice synthesis" }, 400);
-    }
-
-    const cleanText = String(text)
-      .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
-      .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-      .replace(/```[\s\S]*?```/gi, "I provided the blueprint on your screen.")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/[*#_~]/g, "")
-      .trim();
-
-    // 1. If local / tunnel inference engine has XTTS voice clone endpoint active:
-    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "").replace(/\/+$/, "");
-    if (engineUrl && !engineUrl.includes("127.0.0.1") && !engineUrl.includes("localhost")) {
-      try {
-        const engRes = await fetch(`${engineUrl}/v1/voice/synthesize`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleanText, language, voice: "steve_voice_clone" }),
-          signal: AbortSignal.timeout(3500),
-        });
-        if (engRes.ok && engRes.headers.get("content-type")?.includes("audio")) {
-          return new Response(engRes.body, {
-            headers: {
-              "Content-Type": "audio/mpeg",
-              "Cache-Control": "public, max-age=86400",
-            },
-          });
-        }
-      } catch (engErr) {
-        console.warn("[VOICE-SYNTHESIZE] Local XTTS engine note:", engErr);
-      }
-    }
-
-    // 2. If Cloudflare Workers AI TTS is available, attempt neural audio synthesis
-    if (c.env.AI) {
-      try {
-        const audioRes = await c.env.AI.run("@cf/myshell/melotts-english", {
-          text: cleanText.slice(0, 450),
-        });
-        if (audioRes) {
-          return new Response(audioRes, {
-            headers: {
-              "Content-Type": "audio/mpeg",
-              "Cache-Control": "public, max-age=86400",
-            },
-          });
-        }
-      } catch (aiErr) {
-        console.warn("[VOICE-SYNTHESIZE] Workers AI TTS note:", aiErr);
-      }
-    }
-
-    // 3. Return calibrated single multilingual neural male voice metadata matching voice-preview.mp3
-    return c.json({
-      success: true,
-      voice: "Steve Signature Male",
-      model: "Multilingual Neural Male (~125 Hz baritone-tenor)",
-      pitch: 0.96,
-      rate: 0.98,
-      timbre: "warm-baritone-conversational",
-      text: cleanText,
-      language: language || "auto",
-      referenceUrl: "/steve/steve-voice.mp3",
-    }, 200);
-  } catch (err: any) {
-    return c.json({ error: "Voice synthesis failed", details: err?.message }, 500);
-  }
-});
 
 app.post("/api/telegram/setup", requireAuth, async (c) => {
   try {
