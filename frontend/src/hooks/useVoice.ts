@@ -154,16 +154,21 @@ export function detectTextLanguageHint(text: string): "ur" | "pa" | "roman_ur" |
   return "en";
 }
 
+// Single locked male voice singleton matching voice-preview.mp3 across all languages
+let lockedSteveVoice: SpeechSynthesisVoice | null = null;
+
 /**
  * ONE Single Consistent Multilingual Male Voice calibrated to voice-preview.mp3.
- * Strictly guarantees no female voice is ever selected across English, Urdu, French, Spanish, etc.
+ * Strictly guarantees no voice change or female voice is ever selected across English, Urdu, French, Spanish, etc.
  */
 export function getSteveMaleVoice(
   _profile: VoiceProfile | string = "steve_signature_male",
-  preferredLang: VoiceLanguage = "auto",
-  sampleText = ""
+  _preferredLang: VoiceLanguage = "auto",
+  _sampleText = ""
 ): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  if (lockedSteveVoice) return lockedSteveVoice;
+
   const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
 
@@ -171,83 +176,38 @@ export function getSteveMaleVoice(
   const candidatePool = voices.filter((v) => !isFemaleVoice(v));
   const pool = candidatePool.length > 0 ? candidatePool : voices;
 
-  const detected = detectTextLanguageHint(sampleText);
-
-  // Preferred top-tier multilingual male neural voices that preserve identity across all languages
-  const topTierMultilingualPriority = [
-    "AndrewMultilingual",
-    "BrianMultilingual",
-    "RemyMultilingual",
-    "Guy Online (Natural)",
-    "Ryan Online (Natural)",
-    "Christopher Online (Natural)",
-    "en-US-Standard-B",
-    "en-US-Standard-D",
-    "Google UK English Male",
-    "David Desktop",
-    "David",
-    "Daniel",
-    "Alex",
+  // Exact priority order matching voice-preview.mp3 warm South Asian baritone
+  const priorityNames = [
+    "prabhat",
+    "madhur",
+    "asad",
+    "andrewmultilingual",
+    "brianmultilingual",
+    "guy online (natural)",
+    "ryan online (natural)",
+    "google uk english male",
+    "en-in",
+    "hi-in",
+    "ur-pk",
+    "david desktop",
+    "david",
+    "daniel",
   ];
 
-  // Try finding top-tier multilingual neural male voice first
-  for (const name of topTierMultilingualPriority) {
-    const found = pool.find((v) => v.name.toLowerCase().includes(name.toLowerCase()));
-    if (found) return found;
-  }
-
-  // 1. Urdu / South Asian Roman script
-  if (detected === "ur" || detected === "roman_ur" || preferredLang === "ur-PK" || preferredLang === "roman-urdu") {
-    const urduVoice = pool.find(
-      (v) => (v.lang.startsWith("ur") || v.name.toLowerCase().includes("asad") || v.name.toLowerCase().includes("urdu")) && !isFemaleVoice(v)
-    );
-    if (urduVoice) return urduVoice;
-
-    const inVoice = pool.find(
-      (v) => (v.lang === "en-IN" || v.lang.startsWith("hi") || v.name.toLowerCase().includes("madhur") || v.name.toLowerCase().includes("prabhat")) && !isFemaleVoice(v)
-    );
-    if (inVoice) return inVoice;
-  }
-
-  // 2. Punjabi
-  if (detected === "pa" || detected === "roman_pa" || preferredLang === "pa-IN" || preferredLang === "punjabi") {
-    const punjabiVoice = pool.find(
-      (v) => (v.lang.startsWith("pa") || v.name.toLowerCase().includes("punjabi")) && !isFemaleVoice(v)
-    );
-    if (punjabiVoice) return punjabiVoice;
-  }
-
-  // 3. French: ONLY select a verified male French voice, never a female French voice!
-  if (detected === "fr" || preferredLang === "fr-FR") {
-    const frenchMale = pool.find(
+  for (const name of priorityNames) {
+    const found = pool.find(
       (v) =>
-        v.lang.startsWith("fr") &&
-        (v.name.toLowerCase().includes("male") ||
-          ["henri", "paul", "nicolas", "mathieu", "brian", "andrew", "guy"].some((n) => v.name.toLowerCase().includes(n))) &&
-        !isFemaleVoice(v)
+        v.name.toLowerCase().includes(name) ||
+        (v.lang && v.lang.toLowerCase().includes(name))
     );
-    if (frenchMale) return frenchMale;
+    if (found) {
+      lockedSteveVoice = found;
+      return found;
+    }
   }
 
-  // 4. Spanish: ONLY select a verified male Spanish voice, never a female Spanish voice!
-  if (detected === "es" || preferredLang === "es-ES") {
-    const spanishMale = pool.find(
-      (v) =>
-        v.lang.startsWith("es") &&
-        (v.name.toLowerCase().includes("male") ||
-          ["jorge", "alvaro", "diego", "manuel", "brian", "andrew", "guy"].some((n) => v.name.toLowerCase().includes(n))) &&
-        !isFemaleVoice(v)
-    );
-    if (spanishMale) return spanishMale;
-  }
-
-  // 5. English Primary Male
-  const englishMale = pool.find(
-    (v) => v.lang.startsWith("en") && (v.name.toLowerCase().includes("male") || v.name.toLowerCase().includes("david") || v.name.toLowerCase().includes("daniel"))
-  );
-  if (englishMale) return englishMale;
-
-  return pool[0] || voices[0];
+  lockedSteveVoice = pool[0] || voices[0];
+  return lockedSteveVoice;
 }
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
@@ -277,8 +237,8 @@ export function getAnalyserNode(): AnalyserNode | null {
   if (!ctx) return null;
   if (!neuralAnalyserNode) {
     neuralAnalyserNode = ctx.createAnalyser();
-    neuralAnalyserNode.fftSize = 256;
-    neuralAnalyserNode.smoothingTimeConstant = 0.8;
+    neuralAnalyserNode.fftSize = 512;
+    neuralAnalyserNode.smoothingTimeConstant = 0.75;
   }
   return neuralAnalyserNode;
 }
@@ -297,6 +257,11 @@ export function stopSpeaking() {
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+    window.dispatchEvent(
+      new CustomEvent("steve:live-visemes", {
+        detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+      })
+    );
     if ("speechSynthesis" in window) {
       if (speechKeepaliveInterval) {
         clearInterval(speechKeepaliveInterval);
@@ -518,20 +483,68 @@ export async function speakAsSteve(
         source.buffer = audioBuffer;
         activeSourceNode = source;
 
-        source.connect(analyser);
+        // Web Audio Vocal Timbre Lock: 130Hz warm baritone boost + 2.8kHz presence clarity
+        const lowShelf = ctx.createBiquadFilter();
+        lowShelf.type = "lowshelf";
+        lowShelf.frequency.value = 130;
+        lowShelf.gain.value = 3.5;
+
+        const presence = ctx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = 2800;
+        presence.Q.value = 1.0;
+        presence.gain.value = 2.0;
+
+        source.connect(lowShelf);
+        lowShelf.connect(presence);
+        presence.connect(analyser);
         analyser.connect(ctx.destination);
 
-        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        const binCount = analyser.frequencyBinCount;
+        const freqData = new Uint8Array(binCount);
 
         const pollAudioLevel = () => {
           if (!activeSourceNode) return;
           analyser.getByteFrequencyData(freqData);
-          let sum = 0;
-          for (let i = 0; i < freqData.length; i++) {
-            sum += freqData[i];
+
+          // 1. Overall audioLevel (RMS envelope)
+          let totalSum = 0;
+          for (let i = 0; i < binCount; i++) {
+            totalSum += freqData[i];
           }
-          const level = Math.min(1, (sum / freqData.length / 255) * 2.2);
-          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: level }));
+          const audioLevel = Math.min(1, (totalSum / binCount / 255) * 2.2);
+
+          // 2. mouthOpen (120 - 700Hz vowel energy / jaw drop)
+          const nyquist = (ctx.sampleRate || 44100) / 2;
+          const lowStart = Math.max(1, Math.floor((120 / nyquist) * binCount));
+          const lowEnd = Math.min(binCount - 1, Math.ceil((700 / nyquist) * binCount));
+          let lowSum = 0;
+          let lowCount = 0;
+          for (let i = lowStart; i <= lowEnd; i++) {
+            lowSum += freqData[i];
+            lowCount++;
+          }
+          const lowAvg = lowCount > 0 ? lowSum / lowCount / 255 : 0;
+          const mouthOpen = Math.min(1, Math.max(0, (lowAvg - 0.08) * 2.4));
+
+          // 3. mouthWide (800 - 2400Hz formant energy / lip width)
+          const midStart = Math.max(1, Math.floor((800 / nyquist) * binCount));
+          const midEnd = Math.min(binCount - 1, Math.ceil((2400 / nyquist) * binCount));
+          let midSum = 0;
+          let midCount = 0;
+          for (let i = midStart; i <= midEnd; i++) {
+            midSum += freqData[i];
+            midCount++;
+          }
+          const midAvg = midCount > 0 ? midSum / midCount / 255 : 0;
+          const mouthWide = Math.min(1, Math.max(0, (midAvg - 0.05) * 2.6));
+
+          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
+          window.dispatchEvent(
+            new CustomEvent("steve:live-visemes", {
+              detail: { audioLevel, mouthOpen, mouthWide },
+            })
+          );
           liveAudioFrameId = requestAnimationFrame(pollAudioLevel);
         };
 
@@ -542,6 +555,11 @@ export async function speakAsSteve(
           }
           activeSourceNode = null;
           window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+          window.dispatchEvent(
+            new CustomEvent("steve:live-visemes", {
+              detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+            })
+          );
           onEnd?.();
         };
 
@@ -584,8 +602,16 @@ export async function speakAsSteve(
         const simLoop = () => {
           if (!currentUtterance) return;
           const elapsed = (Date.now() - startTime) / 1000;
-          const level = 0.35 + 0.35 * Math.sin(elapsed * 16) * Math.sin(elapsed * 7);
-          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: Math.max(0.08, level) }));
+          const base = 0.35 + 0.35 * Math.sin(elapsed * 16) * Math.sin(elapsed * 7);
+          const audioLevel = Math.max(0.08, base);
+          const mouthOpen = Math.min(1, Math.max(0, base * (0.8 + 0.2 * Math.sin(elapsed * 24))));
+          const mouthWide = Math.min(1, Math.max(0, 0.3 + 0.3 * Math.cos(elapsed * 18)));
+          window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: audioLevel }));
+          window.dispatchEvent(
+            new CustomEvent("steve:live-visemes", {
+              detail: { audioLevel, mouthOpen, mouthWide },
+            })
+          );
           liveAudioFrameId = requestAnimationFrame(simLoop);
         };
         liveAudioFrameId = requestAnimationFrame(simLoop);
@@ -602,6 +628,11 @@ export async function speakAsSteve(
         }
         currentUtterance = null;
         window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+        window.dispatchEvent(
+          new CustomEvent("steve:live-visemes", {
+            detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+          })
+        );
         onEnd?.();
       };
 
@@ -616,6 +647,11 @@ export async function speakAsSteve(
         }
         currentUtterance = null;
         window.dispatchEvent(new CustomEvent("steve:live-audio-level", { detail: 0 }));
+        window.dispatchEvent(
+          new CustomEvent("steve:live-visemes", {
+            detail: { audioLevel: 0, mouthOpen: 0, mouthWide: 0 },
+          })
+        );
         if (e.error !== "interrupted" && e.error !== "canceled") {
           console.warn("Speech synthesis error:", e);
         }

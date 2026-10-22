@@ -34,8 +34,22 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
     nextBlinkTime: Date.now() + 2800,
   });
 
-  // Audio amplitude smoothing
+  // Audio amplitude & 3-viseme smoothing (audioLevel, mouthOpen, mouthWide)
   const smoothAudioRef = useRef(0);
+  const smoothOpenRef = useRef(0);
+  const smoothWideRef = useRef(0);
+  const visemesRef = useRef({ audioLevel: 0, mouthOpen: 0, mouthWide: 0 });
+
+  useEffect(() => {
+    const handleVisemes = (e: Event) => {
+      const custom = e as CustomEvent<{ audioLevel: number; mouthOpen: number; mouthWide: number }>;
+      if (custom.detail) {
+        visemesRef.current = custom.detail;
+      }
+    };
+    window.addEventListener("steve:live-visemes", handleVisemes);
+    return () => window.removeEventListener("steve:live-visemes", handleVisemes);
+  }, []);
 
   // Load image, crop front-facing portrait dead-center, and strip white background
   useEffect(() => {
@@ -131,7 +145,16 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
       smoothAudioRef.current += (rawAmp - smoothAudioRef.current) * 0.25;
       const amp = smoothAudioRef.current;
 
-      // Natural Eye Blinks (130ms every ~3.8s)
+      // Real-time viseme tracking from AnalyserNode
+      const live = visemesRef.current;
+      const targetOpen = isTalking ? Math.max(live.mouthOpen, amp * 0.85) : 0;
+      const targetWide = isTalking ? Math.max(live.mouthWide, 0.2) : 0;
+      smoothOpenRef.current += (targetOpen - smoothOpenRef.current) * 0.35;
+      smoothWideRef.current += (targetWide - smoothWideRef.current) * 0.35;
+      const curOpen = smoothOpenRef.current;
+      const curWide = smoothWideRef.current;
+
+      // Natural Eye Blinks (130ms every 3.2–4.8s)
       const blink = blinkRef.current;
       if (now > blink.nextBlinkTime && !blink.isBlinking) {
         blink.isBlinking = true;
@@ -142,7 +165,7 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         if (elapsed >= 130) {
           blink.isBlinking = false;
           blink.progress = 0;
-          blink.nextBlinkTime = now + 3500 + Math.random() * 1500;
+          blink.nextBlinkTime = now + 3200 + Math.random() * 1600;
         } else {
           blink.progress = Math.sin((elapsed / 130) * Math.PI);
         }
@@ -203,11 +226,12 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         const headDx = Math.cos(time * 1.3) * 1.8;
         // Torso breathing:
         const breathDy = Math.sin(time * 1.8) * 2.0;
+        // Subtle eyebrow lift when listening or speaking:
+        const eyebrowLift = status === "speaking" ? 1.5 : (status === "listening" ? 1.0 : 0);
 
         // Center coordinates
         const cx = (width - dw) * 0.5;
         const cy = (height - dh) * 0.5 + 4;
-
 
         // 1. Draw Steve's complete upper-body portrait as ONE un-sliced continuous image
         ctx.drawImage(
@@ -222,39 +246,57 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           dh
         );
 
-        // 2. Smooth Localized Lip-Only Articulation (Confined strictly inside lip boundary)
-        if (isTalking && amp > 0.03) {
+        // 2. Smooth Anatomical Viseme Lip-Sync (Confined strictly inside lip boundary)
+        if (isTalking && (curOpen > 0.03 || amp > 0.03)) {
           const mouthX = cx + headDx + dw * 0.50;
-          const mouthY = cy + headDy + breathDy + dh * 0.258;
-          const radiusX = dw * 0.032; // ~14px lip width radius
-          const radiusY = dh * 0.014; // ~6px lip height radius
-          const jawMotion = Math.min(3.5, amp * 5.0 * (0.65 + 0.35 * Math.sin(time * 30)));
+          const mouthY = cy + headDy + breathDy + dh * 0.262;
+          const radiusX = dw * 0.030 * (1.0 + curWide * 0.15); // Dynamic lip widening on E/I sounds
+          const radiusY = dh * 0.013;
+          const lipPartPx = curOpen * 7.0; // Dynamic 0-7px anatomical lip separation
 
-          if (jawMotion > 0.5) {
+          if (lipPartPx > 0.3) {
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(
               mouthX,
-              mouthY + jawMotion * 0.25,
+              mouthY + lipPartPx * 0.22,
               radiusX,
-              Math.max(1, radiusY * (jawMotion / 2.8)),
+              Math.max(1.2, radiusY * (lipPartPx / 3.2)),
               0,
               0,
               Math.PI * 2
             );
             ctx.clip();
 
-            // Natural dark oral cavity depth
-            ctx.fillStyle = "rgba(18, 10, 10, 0.95)";
+            // Natural dark oral cavity depth with soft radial gradient
+            const mouthGrad = ctx.createRadialGradient(
+              mouthX, mouthY, 1,
+              mouthX, mouthY + lipPartPx * 0.22, radiusX
+            );
+            mouthGrad.addColorStop(0, "rgba(14, 8, 8, 0.98)");
+            mouthGrad.addColorStop(0.7, "rgba(24, 12, 12, 0.95)");
+            mouthGrad.addColorStop(1, "rgba(35, 20, 20, 0.85)");
+            ctx.fillStyle = mouthGrad;
             ctx.fill();
 
             // Subtle natural teeth line
-            if (jawMotion > 1.6) {
-              ctx.fillStyle = "rgba(242, 240, 235, 0.88)";
+            if (lipPartPx > 1.8) {
+              const teethY = mouthY - radiusY * 0.25;
+              const teethW = radiusX * (0.65 + curWide * 0.15);
+              const teethH = Math.min(radiusY * 0.6, lipPartPx * 0.35);
+              ctx.fillStyle = "rgba(240, 238, 232, 0.88)";
               ctx.beginPath();
-              ctx.ellipse(mouthX, mouthY - radiusY * 0.2, radiusX * 0.65, radiusY * 0.45, 0, 0, Math.PI);
+              ctx.ellipse(mouthX, teethY, teethW, teethH, 0, 0, Math.PI);
               ctx.fill();
             }
+
+            // Lower lip interior soft pink shading
+            const lipGrad = ctx.createLinearGradient(0, mouthY, 0, mouthY + radiusY * 1.5);
+            lipGrad.addColorStop(0, "rgba(160, 60, 60, 0)");
+            lipGrad.addColorStop(1, "rgba(120, 40, 40, 0.35)");
+            ctx.fillStyle = lipGrad;
+            ctx.fill();
+
             ctx.restore();
           }
         }
@@ -262,7 +304,7 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         // 3. Natural Eye Blinks (Confined strictly to eye ellipses)
         if (blink.isBlinking && blink.progress > 0) {
           ctx.save();
-          const eyeY = cy + headDy + breathDy + dh * 0.212;
+          const eyeY = cy + headDy + breathDy + dh * 0.212 - eyebrowLift * 0.5;
           const leftEyeX = cx + headDx + dw * 0.435;
           const rightEyeX = cx + headDx + dw * 0.565;
           const eyeRx = dw * 0.022;

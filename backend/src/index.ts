@@ -475,21 +475,11 @@ async function synthesizeNeuralSpeech(text: string, requestedLang = "auto"): Pro
     throw new Error("Text is empty");
   }
 
-  // Determine language code for South Asian / Multilingual male profile
-  let lang = "en";
-  const lower = clean.toLowerCase();
-  if (/[\u0600-\u06FF]/.test(clean) || requestedLang === "ur-PK" || requestedLang === "roman-urdu" || requestedLang === "ur") {
+  // Lock ONE SINGLE MULTILINGUAL MALE VOICE matching voice-preview.mp3 ("Hello, main bol raha hoon...")
+  // Never switch to British, US, French, or Spanish voices when language changes!
+  let lang = "hi";
+  if (/[\u0600-\u06FF]/.test(clean)) {
     lang = "ur";
-  } else if (/[\u0A00-\u0A7F]/.test(clean) || requestedLang === "pa-IN" || requestedLang === "punjabi" || requestedLang === "pa") {
-    lang = "pa";
-  } else if (/[\u0900-\u097F]/.test(clean) || requestedLang === "hi-IN" || requestedLang === "hi") {
-    lang = "hi";
-  } else if (requestedLang === "fr-FR" || requestedLang === "fr" || /\b(bonjour|salut|merci|ça va)\b/i.test(lower)) {
-    lang = "fr";
-  } else if (requestedLang === "es-ES" || requestedLang === "es" || /\b(hola|cómo|gracias|amigo)\b/i.test(lower)) {
-    lang = "es";
-  } else if (requestedLang === "ar-SA" || requestedLang === "ar") {
-    lang = "ar";
   }
 
   // Chunk text <= 180 chars
