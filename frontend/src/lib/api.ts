@@ -123,16 +123,24 @@ export const WORKER_DIRECT_BASE = "https://steve-ai-assistant.ahad35738.workers.
 
 export function getEffectiveApiBase(): string {
   if (typeof window !== "undefined") {
+    // When on pages.dev or local dev, always use relative "" so requests stay same-origin (/api/...)
+    if (
+      window.location.hostname.endsWith("pages.dev") ||
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1"
+    ) {
+      const custom = localStorage.getItem(CUSTOM_API_URL_KEY);
+      if (custom && custom.includes("workers.dev")) {
+        localStorage.removeItem(CUSTOM_API_URL_KEY);
+      }
+      return "";
+    }
     const custom = localStorage.getItem(CUSTOM_API_URL_KEY);
     if (custom && custom.trim()) {
       return custom.trim().replace(/\/+$/, "");
     }
   }
-  const envUrl =
-    (import.meta.env.VITE_API_URL as string) ||
-    (import.meta.env.VITE_API_BASE_URL as string) ||
-    "";
-  return envUrl.trim().replace(/\/+$/, "");
+  return "";
 }
 
 function resolveUrl(endpoint: string): string {
@@ -199,15 +207,10 @@ export async function fetchWithRetry(
   maxRetries = 3
 ): Promise<Response> {
   const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
-  const base = getEffectiveApiBase();
 
-  const urlsToTry: string[] = [];
-  if (base) {
-    urlsToTry.push(`${base}${cleanEndpoint}`);
-  }
-  // Try same-origin relative first (Cloudflare Pages proxy)
-  urlsToTry.push(cleanEndpoint);
-  // Try direct Cloudflare Worker backend
+  // Always route same-origin relative /api/... first (Pages proxy functions/api/[[path]].ts)
+  const urlsToTry: string[] = [cleanEndpoint];
+  // Secondary fallback if same-origin fails
   urlsToTry.push(`${WORKER_DIRECT_BASE}${cleanEndpoint}`);
 
   const uniqueUrls = Array.from(new Set(urlsToTry));

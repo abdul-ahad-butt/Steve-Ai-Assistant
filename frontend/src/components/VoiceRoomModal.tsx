@@ -377,20 +377,14 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       let finalReply = "";
       let finalSpoken = "";
 
-      // 1. Multimodal Audio Endpoint (/api/voice/transcribe) if audio is captured
-      const isShortMismatch = !trimmed || trimmed.length <= 4 || /^(get|got|the|cut|good|cat|god|it|at|hi|hey|a|an)$/i.test(trimmed);
-      const isMultilingualMode =
-        voiceLang === "auto" ||
-        voiceLang === "roman-urdu" ||
-        voiceLang === "punjabi" ||
-        voiceLang === "ur-PK" ||
-        voiceLang === "pa-IN";
+      // 1. Only invoke transcribeVoice if Web Speech Recognition did NOT provide a transcript
+      const hasSpeechTranscript = Boolean(trimmed && trimmed.length > 2);
 
-      if (audioData && (isShortMismatch || isMultilingualMode) && isOpenRef.current) {
+      if (!hasSpeechTranscript && audioData && isOpenRef.current) {
         try {
           const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
           if (isOpenRef.current && transcribeRes && transcribeRes.reply && !transcribeRes.skipped) {
-            userPromptToDisplay = transcribeRes.transcript || trimmed || "Voice query";
+            userPromptToDisplay = transcribeRes.transcript || "Voice query";
             finalReply = transcribeRes.reply;
             finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
             answered = true;

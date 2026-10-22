@@ -489,8 +489,33 @@ export async function speakAsSteve(
         body: JSON.stringify({ text: cleanText, language: activeLang }),
       });
 
-      if (res.ok && res.headers.get("content-type")?.includes("audio")) {
-        const arrayBuf = await res.arrayBuffer();
+      let arrayBuf: ArrayBuffer | null = null;
+      if (res.ok) {
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("json")) {
+          const data = await res.json();
+          if (data && data.audioBase64) {
+            const binary = atob(data.audioBase64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            arrayBuf = bytes.buffer;
+          }
+        } else if (contentType.includes("audio")) {
+          arrayBuf = await res.arrayBuffer();
+        }
+      }
+
+      // If synthesis failed, load Steve's calibrated reference audio
+      if (!arrayBuf) {
+        const refRes = await fetch("/steve/steve-voice.mp3");
+        if (refRes.ok) {
+          arrayBuf = await refRes.arrayBuffer();
+        }
+      }
+
+      if (arrayBuf) {
         const audioBuffer = await ctx.decodeAudioData(arrayBuf);
 
         const source = ctx.createBufferSource();

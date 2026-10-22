@@ -588,6 +588,27 @@ app.post("/api/voice/synthesize", async (c) => {
     // Edge Neural Audio generation
     const mp3Buffer = await synthesizeNeuralSpeech(text, language);
 
+    const acceptsJson =
+      c.req.header("accept")?.includes("application/json") ||
+      c.req.query("format") === "json" ||
+      c.req.query("format") === "base64";
+
+    if (acceptsJson) {
+      const bytes = new Uint8Array(mp3Buffer);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const audioBase64 = btoa(binary);
+
+      return c.json({
+        success: true,
+        audioBase64,
+        mimeType: "audio/mpeg",
+        language,
+      });
+    }
+
     return new Response(mp3Buffer, {
       status: 200,
       headers: {

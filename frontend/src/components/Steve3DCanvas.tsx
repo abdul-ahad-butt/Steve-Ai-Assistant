@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from "react";
+import React, { useRef, useEffect, useState } from "react";
 import type { SteveEmotion } from "../lib/api";
 
 export type CharacterStatus = "idle" | "listening" | "thinking" | "speaking";
@@ -8,17 +8,7 @@ interface Steve3DCanvasProps {
   audioLevel?: number; // 0.0 to 1.0 live audio amplitude
   emotion?: SteveEmotion;
   className?: string;
-  interactive?: boolean;
-}
-
-interface Particle {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  size: number;
-  alpha: number;
+  isSpeaking?: boolean;
 }
 
 export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
@@ -26,133 +16,89 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
   audioLevel = 0,
   emotion = "happy",
   className = "",
-  interactive = true,
+  isSpeaking: explicitIsSpeaking,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Chroma-keyed offscreen canvases
-  const frontCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const sideCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Chroma-keyed offscreen canvas holding ONLY the front portrait
+  const portraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isLoadedRef = useRef(false);
-
-  // 3D Parallax & Camera state
-  const mouseRef = useRef({ x: 0, y: 0, targetX: 0, targetY: 0 });
   const [hasLoaded, setHasLoaded] = useState(false);
 
-  // Particles state
-  const particlesRef = useRef<Particle[]>([]);
-
   // Blinking state
-  const blinkStateRef = useRef({
+  const blinkRef = useRef({
     isBlinking: false,
-    progress: 0, // 0 to 1
-    nextBlinkTime: Date.now() + 2500,
+    progress: 0,
+    nextBlinkTime: Date.now() + 2800,
   });
 
-  // Smooth speaking amplitude
+  // Audio amplitude smoothing
   const smoothAudioRef = useRef(0);
 
-  // Pose blend (0: Front, 1: 3/4 Side Profile for thinking)
-  const poseBlendRef = useRef(0);
-
-  // Load and chroma-key character sheet
+  // Load image, crop front-facing portrait dead-center, and strip white background
   useEffect(() => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.src = "/steve/steve-character.jpg";
 
     img.onload = () => {
-      const fullW = img.naturalWidth || img.width;
-      const fullH = img.naturalHeight || img.height;
-      const panelW = Math.floor(fullW / 3);
-      const panelH = fullH;
+      const nw = img.naturalWidth || img.width;
+      const nh = img.naturalHeight || img.height;
 
-      // Helper to chroma-key background pixels
-      const processPanel = (sourceX: number): HTMLCanvasElement => {
-        const offCanvas = document.createElement("canvas");
-        offCanvas.width = panelW;
-        offCanvas.height = panelH;
-        const ctx = offCanvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return offCanvas;
+      // Clean dead-center crop of front-facing head and upper chest:
+      // Left character on sheet: x ~ 6.8% to 26.6%, y ~ 2.5% to 50.5%
+      const sx = nw * 0.068;
+      const sy = nh * 0.025;
+      const sw = nw * 0.198;
+      const sh = nh * 0.48;
 
-        ctx.drawImage(img, sourceX, 0, panelW, panelH, 0, 0, panelW, panelH);
-        const imgData = ctx.getImageData(0, 0, panelW, panelH);
-        const d = imgData.data;
+      const offCanvas = document.createElement("canvas");
+      offCanvas.width = Math.floor(sw);
+      offCanvas.height = Math.floor(sh);
+      const ctx = offCanvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
 
-        // Strip white studio background with smooth edge feathering
-        for (let i = 0; i < d.length; i += 4) {
-          const r = d[i];
-          const g = d[i + 1];
-          const b = d[i + 2];
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, offCanvas.width, offCanvas.height);
 
-          // Whiteness metric
-          const minVal = Math.min(r, g, b);
-          const maxVal = Math.max(r, g, b);
-          const colorDiff = maxVal - minVal;
+      // Chroma-key pass: remove white studio backdrop with soft alpha feathering
+      const imgData = ctx.getImageData(0, 0, offCanvas.width, offCanvas.height);
+      const d = imgData.data;
 
-          // Pure or near-pure white background
-          if (minVal > 212 && colorDiff < 28) {
-            if (minVal >= 238) {
-              d[i + 3] = 0; // Fully transparent
-            } else {
-              // Smooth alpha feather
-              const factor = (minVal - 212) / 26;
-              d[i + 3] = Math.round(255 * (1 - factor));
-              // Slight despill dark tint so edge doesn't show bright halo
-              d[i] = Math.round(r * 0.45);
-              d[i + 1] = Math.round(g * 0.45);
-              d[i + 2] = Math.round(b * 0.45);
-            }
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const minVal = Math.min(r, g, b);
+        const maxVal = Math.max(r, g, b);
+        const colorDiff = maxVal - minVal;
+
+        // Studio white background pixel
+        if (minVal > 212 && colorDiff < 28) {
+          if (minVal >= 236) {
+            d[i + 3] = 0; // Fully transparent
+          } else {
+            const factor = (minVal - 212) / 24;
+            d[i + 3] = Math.round(255 * (1 - factor));
+            // Darken edge pixels to eliminate white fringe
+            d[i] = Math.round(r * 0.4);
+            d[i + 1] = Math.round(g * 0.4);
+            d[i + 2] = Math.round(b * 0.4);
           }
         }
+      }
 
-        ctx.putImageData(imgData, 0, 0);
-        return offCanvas;
-      };
-
-      // Extract Front (Panel 1) and 3/4 Profile (Panel 2)
-      frontCanvasRef.current = processPanel(0);
-      sideCanvasRef.current = processPanel(panelW);
+      ctx.putImageData(imgData, 0, 0);
+      portraitCanvasRef.current = offCanvas;
       isLoadedRef.current = true;
       setHasLoaded(true);
     };
-
-    // Initialize 3D Floating Particles
-    const particles: Particle[] = [];
-    for (let i = 0; i < 45; i++) {
-      particles.push({
-        x: (Math.random() - 0.5) * 500,
-        y: (Math.random() - 0.5) * 600,
-        z: Math.random() * 400 + 50,
-        vx: (Math.random() - 0.5) * 0.4,
-        vy: -Math.random() * 0.6 - 0.2,
-        size: Math.random() * 2.5 + 1,
-        alpha: Math.random() * 0.6 + 0.2,
-      });
-    }
-    particlesRef.current = particles;
   }, []);
 
-  // Mouse Parallax Listeners
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-    mouseRef.current.targetX = nx;
-    mouseRef.current.targetY = ny;
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    mouseRef.current.targetX = 0;
-    mouseRef.current.targetY = 0;
-  }, []);
-
-  // 60-FPS Render Loop
+  // 60-FPS Animation & Mesh Warping Loop
   useEffect(() => {
     let animId: number;
-    let startTime = performance.now();
+    const startTime = performance.now();
 
     const render = (now: number) => {
       animId = requestAnimationFrame(render);
@@ -177,43 +123,41 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
       const width = displayW;
       const height = displayH;
 
-      // Smooth mouse lerp
-      mouseRef.current.x += (mouseRef.current.targetX - mouseRef.current.x) * 0.08;
-      mouseRef.current.y += (mouseRef.current.targetY - mouseRef.current.y) * 0.08;
-      const camYaw = mouseRef.current.x * 0.12; // radians
-      const camPitch = -mouseRef.current.y * 0.08;
+      const isTalking = explicitIsSpeaking !== undefined ? explicitIsSpeaking : status === "speaking";
 
       // Smooth audio amplitude
-      const rawAmp = status === "speaking" ? Math.max(audioLevel, 0.15 + 0.25 * Math.abs(Math.sin(time * 14))) : audioLevel;
+      const rawAmp = isTalking ? Math.max(audioLevel, 0.12 + 0.22 * Math.abs(Math.sin(time * 14))) : audioLevel;
       smoothAudioRef.current += (rawAmp - smoothAudioRef.current) * 0.25;
       const amp = smoothAudioRef.current;
 
-      // Pose blend for Thinking state (0 = front, 1 = 3/4 profile)
-      const targetPoseBlend = status === "thinking" ? 1 : 0;
-      poseBlendRef.current += (targetPoseBlend - poseBlendRef.current) * 0.08;
-      const poseBlend = poseBlendRef.current;
-
-      // Eye Blinking logic
-      const blink = blinkStateRef.current;
+      // Eye blink state
+      const blink = blinkRef.current;
       if (now > blink.nextBlinkTime && !blink.isBlinking) {
         blink.isBlinking = true;
         blink.progress = 0;
       }
       if (blink.isBlinking) {
-        blink.progress += 0.14;
+        blink.progress += 0.16;
         if (blink.progress >= 1) {
           blink.isBlinking = false;
           blink.progress = 0;
-          blink.nextBlinkTime = now + 3200 + Math.random() * 2200;
+          blink.nextBlinkTime = now + 3500 + Math.random() * 2000;
         }
       }
 
-      // --- CLEAR CANVAS ---
+      // --- 1. CLEAN STUDIO DARK GRADIENT BACKDROP ---
       ctx.clearRect(0, 0, width, height);
 
-      // --- 1. 3D HOLODECK ENVIRONMENT & FLOOR GRID ---
-      // Radial cyber aura centered behind Steve's chest
-      const auraColor =
+      const bgGrad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.38,
+        20,
+        width * 0.5,
+        height * 0.5,
+        width * 0.75
+      );
+
+      const glowColor =
         status === "speaking"
           ? "rgba(0, 240, 255, "
           : status === "listening"
@@ -222,289 +166,180 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           ? "rgba(168, 85, 247, "
           : "rgba(14, 165, 233, ";
 
-      const auraRadius = width * (0.45 + amp * 0.15);
-      const auraGradient = ctx.createRadialGradient(
-        width * 0.5 + camYaw * 30,
-        height * 0.45,
-        10,
-        width * 0.5 + camYaw * 30,
-        height * 0.45,
-        auraRadius
-      );
-      auraGradient.addColorStop(0, auraColor + "0.32)");
-      auraGradient.addColorStop(0.5, auraColor + "0.10)");
-      auraGradient.addColorStop(1, "rgba(5, 11, 20, 0)");
+      bgGrad.addColorStop(0, glowColor + "0.22)");
+      bgGrad.addColorStop(0.5, "#091222");
+      bgGrad.addColorStop(1, "#040812");
 
-      ctx.fillStyle = auraGradient;
+      ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
-      // 3D Perspective Floor Grid
-      const horizonY = height * 0.68;
-      ctx.strokeStyle = "rgba(0, 240, 255, 0.12)";
+      // Subtle cyber horizon lines in background
+      ctx.strokeStyle = "rgba(0, 240, 255, 0.08)";
       ctx.lineWidth = 1;
-
-      // Transverse perspective lines
-      for (let y = horizonY; y < height; y += (y - horizonY + 8) * 0.32) {
+      for (let y = height * 0.65; y < height; y += 24) {
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(width, y);
         ctx.stroke();
       }
 
-      // Converging depth lines
-      const vanishingX = width * 0.5 + camYaw * 40;
-      for (let x = -width * 0.5; x <= width * 1.5; x += 45) {
-        ctx.beginPath();
-        ctx.moveTo(vanishingX, horizonY);
-        ctx.lineTo(x, height);
-        ctx.stroke();
-      }
+      // --- 2. RENDER CENTERED 60-FPS TALKING PORTRAIT ---
+      if (isLoadedRef.current && portraitCanvasRef.current) {
+        const pCanvas = portraitCanvasRef.current;
+        const pw = pCanvas.width;
+        const ph = pCanvas.height;
 
-      // --- 2. 3D FLOATING DEPTH PARTICLES ---
-      ctx.fillStyle = auraColor + "0.8)";
-      for (const p of particlesRef.current) {
-        p.y += p.vy;
-        p.x += p.vx;
-        if (p.y < -300) p.y = 300;
-        if (p.x < -250) p.x = 250;
-        if (p.x > 250) p.x = -250;
+        // Scaling to center Steve's head & chest in the stationary frame
+        const scale = Math.max(width / pw, height / ph) * 0.98;
+        const dw = pw * scale;
+        const dh = ph * scale;
 
-        // 3D perspective projection
-        const fov = 350;
-        const scale = fov / (fov + p.z);
-        const projX = width * 0.5 + (p.x + camYaw * 120) * scale;
-        const projY = height * 0.45 + (p.y + camPitch * 100) * scale;
+        // Continuous Lifelike Head & Chest Micro-Motion (Inside stationary frame)
+        // Head micro-nod:
+        const headDy = Math.sin(time * 2.0) * (status === "listening" ? 3.0 : 1.8);
+        const headDx = Math.cos(time * 1.3) * 1.2;
+        // Torso breathing:
+        const breathDy = Math.sin(time * 1.8) * 1.5;
 
-        ctx.globalAlpha = p.alpha * scale;
-        ctx.beginPath();
-        ctx.arc(projX, projY, Math.max(1, p.size * scale), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1.0;
+        // Center coordinates
+        const cx = (width - dw) * 0.5;
+        const cy = (height - dh) * 0.5 + 4;
 
-      // --- 3. 3D MULTI-BONE ARTICULATED CHARACTER RIG ---
-      if (isLoadedRef.current && frontCanvasRef.current && sideCanvasRef.current) {
-        const frontCanvas = frontCanvasRef.current;
-        const sideCanvas = sideCanvasRef.current;
-        const panelW = frontCanvas.width;
-        const panelH = frontCanvas.height;
+        // JAW & LIP-SYNC WARP:
+        // Lower lip starts at ~31.2% of cropped portrait height, chin extends to ~38%
+        const jawOscillation = isTalking ? Math.sin(time * 28) * amp * 3 : 0;
+        const jawDrop = isTalking
+          ? Math.min(10, Math.max(0, amp * 12 + jawOscillation))
+          : Math.min(3, audioLevel * 8);
 
-        // Continuous 3D Breathing & Idle Sway
-        const breathY = Math.sin(time * 2.2) * 2.5;
-        const breathScale = 1 + Math.sin(time * 2.2) * 0.008;
-        const shoulderSwayX = Math.sin(time * 1.6) * 1.8;
-
-        // 3D Head rotation & gestures
-        let headNod = 0;
-        let headBobX = 0;
-        let headTiltZ = 0;
-
-        if (status === "listening") {
-          // Attentive rhythmic nodding
-          headNod = Math.sin(time * 3.2) * 3.5;
-        } else if (status === "speaking") {
-          // Speech cadence gesture
-          headNod = Math.sin(time * 6.0) * (3 + amp * 6);
-          headBobX = Math.cos(time * 3.0) * (2 + amp * 3);
-          headTiltZ = Math.sin(time * 2.5) * 0.025;
-        } else if (status === "thinking") {
-          // Slight upward reflective tilt
-          headNod = -4;
-          headTiltZ = 0.04;
-        }
-
-        // 3D Lip-Sync & Jaw Articulation
-        const syllableOscillation = status === "speaking" ? Math.sin(time * 28) * amp : 0;
-        const jawDisplacement = Math.max(0, amp * 16 + syllableOscillation * 6);
-
-        // Calculate destination character scale and positioning (zoom on upper-body portrait)
-        const targetH = height * 1.35;
-        const scale = targetH / panelH;
-        const targetW = panelW * scale;
-
-        const charCenterX = width * 0.5 + camYaw * 35 + shoulderSwayX;
-        const charBaseY = height * 0.08 + camPitch * 25;
-
-        // Render helper that blends between Front and Side panels
-        const drawRigSegment = (
-          sy: number,
-          sh: number,
-          destOffsetY: number,
-          destOffsetX: number,
-          extraScaleY = 1,
-          rotZ = 0,
-          pivotX = 0,
-          pivotY = 0
-        ) => {
-          ctx.save();
-          const drawW = targetW;
-          const drawH = sh * scale * extraScaleY;
-          const dx = charCenterX - drawW * 0.5 + destOffsetX;
-          const dy = charBaseY + sy * scale + destOffsetY;
-
-          if (rotZ !== 0) {
-            const px = dx + drawW * pivotX;
-            const py = dy + drawH * pivotY;
-            ctx.translate(px, py);
-            ctx.rotate(rotZ);
-            ctx.translate(-px, -py);
-          }
-
-          // Blend front & side
-          if (poseBlend < 0.98) {
-            ctx.globalAlpha = 1 - poseBlend;
-            ctx.drawImage(frontCanvas, 0, sy, panelW, sh, dx, dy, drawW, drawH);
-          }
-          if (poseBlend > 0.02) {
-            ctx.globalAlpha = poseBlend;
-            ctx.drawImage(sideCanvas, 0, sy, panelW, sh, dx, dy, drawW, drawH);
-          }
-
-          ctx.restore();
-        };
-
-        // BONE 1: Torso, Shoulders & Chest (Breathes and sways)
-        // From neck (y: 28% of panel) to waist/legs (y: 100%)
-        const torsoSy = Math.floor(panelH * 0.28);
-        const torsoSh = panelH - torsoSy;
-        drawRigSegment(
-          torsoSy,
-          torsoSh,
-          breathY,
+        // SLICE 1: Torso / Chest / Shoulders (from y: 36% to 100%)
+        const torsoSy = Math.floor(ph * 0.36);
+        const torsoSh = ph - torsoSy;
+        ctx.drawImage(
+          pCanvas,
           0,
-          breathScale,
-          camYaw * 0.03,
-          0.5,
-          0.2
+          torsoSy,
+          pw,
+          torsoSh,
+          cx,
+          cy + torsoSy * scale + breathDy,
+          dw,
+          torsoSh * scale
         );
 
-        // BONE 2: Upper Head, Eyes & Forehead (Nods, rotates in 3D)
-        // From top of head (y: 0) to below nose (y: 23% of panel)
-        const headSy = 0;
-        const headSh = Math.floor(panelH * 0.225);
-        drawRigSegment(
-          headSy,
-          headSh,
-          breathY * 0.5 + headNod,
-          headBobX,
-          1,
-          camYaw * 0.08 + headTiltZ,
-          0.5,
-          0.8
+        // SLICE 2: Upper Head, Eyes & Nose (from y: 0 to 30.5%)
+        const upperSy = 0;
+        const upperSh = Math.floor(ph * 0.305);
+        ctx.drawImage(
+          pCanvas,
+          0,
+          upperSy,
+          pw,
+          upperSh,
+          cx + headDx,
+          cy + upperSy * scale + headDy,
+          dw,
+          upperSh * scale
         );
 
-        // BONE 3: Lower Jaw, Mouth & Chin (Articulates with Audio Level!)
-        // From upper lip / nose base (y: 22.5%) to chin / collar (y: 29%)
-        const jawSy = Math.floor(panelH * 0.225);
-        const jawSh = Math.floor(panelH * 0.065);
-        const jawExtraScale = 1 + (jawDisplacement / (jawSh * scale)) * 0.8;
-
-        drawRigSegment(
+        // SLICE 3: Lower Lip, Jaw & Chin (from y: 30.5% to 37.5%)
+        // Warped downward by jawDrop when speaking to visibly open mouth!
+        const jawSy = Math.floor(ph * 0.305);
+        const jawSh = Math.floor(ph * 0.07);
+        ctx.drawImage(
+          pCanvas,
+          0,
           jawSy,
+          pw,
           jawSh,
-          breathY * 0.5 + headNod + jawDisplacement,
-          headBobX,
-          jawExtraScale,
-          camYaw * 0.08 + headTiltZ,
-          0.5,
-          0.0
+          cx + headDx,
+          cy + jawSy * scale + headDy + jawDrop,
+          dw,
+          jawSh * scale
         );
 
-        // 3D Dynamic Lip-Sync Mouth Opening Cavity (Renders live mouth aperture)
-        if (jawDisplacement > 1.5) {
+        // REALISTIC INNER-MOUTH / ORAL CAVITY
+        // Rendered in the gap created between upper lip and displaced lower lip
+        if (jawDrop > 1.2) {
           ctx.save();
-          const mouthCenterX = charCenterX + headBobX + (poseBlend > 0.5 ? targetW * 0.02 : 0);
-          const mouthCenterY = charBaseY + panelH * 0.245 * scale + breathY * 0.5 + headNod + jawDisplacement * 0.45;
-          const mouthW = targetW * 0.075 + amp * 4;
-          const mouthH = Math.max(1, jawDisplacement * 0.45);
+          const mouthCenterX = cx + dw * 0.5 + headDx;
+          const mouthCenterY = cy + ph * 0.315 * scale + headDy + jawDrop * 0.45;
+          const mouthW = dw * 0.075;
+          const mouthH = Math.max(1, jawDrop * 0.42);
 
-          ctx.fillStyle = "rgba(10, 10, 14, 0.95)";
+          // Dark oral cavity
+          ctx.fillStyle = "#180d0d";
           ctx.beginPath();
           ctx.ellipse(mouthCenterX, mouthCenterY, mouthW, mouthH, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          // Subtle internal acoustic resonance glow
-          ctx.fillStyle = auraColor + "0.35)";
+          // Subtle upper tooth line
+          if (jawDrop > 2.5) {
+            ctx.fillStyle = "rgba(245, 245, 240, 0.82)";
+            ctx.beginPath();
+            ctx.ellipse(mouthCenterX, mouthCenterY - mouthH * 0.35, mouthW * 0.65, mouthH * 0.35, 0, 0, Math.PI);
+            ctx.fill();
+          }
+
+          // Subtle internal speech resonance glow
+          ctx.fillStyle = glowColor + "0.2)";
           ctx.beginPath();
-          ctx.ellipse(mouthCenterX, mouthCenterY, mouthW * 0.6, mouthH * 0.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(mouthCenterX, mouthCenterY, mouthW * 0.5, mouthH * 0.3, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
 
-        // Natural Human Eye Blinking (Curves over eyelids)
+        // NATURAL EYE BLINKING PATCH
+        // Eyes are located at ~22.5% of portrait height
         if (blink.isBlinking) {
           ctx.save();
-          const blinkHeight = Math.sin(blink.progress * Math.PI) * 5;
-          const eyeY = charBaseY + panelH * 0.185 * scale + breathY * 0.5 + headNod;
-          const leftEyeX = charCenterX + headBobX - targetW * (poseBlend > 0.5 ? 0.01 : 0.065);
-          const rightEyeX = charCenterX + headBobX + targetW * (poseBlend > 0.5 ? 0.09 : 0.065);
-          const eyeW = targetW * 0.045;
+          const eyeY = cy + ph * 0.222 * scale + headDy;
+          const leftEyeX = cx + dw * 0.428 + headDx;
+          const rightEyeX = cx + dw * 0.572 + headDx;
+          const eyeW = dw * 0.048;
+          const blinkH = Math.sin(blink.progress * Math.PI) * 4.5;
 
-          ctx.fillStyle = "#2d231e"; // Natural skin eyelid crease tone
+          ctx.fillStyle = "#3a2c24"; // Natural skin crease shadow tone
           ctx.beginPath();
-          ctx.ellipse(leftEyeX, eyeY, eyeW, Math.max(1, blinkHeight), 0, 0, Math.PI * 2);
+          ctx.ellipse(leftEyeX, eyeY, eyeW, Math.max(1, blinkH), 0, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.beginPath();
-          ctx.ellipse(rightEyeX, eyeY, eyeW, Math.max(1, blinkHeight), 0, 0, Math.PI * 2);
+          ctx.ellipse(rightEyeX, eyeY, eyeW, Math.max(1, blinkH), 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
 
-        // Volumetric Holographic Rim Lighting Silhouette
-        ctx.save();
-        ctx.globalCompositeOperation = "screen";
-        const rimGrad = ctx.createLinearGradient(0, charBaseY, width, charBaseY + targetH);
-        rimGrad.addColorStop(0, auraColor + "0.15)");
-        rimGrad.addColorStop(0.5, "transparent");
-        rimGrad.addColorStop(1, auraColor + "0.22)");
-        ctx.fillStyle = rimGrad;
-        ctx.fillRect(0, 0, width, height);
-        ctx.restore();
+        // Soft bottom gradient vignette for smooth framing
+        const bottomFade = ctx.createLinearGradient(0, height - 45, 0, height);
+        bottomFade.addColorStop(0, "rgba(4, 8, 18, 0)");
+        bottomFade.addColorStop(1, "rgba(4, 8, 18, 0.85)");
+        ctx.fillStyle = bottomFade;
+        ctx.fillRect(0, height - 45, width, 45);
       }
-
-      // --- 4. TELEMETRY SCAN LINES & VIGNETTE ---
-      // Subtle cyber scan lines
-      ctx.fillStyle = "rgba(0, 0, 0, 0.03)";
-      for (let y = 0; y < height; y += 4) {
-        ctx.fillRect(0, y, width, 1.5);
-      }
-
-      // Bottom fade vignette so character grounds into bottom interface cleanly
-      const bottomFade = ctx.createLinearGradient(0, height - 70, 0, height);
-      bottomFade.addColorStop(0, "rgba(5, 11, 20, 0)");
-      bottomFade.addColorStop(1, "rgba(5, 11, 20, 0.95)");
-      ctx.fillStyle = bottomFade;
-      ctx.fillRect(0, height - 70, width, 70);
 
       ctx.restore();
     };
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [status, audioLevel, emotion]);
+  }, [status, audioLevel, emotion, explicitIsSpeaking]);
 
   return (
     <div
       ref={containerRef}
-      onMouseMove={interactive ? handleMouseMove : undefined}
-      onMouseLeave={interactive ? handleMouseLeave : undefined}
-      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none cursor-pointer ${className}`}
-      style={{ perspective: "1000px" }}
+      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none bg-[#050b14] ${className}`}
     >
       <canvas
         ref={canvasRef}
-        className="w-full h-full block object-contain transition-opacity duration-500"
-        style={{
-          opacity: hasLoaded ? 1 : 0,
-        }}
+        className="w-full h-full block object-contain transition-opacity duration-300"
+        style={{ opacity: hasLoaded ? 1 : 0 }}
       />
 
-      {/* Loading Shimmer while Chroma-Keying passes execute */}
       {!hasLoaded && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center space-y-2 bg-[#050b14]/90">
-          <div className="w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
-          <span className="text-[11px] font-mono text-cyan-300">Initializing 3D Character Mesh...</span>
+        <div className="absolute inset-0 flex flex-col items-center justify-center space-y-2 bg-[#050b14]">
+          <div className="w-7 h-7 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
+          <span className="text-[10px] font-mono text-cyan-300">Connecting Steve Video Stream...</span>
         </div>
       )}
     </div>

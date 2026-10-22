@@ -169,29 +169,12 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   // In portrait view, zoom in on Steve's upper body / head
   const isSmall = size === "sm";
 
-  const isThinking = status === "thinking";
   const isSpeaking = status === "speaking";
-
-  // 3D Transform values
-  const transformStyle: React.CSSProperties = {
-    perspective: "1000px",
-    transformStyle: "preserve-3d",
-  };
-
-  // 3D Card rotation
-  const cardTransform = isThinking
-    ? "rotateY(-18deg) rotateX(3deg) scale(1.02)"
-    : isSpeaking
-    ? `translateY(${Math.round(-2 * speakingAmp)}px) scale(${1 + 0.015 * speakingAmp}) rotateY(0deg)`
-    : "rotateY(0deg) rotateX(0deg) scale(1)";
 
   return (
     <div className={`flex flex-col items-center justify-center ${className}`}>
-      {/* 3D Perspective Stage Wrapper */}
-      <div
-        className="relative flex items-center justify-center transition-all duration-700"
-        style={transformStyle}
-      >
+      {/* Stationary Live Camera Stage */}
+      <div className="relative flex items-center justify-center">
         {/* Ambient Acoustic / Neural Halo */}
         <div
           className={`absolute inset-0 rounded-full blur-xl pointer-events-none transition-all duration-700 ${
@@ -199,27 +182,15 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
           }`}
           style={{
             background: `radial-gradient(circle, ${getAuraColor()} 0%, transparent 70%)`,
-            transform: isSpeaking ? `scale(${1.15 + 0.25 * speakingAmp})` : "scale(1)",
+            transform: isSpeaking ? `scale(${1.12 + 0.2 * speakingAmp})` : "scale(1)",
           }}
         />
 
-        {/* Orbiting Synaptic Ring during Thinking State */}
-        {isThinking && (
-          <div
-            className="absolute -inset-3 sm:-inset-4 rounded-full border-2 border-dashed border-purple-400/50 animate-spin pointer-events-none z-20"
-            style={{ animationDuration: "10s" }}
-          />
-        )}
-
-        {/* Main 3D Human Character Card */}
+        {/* Main Stationary Live Video Portrait Card */}
         <div
-          className={`relative overflow-hidden border bg-[#050b14] transition-all duration-500 ease-out select-none shadow-2xl ${
+          className={`relative overflow-hidden border bg-[#050b14] select-none shadow-2xl ${
             cardDimensions[size]
           } ${getBorderColor()}`}
-          style={{
-            transform: cardTransform,
-            transformStyle: "preserve-3d",
-          }}
         >
           {isSmall ? (
             /* Compact Circular Avatar for sm size */
@@ -227,21 +198,21 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
               className="w-full h-full rounded-full overflow-hidden relative bg-cyber-900 flex items-center justify-center border border-cyan-500/40"
               style={{
                 backgroundImage: "url(/steve/steve-character.jpg)",
-                backgroundSize: "360% auto",
-                backgroundPosition: "16.5% 12%",
+                backgroundSize: "480% auto",
+                backgroundPosition: "11% 6%",
                 backgroundRepeat: "no-repeat",
               }}
             >
               <div className="absolute inset-0 bg-cyan-950/20 pointer-events-none" />
             </div>
           ) : (
-            /* True 60-FPS 3D WebGL / Canvas Talking Character Rig (No White Box!) */
+            /* True 60-FPS Live-Video Talking Character Rig */
             <Steve3DCanvas
               status={status}
               audioLevel={speakingAmp}
               emotion={emotion}
+              isSpeaking={isSpeaking}
               className="w-full h-full"
-              interactive={true}
             />
           )}
 
@@ -260,14 +231,6 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
                   />
                 ))}
               </div>
-            </div>
-          )}
-
-          {/* Thinking Neural Indicator Badge */}
-          {isThinking && !isSmall && (
-            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-400/50 backdrop-blur-md">
-              <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-ping" />
-              <span className="text-[9px] font-mono font-bold text-purple-300">3/4 COGNITION</span>
             </div>
           )}
 
