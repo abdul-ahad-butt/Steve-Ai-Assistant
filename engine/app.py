@@ -869,6 +869,8 @@ class WorkspaceWriteRequest(BaseModel):
 
 class WorkspaceExecuteRequest(BaseModel):
     command: str
+    approved: bool = False
+    approval_id: Optional[str] = None
 
 class WorkspaceApprovalResolution(BaseModel):
     approval_id: str
@@ -898,10 +900,11 @@ async def api_workspace_write_file(req: WorkspaceWriteRequest):
 
 @app.post("/v1/workspace/execute")
 async def api_workspace_execute_command(req: WorkspaceExecuteRequest):
-    res = execute_workspace_command_direct(req.command)
+    from tools.workspace import execute_command
+    res = execute_command(req.command, approved=req.approved, approval_id=req.approval_id)
     if res.get("security_violation"):
         return JSONResponse(status_code=403, content=res)
-    return JSONResponse(status_code=200 if res.get("success") else 400, content=res)
+    return JSONResponse(status_code=200 if res.get("success") or res.get("requires_approval") else 400, content=res)
 
 @app.get("/v1/workspace/approvals")
 async def api_workspace_list_approvals():
@@ -981,26 +984,31 @@ class LocalProjectWriteRequest(BaseModel):
 class LocalShellExecRequest(BaseModel):
     command: str
     project_name: Optional[str] = None
-    confirmed: bool = True
+    confirmed: bool = False
 
 @app.post("/api/local/write-project")
 async def api_local_write_project(req: LocalProjectWriteRequest):
     """
-    Writes generated project files directly into ./workspace_projects/<project_name>/
-    with strict path traversal sanitization.
+    Writes generated project files directly into ./workspace/<project_name>/
+    with strict path traversal sanitization and symlink resolution.
     """
     clean_name = "".join(c for c in req.project_name if c.isalnum() or c in ("-", "_")).strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Invalid project_name provided")
 
-    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "workspace_projects", clean_name))
+    workspace_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "workspace"))
+    base_dir = os.path.realpath(os.path.join(workspace_root, clean_name))
+
+    if not (base_dir == workspace_root or base_dir.startswith(workspace_root + os.sep)):
+        raise HTTPException(status_code=403, detail="Path traversal detected in project_name")
+
     os.makedirs(base_dir, exist_ok=True)
 
     written_files = []
     for rel_path, content in req.files.items():
         clean_rel = os.path.normpath(rel_path).lstrip("/\\")
-        dest_path = os.path.abspath(os.path.join(base_dir, clean_rel))
-        if not dest_path.startswith(base_dir):
+        dest_path = os.path.realpath(os.path.join(base_dir, clean_rel))
+        if not (dest_path == base_dir or dest_path.startswith(base_dir + os.sep)):
             continue
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         with open(dest_path, "w", encoding="utf-8") as f:
@@ -1020,7 +1028,8 @@ async def api_local_write_project(req: LocalProjectWriteRequest):
 async def api_local_exec_shell(req: LocalShellExecRequest):
     """
     Executes user-confirmed PowerShell (Windows) or Bash (Linux) commands
-    inside ./workspace_projects/<project_name>/ and streams/returns execution result.
+    inside ./workspace/<project_name>/ and streams/returns execution result.
+    Requires explicit human approval (confirmed=True).
     """
     if not req.confirmed:
         return JSONResponse(
@@ -1028,14 +1037,22 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
             content={"error": "Explicit user confirmation is required to execute local terminal commands."}
         )
 
-    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    work_dir = root_dir
+    workspace_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "workspace"))
+    work_dir = workspace_root
 
     if req.project_name:
         clean_name = "".join(c for c in req.project_name if c.isalnum() or c in ("-", "_")).strip()
-        proj_dir = os.path.abspath(os.path.join(root_dir, "workspace_projects", clean_name))
-        if os.path.isdir(proj_dir):
+        proj_dir = os.path.realpath(os.path.join(workspace_root, clean_name))
+        if os.path.isdir(proj_dir) and (proj_dir == workspace_root or proj_dir.startswith(workspace_root + os.sep)):
             work_dir = proj_dir
+
+    # Guard against destructive commands on host
+    prohibited = ["format ", "rmdir /s /q c:", "del /f /s /q c:", "shutdown", "reboot", "mkfs", ":(){ :|:& };:"]
+    if any(p in req.command.lower() for p in prohibited):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Security alert: Destructive host command is forbidden by Steve policy."}
+        )
 
     is_windows = sys.platform.startswith("win")
     if is_windows:
@@ -1071,11 +1088,13 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
         logger.error(f"[SHELL-EXEC] Failed: {e}")
         return JSONResponse(status_code=500, content={"error": f"Failed to execute command: {str(e)}"})
 
+STEVE_CANONICAL_VOICE_ID = os.getenv("STEVE_CANONICAL_VOICE_ID", "hi-IN-MadhurNeural")
+
 @app.post("/api/voice/synthesize")
 async def voice_synthesize(request: Request):
     """
     Synthesize Steve's Warm Multilingual Baritone Neural Voice (MP3)
-    matching voice-preview.mp3 using Microsoft Edge Neural TTS (hi-IN-MadhurNeural / ur-PK-AsadNeural).
+    matching Steve/voice-preview.mp3 using pinned canonical voice profile (default: hi-IN-MadhurNeural, pitch -1Hz, rate +0%).
     """
     try:
         body = await request.json()
@@ -1083,19 +1102,17 @@ async def voice_synthesize(request: Request):
         body = {}
     text = (body.get("text") or "").strip()
     language = body.get("language", "auto")
+    voice = (body.get("voiceId") or STEVE_CANONICAL_VOICE_ID).strip()
 
     ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Steve", "voice-preview.mp3"))
     if not os.path.isfile(ref_audio_path):
         ref_audio_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "public", "steve", "steve-voice.mp3"))
 
     audio_bytes = b""
-    if text:
-        # Match Steve Signature Multilingual Male voice from voice-preview.mp3
-        # hi-IN-MadhurNeural / ur-PK-AsadNeural (pitch -1Hz, rate +0%)
-        voice = "hi-IN-MadhurNeural"
-        if any("\u0600" <= c <= "\u06FF" for c in text):
-            voice = "ur-PK-AsadNeural"
+    is_fallback = False
+    provider = "local-edge-tts"
 
+    if text:
         try:
             import edge_tts
             import io
@@ -1112,6 +1129,8 @@ async def voice_synthesize(request: Request):
         try:
             with open(ref_audio_path, "rb") as vf:
                 audio_bytes = vf.read()
+                is_fallback = True
+                provider = "local-reference-clone"
         except Exception:
             pass
 
@@ -1121,19 +1140,31 @@ async def voice_synthesize(request: Request):
     import base64
     audio_base64 = base64.b64encode(audio_bytes).decode("utf-8")
 
+    headers = {
+        "X-Voice-Provider": provider,
+        "X-Voice-Id": voice,
+        "X-Voice-Fallback": str(is_fallback).lower()
+    }
+
     accept_header = request.headers.get("accept", "")
     format_query = request.query_params.get("format", "")
     if "audio" in accept_header or format_query == "audio":
         from fastapi.responses import Response
-        return Response(content=audio_bytes, media_type="audio/mpeg")
+        return Response(content=audio_bytes, media_type="audio/mpeg", headers=headers)
 
-    return JSONResponse({
-        "success": True,
-        "audioBase64": audio_base64,
-        "mimeType": "audio/mpeg",
-        "voice": "Steve Signature Multilingual Male (Madhur/Asad Neural)",
-        "language": language,
-    })
+    return JSONResponse(
+        content={
+            "success": True,
+            "audioBase64": audio_base64,
+            "mimeType": "audio/mpeg",
+            "voice": f"Steve Canonical Multilingual Male ({voice})",
+            "provider": provider,
+            "voiceId": voice,
+            "isFallback": is_fallback,
+            "language": language,
+        },
+        headers=headers
+    )
 
 if __name__ == "__main__":
     import uvicorn

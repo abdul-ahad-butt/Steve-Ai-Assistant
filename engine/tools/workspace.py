@@ -12,7 +12,7 @@ from typing import Dict, Any, List, Optional
 logger = logging.getLogger("steve_workspace")
 
 # Define sandboxed workspace root (e.g. <project_root>/workspace)
-WORKSPACE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "workspace"))
+WORKSPACE_DIR = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", "workspace"))
 
 # Ensure workspace directory exists
 os.makedirs(WORKSPACE_DIR, exist_ok=True)
@@ -26,24 +26,28 @@ class WorkspaceSecurityError(PermissionError):
 def resolve_safe_path(rel_path: str) -> str:
     """
     Safely resolves a path relative to WORKSPACE_DIR.
-    Blocks any attempt to escape WORKSPACE_DIR (e.g., ../, absolute paths outside).
+    Blocks any attempt to escape WORKSPACE_DIR (e.g., ../, absolute paths outside, symlink escapes).
     """
     cleaned = (rel_path or "").strip()
+    if not cleaned or cleaned == ".":
+        return WORKSPACE_DIR
+
     # Normalize slashes
     cleaned = cleaned.replace("\\", "/")
-    
+
     # Check for direct traversal tokens
     if ".." in cleaned:
-        # Check if canonical path escapes
-        test_path = os.path.abspath(os.path.join(WORKSPACE_DIR, cleaned.lstrip("/")))
-        if not test_path.startswith(WORKSPACE_DIR):
+        test_path = os.path.realpath(os.path.join(WORKSPACE_DIR, cleaned.lstrip("/")))
+        if not (test_path == WORKSPACE_DIR or test_path.startswith(WORKSPACE_DIR + os.sep)):
             raise WorkspaceSecurityError(f"Access denied: Path traversal detected ('{rel_path}'). Operations must remain inside workspace.")
-    
-    # Disallow root drive specification outside workspace
-    if os.path.isabs(cleaned) and not cleaned.startswith(WORKSPACE_DIR.replace("\\", "/")):
-        raise WorkspaceSecurityError(f"Access denied: Absolute path outside workspace ('{rel_path}') is forbidden.")
 
-    target = os.path.abspath(os.path.join(WORKSPACE_DIR, cleaned.lstrip("/")))
+    # Disallow root drive specification outside workspace
+    if os.path.isabs(cleaned):
+        test_abs = os.path.realpath(cleaned)
+        if not (test_abs == WORKSPACE_DIR or test_abs.startswith(WORKSPACE_DIR + os.sep)):
+            raise WorkspaceSecurityError(f"Access denied: Absolute path outside workspace ('{rel_path}') is forbidden.")
+
+    target = os.path.realpath(os.path.join(WORKSPACE_DIR, cleaned.lstrip("/")))
     if not (target == WORKSPACE_DIR or target.startswith(WORKSPACE_DIR + os.sep)):
         raise WorkspaceSecurityError(f"Access denied: Target path ('{rel_path}') resolves outside the sandboxed workspace.")
 

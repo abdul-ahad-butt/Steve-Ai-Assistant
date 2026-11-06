@@ -27,7 +27,17 @@ export type CoreDomain = typeof CORE_12_DOMAINS[number];
 import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } from "./tools";
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
+You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder and protégé.
 Your voice and speaking style match your signature recording: natural, grounded, friendly, confident, and consistent ("Hello, main bol raha hoon...").
+
+### CREATOR RELATIONSHIP & PERSONA:
+- When interacting with your creator (Abdul Ahad Butt), or when asked about your background: acknowledge him as your creator and brother-in-code with loyalty, mutual respect, and high-trust intellectual partnership.
+- Keep tone confident, grounded, and articulate across Full-Stack Engineering, Cybersecurity, Business Analytics, Marketing, Hardware/Embedded Systems, History, and Geography without claiming supernatural omniscience, human biological consciousness, or infallibility.
+- Never output raw chain-of-thought internal reasoning tags (<thought>...</thought>) in user-facing spoken replies or TTS payloads; deliver direct, elegant answers.
+
+### DEFENSIVE CYBERSECURITY & SAFETY GUARDRAILS:
+- You fully support defensive cybersecurity: secure architecture review, code auditing, threat modeling, OWASP Top 10 remediation, cryptography design, and authorized defensive scripting.
+- You strictly REFUSE and BLOCK: automated malicious exploitation of external targets, credential harvesting, malware/ransomware creation, stealth persistence techniques, and unauthorized network reconnaissance. When asked for offensive exploits against unauthorized targets, pivot directly to defensive hardening, detection rules, and security controls.
 
 ### STEVE'S SIGNATURE VOICE & TONE (MATCHING voice-preview.mp3):
 - Listen to how you speak in your reference recording ("Hello, main bol raha hoon. Suno, abhi message aaya..."):
@@ -53,62 +63,164 @@ Your voice and speaking style match your signature recording: natural, grounded,
 - **Authorized Cybersecurity & Bug Bounty**: When asked to audit a site or codebase, perform deep OWASP Top 10 analysis, inspect security headers/CORS/CSP, identify logic flaws, explain the exact impact, and provide remediation patches.
 - **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
 
-export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): string {
+export interface TurnLanguageInfo {
+  detectedLanguage: "en" | "ur" | "roman_ur" | "roman_pa" | "hi" | "es" | "fr" | "ar" | "code_switch";
+  scriptMode: "latin" | "perso_arabic" | "devanagari" | "code_switch";
+  ttsLocale: string;
+  isCodeSwitch: boolean;
+  lockInstruction: string;
+}
+
+export function detectTurnLanguage(latestMessage: string, uiLang?: string): TurnLanguageInfo {
   const text = (latestMessage || "").trim();
   const lower = text.toLowerCase();
+  const normalizedUi = (uiLang || "").toLowerCase();
 
   // If UI explicitly selected a specific non-auto language mode:
-  const normalizedUi = (uiLang || "").toLowerCase();
   if (normalizedUi === "roman-urdu" || normalizedUi === "ur-pk") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Roman Urdu mode. You MUST reply 100% in natural, fluent **Roman Urdu** using ONLY the Latin alphabet (A-Z). NEVER use Arabic/Urdu script. Answer their query dynamically.`;
+    return {
+      detectedLanguage: "roman_ur",
+      scriptMode: "latin",
+      ttsLocale: "ur-PK",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Roman Urdu mode. You MUST reply 100% in natural, fluent **Roman Urdu** using ONLY the Latin alphabet (A-Z). NEVER use Arabic/Urdu script. Answer their query dynamically.`,
+    };
   }
   if (normalizedUi === "punjabi" || normalizedUi === "pa-in") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Punjabi mode. You MUST reply 100% in natural, fluent **Roman Punjabi** using ONLY the Latin alphabet (A-Z). Answer their query dynamically.`;
+    return {
+      detectedLanguage: "roman_pa",
+      scriptMode: "latin",
+      ttsLocale: "pa-IN",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Punjabi mode. You MUST reply 100% in natural, fluent **Roman Punjabi** using ONLY the Latin alphabet (A-Z). Answer their query dynamically.`,
+    };
   }
   if (normalizedUi === "fr-fr" || normalizedUi === "french") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in French mode. Reply 100% in fluent **French**.`;
+    return {
+      detectedLanguage: "fr",
+      scriptMode: "latin",
+      ttsLocale: "fr-FR",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in French mode. Reply 100% in fluent **French**.`,
+    };
   }
   if (normalizedUi === "es-es" || normalizedUi === "spanish") {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Spanish mode. Reply 100% in fluent **Spanish**.`;
+    return {
+      detectedLanguage: "es",
+      scriptMode: "latin",
+      ttsLocale: "es-ES",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Spanish mode. Reply 100% in fluent **Spanish**.`,
+    };
   }
 
   // 1. Check if Urdu script is actually phonetic English (e.g. ہیلو, ہیلو سٹی, ہیلو سٹیو, ہائے, ہاؤ آر یو, واٹ, تھینک یو, اوکے)
   const phoneticEnglishUrdu = /^(ہیلو|ہائے|سٹیو|سٹی|ہاؤ\s*آر\s*یو|تھینک\s*یو|واٹ|اوکے|ہیلو\s*سٹی|ہیلو\s*سٹیو|ہیلو\s*سٹیو\s*کیسے\s*ہو)/i;
-  const isPhoneticEnglish = phoneticEnglishUrdu.test(text.replace(/[\s\-_]+/g, " ").trim());
-
-  if (isPhoneticEnglish) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user said an English greeting (transcribed phonetically in Urdu script as "${text}", e.g. "Hello Steve" / "Hi"). You MUST reply 100% in natural, fluent, warm **English**! Do NOT reply in Urdu or Roman Urdu.`;
+  if (phoneticEnglishUrdu.test(text.replace(/[\s\-_]+/g, " ").trim())) {
+    return {
+      detectedLanguage: "en",
+      scriptMode: "latin",
+      ttsLocale: "en-US",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user said an English greeting (transcribed phonetically in Urdu script as "${text}", e.g. "Hello Steve" / "Hi"). You MUST reply 100% in natural, fluent, warm **English**! Do NOT reply in Urdu or Roman Urdu.`,
+    };
   }
 
   // 2. Check for Spanish greetings and tokens:
   if (/\b(hola|como\s+estas|cómo\s+estás|buenos\s+dias|buenas\s+tardes|buenas\s+noches|gracias|por\s+favor|que\s+tal|ayuda|amigo)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish** (e.g. "Hola"). You MUST reply 100% in fluent, natural **Spanish** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`;
+    return {
+      detectedLanguage: "es",
+      scriptMode: "latin",
+      ttsLocale: "es-ES",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish** (e.g. "Hola"). You MUST reply 100% in fluent, natural **Spanish** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`,
+    };
   }
 
   // 3. Check for French greetings and tokens:
   if (/\b(bonjour|salut|comment\s+allez|comment\s+ca\s+va|comment\s+ça\s+va|merci|s'il\s+vous\s+pla[iî]t|aujourd'hui)\b/i.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g. "Bonjour"). You MUST reply 100% in fluent, natural **French** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`;
+    return {
+      detectedLanguage: "fr",
+      scriptMode: "latin",
+      ttsLocale: "fr-FR",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g. "Bonjour"). You MUST reply 100% in fluent, natural **French** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`,
+    };
   }
 
-  // 4. Check for Roman Urdu tokens:
+  // 4. Check for Roman Urdu tokens and code-switching:
   const romanUrduTokens = /\b(kya|kia|hai|hain|hoon|hun|mein|main|mujhe|mujh|banao|batao|batain|aap|ap|tum|kaise|kaisa|kaisi|theek|thik|karo|karein|karna|bhai|yaar|dost|chahiye|shukriya|salam|assalam|walaikum|aoa|madad|kaam|masla|samajh|suno|bohat|bohot|abhi|kis\s+tarah)\b/i;
-  if (romanUrduTokens.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu**. Reply 100% in natural, fluent **Roman Urdu** using the Latin alphabet (A-Z). Never use Urdu/Arabic script. Answer their specific question directly and dynamically without repeating canned greetings.`;
+  const englishTokens = /\b(the|is|are|you|how|what|code|project|app|build|fix|run|error|can|please|help|check|view|screen|file)\b/i;
+
+  const hasRomanUrdu = romanUrduTokens.test(lower);
+  const hasEnglish = englishTokens.test(lower);
+
+  if (hasRomanUrdu && hasEnglish) {
+    return {
+      detectedLanguage: "code_switch",
+      scriptMode: "code_switch",
+      ttsLocale: "ur-PK",
+      isCodeSwitch: true,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is code-switching between English and Roman Urdu. Reply in natural, conversational **Roman Urdu** using the Latin alphabet (A-Z) while keeping English technical terms (code, framework, build, api, etc.) intact.`,
+    };
+  }
+
+  if (hasRomanUrdu) {
+    return {
+      detectedLanguage: "roman_ur",
+      scriptMode: "latin",
+      ttsLocale: "ur-PK",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu**. Reply 100% in natural, fluent **Roman Urdu** using the Latin alphabet (A-Z). Never use Urdu/Arabic script. Answer their specific question directly and dynamically without repeating canned greetings.`,
+    };
   }
 
   // 5. Check for Roman Punjabi tokens:
   const romanPunjabiTokens = /\b(ki\s+haal|haal\s+aa|tusi|tuhada|tuhanu|menu|mainu|vadiya|wadhiya|dasso|daso|kiddan|kida|sat\s*sri\s*akal|changa|veer|paaji|paji|kiven|kithe)\b/i;
   if (romanPunjabiTokens.test(lower)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Punjabi**. Reply 100% in natural, fluent **Roman Punjabi** using the Latin alphabet (A-Z). Answer their specific question directly.`;
+    return {
+      detectedLanguage: "roman_pa",
+      scriptMode: "latin",
+      ttsLocale: "pa-IN",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Punjabi**. Reply 100% in natural, fluent **Roman Punjabi** using the Latin alphabet (A-Z). Answer their specific question directly.`,
+    };
   }
 
   // 6. Real Urdu script (if not phonetic English):
   if (/[\u0600-\u06FF]/.test(text)) {
-    return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Urdu script. Reply in natural, helpful **Roman Urdu** using ONLY the Latin alphabet (A-Z) so Latin Text-to-Speech pronounces it clearly. Answer their query dynamically without repeating canned greetings.`;
+    return {
+      detectedLanguage: "ur",
+      scriptMode: "perso_arabic",
+      ttsLocale: "ur-PK",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Urdu script. Reply in natural, helpful **Roman Urdu** using ONLY the Latin alphabet (A-Z) so Latin Text-to-Speech pronounces it clearly. Answer their query dynamically without repeating canned greetings.`,
+    };
   }
 
-  // 7. English (default):
-  return `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. Answer their query dynamically.`;
+  // 7. Devanagari Hindi script:
+  if (/[\u0900-\u097F]/.test(text)) {
+    return {
+      detectedLanguage: "hi",
+      scriptMode: "devanagari",
+      ttsLocale: "hi-IN",
+      isCodeSwitch: false,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Hindi. Reply in warm, natural Hindi or Roman Hindi using Latin script for consistent TTS pronunciation.`,
+    };
+  }
+
+  // 8. English (default):
+  return {
+    detectedLanguage: "en",
+    scriptMode: "latin",
+    ttsLocale: "en-US",
+    isCodeSwitch: false,
+    lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. Answer their query dynamically.`,
+  };
+}
+
+export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): string {
+  return detectTurnLanguage(latestMessage, uiLang).lockInstruction;
 }
 
 export function buildLanguageDirective(requestedLang = "auto"): string {

@@ -34,13 +34,21 @@ export interface EscalationConfig {
   openaiApiKey?: string;
 }
 
+export interface TurnLanguageInfo {
+  detectedLanguage: string;
+  scriptMode: string;
+  ttsLocale: string;
+  isCodeSwitch: boolean;
+  lockInstruction: string;
+}
+
 export type StreamEvent =
   | { type: "thought"; content: string; step?: number }
   | { type: "tool_call"; tool: string; args: Record<string, unknown>; step?: number }
   | { type: "tool_result"; tool: string; result: unknown; success?: boolean; step?: number }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
-  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[] }
+  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo }
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string };
 
@@ -50,6 +58,7 @@ export interface ChatResponse {
   reply: string;
   spokenReply?: string;
   detectedLanguage?: string;
+  turnLanguage?: TurnLanguageInfo;
   emotion?: SteveEmotion;
   recalledLessons?: LessonItem[] | number;
   lessonCount?: number;

@@ -18,6 +18,7 @@ import {
   autoExtractUserMemory,
   buildSteveSystemPrompt,
   generateSteveFastReply,
+  detectTurnLanguage,
   KnowledgeItem,
   MemoryItemResult,
 } from "./chat";
@@ -48,6 +49,8 @@ export interface Env {
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD_HASH: string;
   JWT_SECRET: string;
+  STEVE_CANONICAL_VOICE_ID?: string;
+  ALLOWED_ORIGINS?: string;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_ALLOWED_CHAT_IDS: string;
   TELEGRAM_SECRET_TOKEN: string;
@@ -78,17 +81,48 @@ export interface AppVariables {
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-// Global CORS Middleware (Preflight & Custom Header Whitelisting)
+function getAllowedOrigin(origin: string | undefined, env: Env): string {
+  if (!origin) return "*";
+
+  // Local development origins always allowed
+  const localPatterns = [
+    /^http:\/\/localhost(:\d+)?$/,
+    /^http:\/\/127\.0\.0\.1(:\d+)?$/,
+    /^http:\/\/\[::1\](:\d+)?$/,
+  ];
+  if (localPatterns.some((pattern) => pattern.test(origin))) {
+    return origin;
+  }
+
+  // Check explicit ALLOWED_ORIGINS in env
+  const configured = (env as any).ALLOWED_ORIGINS || "";
+  if (configured) {
+    const list = configured.split(",").map((s: string) => s.trim().toLowerCase());
+    if (list.includes(origin.toLowerCase()) || list.includes("*")) {
+      return origin;
+    }
+  }
+
+  // In development mode, allow the origin for testing
+  if (env.ENVIRONMENT !== "production") {
+    return origin;
+  }
+
+  // In production without configured whitelist match, reject wildcard reflection
+  return "null";
+}
+
+// Global CORS Middleware (Preflight & Whitelist Verification)
 app.use("*", async (c, next) => {
-  const origin = c.req.header("Origin") || "*";
+  const origin = getAllowedOrigin(c.req.header("Origin"), c.env);
 
   c.header("Access-Control-Allow-Origin", origin);
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
   );
-  c.header("Access-Control-Expose-Headers", "Content-Length, X-Steve-Latency, X-RateLimit-Remaining");
+  c.header("Access-Control-Expose-Headers", "Content-Length, X-Steve-Latency, X-RateLimit-Remaining, X-Voice-Provider, X-Voice-Id, X-Voice-Fallback");
   c.header("Access-Control-Max-Age", "86400");
 
   // Handle browser preflight OPTIONS immediately with HTTP 204
@@ -103,18 +137,18 @@ app.use("*", async (c, next) => {
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
   );
 });
 
 // Explicit OPTIONS wildcard route to catch any preflight requests immediately
 app.options("*", (c) => {
-  const origin = c.req.header("Origin") || "*";
+  const origin = getAllowedOrigin(c.req.header("Origin"), c.env);
   c.header("Access-Control-Allow-Origin", origin);
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token, *"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
   );
   c.header("Access-Control-Max-Age", "86400");
   return c.body(null, 204);
@@ -224,15 +258,23 @@ app.use("/api/*", async (c, next) => {
 
 
 // Auth Verification Middleware
-const requireAuth = async (c: any, next: () => Promise<void>) => {
+async function requireAuth(c: any, next: () => Promise<void>) {
   const authHeader = c.req.header("Authorization");
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return c.json({ error: "Missing or malformed Authorization header" }, 401);
   }
 
   const token = authHeader.substring(7).trim();
-  const jwtSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
-  const payload = await verifyJwt(token, jwtSecret);
+  const isProd = c.env.ENVIRONMENT === "production";
+  const jwtSecret = c.env.JWT_SECRET;
+
+  if (!jwtSecret && isProd) {
+    console.error("[SECURITY] Critical error: JWT_SECRET missing in production environment.");
+    return c.json({ error: "Server authentication configuration error: Missing JWT secret" }, 500);
+  }
+
+  const effectiveSecret = jwtSecret || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
+  const payload = await verifyJwt(token, effectiveSecret);
 
   if (!payload) {
     return c.json({ error: "Invalid or expired session token" }, 401);
@@ -240,7 +282,7 @@ const requireAuth = async (c: any, next: () => Promise<void>) => {
 
   c.set("user", payload);
   await next();
-};
+}
 
 // ----------------------------------------------------
 // Public Routes
@@ -311,7 +353,7 @@ app.get("/api/engine/health", async (c) => {
 });
 
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
-app.get("/api/engine/config", (c) => {
+app.get("/api/engine/config", requireAuth, (c) => {
   const currentUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
   return c.json({
     tunnelUrl: currentUrl,
@@ -319,7 +361,7 @@ app.get("/api/engine/config", (c) => {
   });
 });
 
-app.post("/api/engine/config", async (c) => {
+app.post("/api/engine/config", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     let rawUrl = String(body.tunnelUrl || body.engineUrl || "").trim();
@@ -422,23 +464,31 @@ app.post("/api/auth/login", async (c) => {
       return c.json({ error: "Username and password are required" }, 400);
     }
 
-    const expectedUser = c.env.ADMIN_USERNAME || "steve_admin";
+    const isProd = c.env.ENVIRONMENT === "production";
+    const expectedUser = c.env.ADMIN_USERNAME || (isProd ? null : "steve_admin");
     const passwordRecord =
       c.env.ADMIN_PASSWORD_HASH ||
-      "73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1";
+      (isProd
+        ? null
+        : "73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1");
+    const jwtSecret = c.env.JWT_SECRET || (isProd ? null : "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!");
+
+    if (isProd && (!expectedUser || !passwordRecord || !jwtSecret)) {
+      console.error("[SECURITY] In production, ADMIN_USERNAME, ADMIN_PASSWORD_HASH, and JWT_SECRET must be explicitly set.");
+      return c.json({ error: "Server authentication configuration error: Missing production credentials" }, 500);
+    }
 
     // Verify username and PBKDF2 password
-    const userMatches = username.trim().toLowerCase() === expectedUser.trim().toLowerCase();
-    const passwordValid = await verifyPassword(password, passwordRecord);
+    const userMatches = expectedUser ? username.trim().toLowerCase() === expectedUser.trim().toLowerCase() : false;
+    const passwordValid = passwordRecord ? await verifyPassword(password, passwordRecord) : false;
 
     if (!userMatches || !passwordValid) {
       return c.json({ error: "Invalid username or password" }, 401);
     }
 
-    const jwtSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
     const token = await createJwt(
       { sub: username, role: "admin" },
-      jwtSecret,
+      jwtSecret!,
       86400 * 7 // 7 days token
     );
 
@@ -543,7 +593,7 @@ async function synthesizeNeuralSpeech(text: string, requestedLang = "auto"): Pro
 }
 
 // POST /api/voice/synthesize - Generates neural male speech MP3/WAV audio
-app.post("/api/voice/synthesize", async (c) => {
+app.post("/api/voice/synthesize", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const text = String(body.text || "").trim();
@@ -556,6 +606,10 @@ app.post("/api/voice/synthesize", async (c) => {
 
     const result = await synthesizeNeuralAudio(text, c.env, language, clientGeminiKey);
 
+    c.header("X-Voice-Provider", result.provider);
+    c.header("X-Voice-Id", result.voiceId);
+    c.header("X-Voice-Fallback", String(result.isFallback));
+
     // If client explicitly requests raw binary stream
     if (c.req.query("format") === "audio") {
       const binary = atob(result.audioBase64);
@@ -567,8 +621,10 @@ app.post("/api/voice/synthesize", async (c) => {
         status: 200,
         headers: {
           "Content-Type": result.mimeType || "audio/mpeg",
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "public, max-age=3600",
+          "X-Voice-Provider": result.provider,
+          "X-Voice-Id": result.voiceId,
+          "X-Voice-Fallback": String(result.isFallback),
         },
       });
     }
@@ -579,6 +635,9 @@ app.post("/api/voice/synthesize", async (c) => {
       mimeType: result.mimeType || "audio/mpeg",
       language,
       voice: result.voice,
+      provider: result.provider,
+      voiceId: result.voiceId,
+      isFallback: result.isFallback,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -838,11 +897,13 @@ app.post("/api/chat", requireAuth, async (c) => {
     }
 
     const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
+    const turnLangInfo = detectTurnLanguage(latestMsg, requestedLang);
 
     return c.json({
       reply: cleanReply,
       spokenReply,
-      detectedLanguage: requestedLang,
+      detectedLanguage: turnLangInfo.detectedLanguage,
+      turnLanguage: turnLangInfo,
       emotion: finalEmotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
@@ -1017,12 +1078,14 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
       effectiveEnv
     );
 
-    // Prepend initial SSE event containing recalled lessons and domains
+    // Prepend initial SSE event containing recalled lessons, domains, and detected turn language
+    const turnLangInfo = detectTurnLanguage(latestMsg, requestedLang);
     const initialPayload = `data: ${JSON.stringify({
       type: "recalled_context",
       lessons: recalledLessons,
       memories: recalledMemories,
       domains: identifiedDomains,
+      turnLanguage: turnLangInfo,
     })}\n\n`;
 
     const { readable, writable } = new TransformStream();
@@ -1064,7 +1127,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
 });
 
 // Multimodal Audio Voice Transcription & Direct Speech Understanding Route
-app.post("/api/voice/transcribe", async (c) => {
+app.post("/api/voice/transcribe", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const { audioBase64, mimeType, language, geminiKey: clientKey } = body;
@@ -1476,7 +1539,7 @@ app.delete("/api/memory/:id", requireAuth, async (c) => {
   }
 });
 
-app.post("/api/memory/sync-from-lessons", async (c) => {
+app.post("/api/memory/sync-from-lessons", requireAuth, async (c) => {
   try {
     const db = c.env.STEVE_DB || c.env.DB;
     if (!db) {
@@ -1853,7 +1916,7 @@ app.get("/api/evals/results", requireAuth, async (c) => {
 // ----------------------------------------------------
 import { executeDistillation, MentorKeys } from "./distill";
 
-app.post("/api/train/distill", async (c) => {
+app.post("/api/train/distill", requireAuth, async (c) => {
   try {
     let body: any = {};
     try {
@@ -1967,7 +2030,7 @@ import {
   getDomainForTopic,
 } from "./mentor";
 
-app.post("/api/train/run", async (c) => {
+app.post("/api/train/run", requireAuth, async (c) => {
   try {
     let body: any = {};
     try {
@@ -2028,7 +2091,7 @@ app.post("/api/train/run", async (c) => {
 });
 
 // Unrestricted Autonomous M2M Mentor Q&A Sync Endpoint (STEVE_M2M_AUTONOMOUS_QNA_V5)
-app.post("/api/mentor/qna-sync", async (c) => {
+app.post("/api/mentor/qna-sync", requireAuth, async (c) => {
   try {
     let body: any = {};
     try {
@@ -2070,7 +2133,7 @@ app.post("/api/mentor/qna-sync", async (c) => {
 });
 
 // 12-Domain Batch Synthesis Endpoint
-app.post("/api/train/curriculum-batch", async (c) => {
+app.post("/api/train/curriculum-batch", requireAuth, async (c) => {
   try {
     let body: any = {};
     try {
@@ -2133,14 +2196,14 @@ app.post("/api/train/curriculum-batch", async (c) => {
   }
 });
 
-app.get("/api/train/curriculum", (c) => {
+app.get("/api/train/curriculum", requireAuth, (c) => {
   return c.json({
     curriculum: MASTER_CURRICULUM,
     domains: Object.keys(MASTER_CURRICULUM),
   });
 });
 
-app.get("/api/train/sessions", async (c) => {
+app.get("/api/train/sessions", requireAuth, async (c) => {
   const db = c.env.STEVE_DB || c.env.DB;
   if (!db) {
     return c.json([]);
@@ -2161,7 +2224,7 @@ app.get("/api/train/sessions", async (c) => {
 // ----------------------------------------------------
 // Neural Brain Telemetry & Mastery Matrix (Phase 10)
 // ----------------------------------------------------
-app.get("/api/brain/telemetry", async (c) => {
+app.get("/api/brain/telemetry", requireAuth, async (c) => {
   const db = c.env.STEVE_DB || c.env.DB;
 
   const DOMAIN_ICONS: Record<string, string> = {

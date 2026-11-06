@@ -31,6 +31,13 @@ GOOGLE_API_KEY=
 # Get CSE ID from: https://programmablesearchengine.google.com/
 GOOGLE_CSE_ID=
 
+# Phase 1: Canonical Voice Identity Lock
+# Locked to Steve's warm South Asian baritone matching Steve/voice-preview.mp3 across all languages
+STEVE_CANONICAL_VOICE_ID=hi-IN-MadhurNeural
+
+# CORS Allowed Origins (Comma-separated in production, e.g. https://steve.yourdomain.com)
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000
+
 # Alternative Search Providers (Optional swap-ins)
 BRAVE_API_KEY=
 SERPER_API_KEY=

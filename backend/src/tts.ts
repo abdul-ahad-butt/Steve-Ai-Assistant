@@ -5,6 +5,16 @@
  */
 
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+export const DEFAULT_CANONICAL_VOICE_ID = "hi-IN-MadhurNeural";
+
+export interface TTSResult {
+  audioBase64: string;
+  mimeType: string;
+  voice: string;
+  provider: string;
+  voiceId: string;
+  isFallback: boolean;
+}
 
 /**
  * Generates Microsoft Sec-MS-GEC SHA-256 signature for Edge ReadAloud WebSocket authentication.
@@ -91,12 +101,12 @@ export function sanitizeTextForSpeech(text: string): string {
 
 /**
  * Generator A: Microsoft Edge ReadAloud WebSocket with Sec-MS-GEC Authentication.
- * Locks to hi-IN-MadhurNeural / ur-PK-AsadNeural (pitch -1Hz, rate +0%).
+ * Locks Steve to the canonical voice profile (default: hi-IN-MadhurNeural, pitch -1Hz, rate +0%).
  */
 export async function synthesizeEdgeTTS(
   text: string,
-  preferredVoice = "hi-IN-MadhurNeural"
-): Promise<{ audioBase64: string; mimeType: string; voice: string }> {
+  preferredVoice = DEFAULT_CANONICAL_VOICE_ID
+): Promise<TTSResult> {
   const gec = await generateSecMsGec();
   const wsUrl = `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=1-130.0.2849.68`;
 
@@ -121,7 +131,7 @@ export async function synthesizeEdgeTTS(
 
   const audioChunks: Uint8Array[] = [];
 
-  return new Promise<{ audioBase64: string; mimeType: string; voice: string }>((resolve, reject) => {
+  return new Promise<TTSResult>((resolve, reject) => {
     let finished = false;
     const timeout = setTimeout(() => {
       if (finished) return;
@@ -130,7 +140,7 @@ export async function synthesizeEdgeTTS(
         ws.close();
       } catch {}
       if (audioChunks.length > 0) {
-        resolve(packageChunks(audioChunks, preferredVoice));
+        resolve(packageChunks(audioChunks, preferredVoice, "edge-readaloud", false));
       } else {
         reject(new Error("Edge TTS WebSocket timeout after 8000ms"));
       }
@@ -144,7 +154,7 @@ export async function synthesizeEdgeTTS(
         ws.close();
       } catch {}
       if (audioChunks.length > 0) {
-        resolve(packageChunks(audioChunks, preferredVoice));
+        resolve(packageChunks(audioChunks, preferredVoice, "edge-readaloud", false));
       } else {
         reject(new Error("Edge TTS produced empty audio buffer"));
       }
@@ -176,7 +186,7 @@ export async function synthesizeEdgeTTS(
       clearTimeout(timeout);
       finished = true;
       if (audioChunks.length > 0) {
-        resolve(packageChunks(audioChunks, preferredVoice));
+        resolve(packageChunks(audioChunks, preferredVoice, "edge-readaloud", false));
       } else {
         reject(new Error(`Edge TTS WebSocket error: ${JSON.stringify(e)}`));
       }
@@ -218,8 +228,10 @@ export async function synthesizeEdgeTTS(
 
 function packageChunks(
   audioChunks: Uint8Array[],
-  voiceName: string
-): { audioBase64: string; mimeType: string; voice: string } {
+  voiceName: string,
+  provider = "edge-readaloud",
+  isFallback = false
+): TTSResult {
   const totalLen = audioChunks.reduce((acc, c) => acc + c.length, 0);
   const combined = new Uint8Array(totalLen);
   let offset = 0;
@@ -234,19 +246,23 @@ function packageChunks(
   return {
     audioBase64: btoa(binary),
     mimeType: "audio/mpeg",
-    voice: `Steve Signature Male (${voiceName})`,
+    voice: `Steve Canonical Male (${voiceName})`,
+    provider,
+    voiceId: voiceName,
+    isFallback,
   };
 }
 
 /**
  * Generator B: Google Gemini 2.5 Flash Preview TTS / 2.0 Flash Audio Output.
  * Returns 24kHz linear PCM wrapped into valid standard WAV audio.
+ * Enforces pinned male baritone profile ('Orus').
  */
 export async function synthesizeGeminiTTS(
   text: string,
   geminiKey: string,
   preferredVoice = "Orus"
-): Promise<{ audioBase64: string; mimeType: string; voice: string }> {
+): Promise<TTSResult> {
   const endpoints = [
     `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${geminiKey}`,
     `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
@@ -290,7 +306,10 @@ export async function synthesizeGeminiTTS(
             return {
               audioBase64: rawBase64,
               mimeType: mime,
-              voice: `Steve Signature Male (Gemini Neural ${preferredVoice})`,
+              voice: `Steve Pinned Male (Gemini Neural ${preferredVoice})`,
+              provider: "gemini-tts",
+              voiceId: preferredVoice,
+              isFallback: true,
             };
           }
           // Wrap 24kHz raw PCM into standard playable WAV
@@ -298,7 +317,10 @@ export async function synthesizeGeminiTTS(
           return {
             audioBase64: wavBase64,
             mimeType: "audio/wav",
-            voice: `Steve Signature Male (Gemini Neural ${preferredVoice})`,
+            voice: `Steve Pinned Male (Gemini Neural ${preferredVoice})`,
+            provider: "gemini-tts",
+            voiceId: preferredVoice,
+            isFallback: true,
           };
         }
       }
@@ -315,7 +337,7 @@ export async function synthesizeGeminiTTS(
 export async function synthesizeGoogleTTS(
   text: string,
   lang = "hi"
-): Promise<{ audioBase64: string; mimeType: string; voice: string }> {
+): Promise<TTSResult> {
   const sentences = text.match(/[^.!?،؛\n]+[.!?،؛\n]+|[^.!?،؛\n]+$/g) || [text];
   const chunks: string[] = [];
   let cur = "";
@@ -369,51 +391,60 @@ export async function synthesizeGoogleTTS(
   return {
     audioBase64: btoa(binary),
     mimeType: "audio/mpeg",
-    voice: `Steve Signature Male (${lang}-Neural)`,
+    voice: `Steve Pinned Fallback Male (Google-${lang}-Neural)`,
+    provider: "google-translate",
+    voiceId: lang,
+    isFallback: true,
   };
 }
 
 /**
  * Master Server-Side Synthesis Router.
+ * Locks Steve to ONE canonical voice profile across turns, sentences, and languages.
  * Tries local edge-tts engine -> signed Edge ReadAloud WebSocket -> Gemini TTS -> Google TTS.
+ * Explicitly flags when a fallback provider was required with provider metadata.
  */
 export async function synthesizeNeuralAudio(
   text: string,
   env: any,
   language = "auto",
   clientGeminiKey?: string
-): Promise<{ audioBase64: string; mimeType: string; voice: string }> {
+): Promise<TTSResult> {
   const clean = sanitizeTextForSpeech(text);
   if (!clean) {
     throw new Error("Text is empty for voice synthesis");
   }
 
-  // Consistent South Asian male baritone matching voice-preview.mp3
-  let targetVoice = "hi-IN-MadhurNeural";
-  let targetLang = "hi";
-  if (/[\u0600-\u06FF]/.test(clean)) {
-    targetVoice = "ur-PK-AsadNeural";
-    targetLang = "ur";
-  }
+  // Unified Canonical Voice Lock: Default to Madhur baritone matching voice-preview.mp3
+  const canonicalVoiceId = (env.STEVE_CANONICAL_VOICE_ID || DEFAULT_CANONICAL_VOICE_ID).trim();
+  const targetVoice = canonicalVoiceId;
+  const targetLang = "hi"; // Anchored South Asian phoneme cadence
 
-  // 1. Local Python Engine Gateway (if online with edge-tts & voice-preview.mp3)
+  // 1. Local Python Engine Gateway (if online with edge-tts or custom voice clone)
   const engineUrl = env.ENGINE_URL || env.ENGINE_API_URL;
   if (engineUrl && engineUrl.startsWith("http")) {
     try {
       const res = await fetch(`${engineUrl}/api/voice/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean, language }),
+        body: JSON.stringify({ text: clean, language, voiceId: targetVoice }),
       });
       if (res.ok) {
         const ct = res.headers.get("content-type") || "";
+        const providerHeader = res.headers.get("X-Voice-Provider") || "local-engine";
+        const voiceIdHeader = res.headers.get("X-Voice-Id") || targetVoice;
+        const isFallbackHeader = res.headers.get("X-Voice-Fallback") === "true";
+
         if (ct.includes("json")) {
           const data: any = await res.json();
           if (data && data.audioBase64) {
             return {
               audioBase64: data.audioBase64,
               mimeType: data.mimeType || "audio/mpeg",
-              voice: data.voice || "Steve Signature Multilingual Male (Local Engine)",
+              voice: data.voice || `Steve Canonical Male (${data.voiceId || voiceIdHeader})`,
+              provider: data.provider || providerHeader,
+              voiceId: data.voiceId || voiceIdHeader,
+              isFallback: data.isFallback !== undefined ? data.isFallback : isFallbackHeader,
             };
           }
         } else if (ct.includes("audio")) {
@@ -424,14 +455,17 @@ export async function synthesizeNeuralAudio(
           return {
             audioBase64: btoa(binary),
             mimeType: "audio/mpeg",
-            voice: "Steve Signature Multilingual Male (Local Engine Audio)",
+            voice: `Steve Canonical Male (${voiceIdHeader})`,
+            provider: providerHeader,
+            voiceId: voiceIdHeader,
+            isFallback: isFallbackHeader,
           };
         }
       }
     } catch {}
   }
 
-  // 2. Signed Microsoft Edge ReadAloud WebSocket via Sec-MS-GEC
+  // 2. Signed Microsoft Edge ReadAloud WebSocket via Sec-MS-GEC (Primary Cloud Neural TTS)
   try {
     const edgeRes = await synthesizeEdgeTTS(clean, targetVoice);
     if (edgeRes?.audioBase64 && edgeRes.audioBase64.length > 200) {
@@ -441,7 +475,7 @@ export async function synthesizeNeuralAudio(
     console.warn("[TTS] Edge WebSocket synthesis note:", edgeErr);
   }
 
-  // 3. Google Gemini TTS Output (gemini-2.5-flash-preview-tts or 2.0-flash)
+  // 3. Fallback: Google Gemini TTS Output (pinned male baritone 'Orus')
   const geminiKey = (clientGeminiKey || env.GEMINI_API_KEY || env.GOOGLE_API_KEY || "").trim();
   if (geminiKey) {
     try {
@@ -454,6 +488,6 @@ export async function synthesizeNeuralAudio(
     }
   }
 
-  // 4. Fallback Google Translate TTS
+  // 4. Fallback: Google Translate TTS (pinned South Asian cadence, male filter)
   return await synthesizeGoogleTTS(clean, targetLang);
 }

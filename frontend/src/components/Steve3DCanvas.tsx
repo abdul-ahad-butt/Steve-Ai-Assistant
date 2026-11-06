@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState } from "react";
 import type { SteveEmotion } from "../lib/api";
 
 export type CharacterStatus = "idle" | "listening" | "thinking" | "speaking";
+export type AvatarRenderMode = "canvas-reactive" | "live-webrtc-video";
 
 interface Steve3DCanvasProps {
   status: CharacterStatus;
@@ -9,6 +10,8 @@ interface Steve3DCanvasProps {
   emotion?: SteveEmotion;
   className?: string;
   isSpeaking?: boolean;
+  renderMode?: AvatarRenderMode;
+  onToggleRenderMode?: (mode: AvatarRenderMode) => void;
 }
 
 export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
@@ -17,6 +20,8 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
   emotion = "happy",
   className = "",
   isSpeaking: explicitIsSpeaking,
+  renderMode = "canvas-reactive",
+  onToggleRenderMode,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -226,11 +231,28 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         const drawW = pw * scale;
         const drawH = ph * scale;
 
-        // Continuous Lifelike Head & Chest Micro-Motion (Inside stationary frame)
-        const headDy = Math.sin(time * 2.0) * (status === "listening" ? 3.0 : 2.5);
-        const headDx = Math.cos(time * 1.3) * 1.8;
-        const breathDy = Math.sin(time * 1.8) * 2.0;
-        const eyebrowLift = status === "speaking" ? 1.5 : (status === "listening" ? 1.0 : 0);
+        // Visual state transitions:
+        // Listening: attentive posture, subtle head tilt, slight forward posture
+        // Thinking: reflective posture, slight eye shift, subtle lateral drift
+        // Speaking: audio-reactive head micro-nods and jaw/lip articulation
+        // Idle/Interrupted: calm breathing motion
+        let headDx = Math.cos(time * 1.2) * 1.5;
+        let headDy = Math.sin(time * 1.6) * 1.8;
+        let breathDy = Math.sin(time * 1.5) * 1.8;
+        let eyebrowLift = 0;
+
+        if (status === "listening") {
+          headDx = Math.cos(time * 0.8) * 1.2 + 1.8; // subtle head tilt
+          headDy = -2.0 + Math.sin(time * 1.5) * 1.0; // attentive forward posture
+          eyebrowLift = 1.2;
+        } else if (status === "thinking") {
+          headDx = Math.sin(time * 0.9) * 2.2;
+          headDy = 1.0 + Math.sin(time * 1.2) * 1.2;
+          eyebrowLift = -0.8;
+        } else if (status === "speaking" || isTalking) {
+          headDy = Math.sin(time * 3.8) * (2.0 + amp * 3.2); // micro-nods synced to speech
+          eyebrowLift = 1.5;
+        }
 
         // Center coordinates
         const drawX = (width - drawW) * 0.5;
@@ -395,6 +417,19 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
       ref={containerRef}
       className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none bg-[#050b14] ${className}`}
     >
+      {/* Truthful Visual Mode Badge & Adapter Interface */}
+      <div className="absolute top-2 left-2 z-10 flex items-center space-x-1.5">
+        <button
+          type="button"
+          onClick={() => onToggleRenderMode?.(renderMode === "canvas-reactive" ? "live-webrtc-video" : "canvas-reactive")}
+          className="px-2 py-0.5 rounded-full bg-cyber-900/80 hover:bg-cyber-800/90 border border-cyan-500/30 text-[9px] font-mono text-cyan-300 flex items-center space-x-1.5 backdrop-blur-sm transition-all"
+          title="Click to toggle visual mode adapter"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${renderMode === "live-webrtc-video" ? "bg-purple-400" : "bg-cyan-400 animate-pulse"}`} />
+          <span>{renderMode === "live-webrtc-video" ? "LIVE TALKING-HEAD VIDEO (WEBRTC)" : "REACTIVE NEURAL CANVAS (AUDIO-DRIVEN 60FPS)"}</span>
+        </button>
+      </div>
+
       <canvas
         ref={canvasRef}
         className="w-full h-full block object-contain transition-opacity duration-300"

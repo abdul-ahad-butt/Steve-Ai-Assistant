@@ -422,19 +422,21 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       let finalReply = "";
       let finalSpoken = "";
 
-      // 1. Only invoke transcribeVoice if Web Speech API is NOT supported in this browser
+      // 1. Multilingual ASR: When in Auto mode (or if Web Speech didn't capture text), route audio blob through Whisper transcribeVoice
       const hasSpeechApi =
         typeof window !== "undefined" &&
         Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
-      if (!hasSpeechApi && !trimmed && audioData && isOpenRef.current) {
+      if (audioData && isOpenRef.current && (voiceLang === "auto" || !trimmed || !hasSpeechApi)) {
         try {
           const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
-          if (isOpenRef.current && transcribeRes && transcribeRes.reply && !transcribeRes.skipped) {
-            userPromptToDisplay = transcribeRes.transcript || "Voice query";
-            finalReply = transcribeRes.reply;
-            finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
-            answered = true;
+          if (isOpenRef.current && transcribeRes && transcribeRes.transcript && !transcribeRes.skipped) {
+            userPromptToDisplay = transcribeRes.transcript;
+            if (transcribeRes.reply) {
+              finalReply = transcribeRes.reply;
+              finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
+              answered = true;
+            }
           }
         } catch {
           // Handled gracefully without console noise

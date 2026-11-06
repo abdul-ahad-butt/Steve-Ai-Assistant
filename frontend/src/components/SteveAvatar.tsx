@@ -3,6 +3,7 @@ import type { SteveEmotion } from "../lib/api";
 import { Steve3DCanvas } from "./Steve3DCanvas";
 
 export type AvatarStatus = "idle" | "listening" | "thinking" | "speaking";
+export type AvatarRenderMode = "canvas-reactive" | "live-webrtc-video";
 export type { SteveEmotion };
 
 interface SteveAvatarProps {
@@ -13,6 +14,8 @@ interface SteveAvatarProps {
   showMoodPill?: boolean;
   viewMode?: "portrait" | "full";
   audioLevel?: number;
+  renderMode?: AvatarRenderMode;
+  onToggleRenderMode?: (mode: AvatarRenderMode) => void;
 }
 
 export const SteveAvatar: React.FC<SteveAvatarProps> = ({
@@ -23,6 +26,8 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   showMoodPill = false,
   viewMode: _viewMode = "portrait",
   audioLevel = 0,
+  renderMode = "canvas-reactive",
+  onToggleRenderMode,
 }) => {
   const [speechPulse, setSpeechPulse] = useState(0);
 
@@ -198,6 +203,8 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             audioLevel={speakingAmp}
             emotion={emotion}
             isSpeaking={isSpeaking}
+            renderMode={renderMode}
+            onToggleRenderMode={onToggleRenderMode}
             className="w-full h-full"
           />
 

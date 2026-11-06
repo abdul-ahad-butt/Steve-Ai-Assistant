@@ -57,6 +57,52 @@ export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
   return match?.speechLang || "en-US";
 }
 
+export function resolveDynamicSpeechLocale(mode: VoiceLanguage, sampleText = ""): string {
+  if (mode !== "auto") {
+    return getSpeechRecognitionLang(mode);
+  }
+  const hint = detectTextLanguageHint(sampleText);
+  if (hint === "ur" || hint === "roman_ur") return "ur-PK";
+  if (hint === "pa" || hint === "roman_pa") return "pa-IN";
+  if (hint === "hi") return "hi-IN";
+  if (hint === "es") return "es-ES";
+  if (hint === "fr") return "fr-FR";
+  if (hint === "ar") return "ar-SA";
+
+  if (typeof navigator !== "undefined" && navigator.language) {
+    return navigator.language;
+  }
+  return "en-US";
+}
+
+export async function transcribeAudioBlob(
+  audioBlob: Blob,
+  language = "auto"
+): Promise<{ transcript: string; reply?: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean }> {
+  const reader = new FileReader();
+  const base64Promise = new Promise<string>((resolve, reject) => {
+    reader.onloadend = () => {
+      const dataUrl = reader.result as string;
+      const b64 = dataUrl.split(",")[1] || "";
+      resolve(b64);
+    };
+    reader.onerror = reject;
+  });
+  reader.readAsDataURL(audioBlob);
+  const audioBase64 = await base64Promise;
+
+  const token = typeof window !== "undefined" ? localStorage.getItem("steve_auth_token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetchWithRetry("/api/voice/transcribe", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ audioBase64, mimeType: audioBlob.type || "audio/webm", language }),
+  });
+  return await res.json();
+}
+
 /**
  * STRICT filter to eliminate all female voices and guarantee Steve's single male identity.
  */
@@ -212,9 +258,58 @@ export function getSteveMaleVoice(
 
 let activeAudio: HTMLAudioElement | null = null;
 let lipSyncRafId: number | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let sharedAnalyser: AnalyserNode | null = null;
+const connectedElements = new WeakSet<HTMLAudioElement>();
+
+let currentTurnId = 0;
+let activeAbortController: AbortController | null = null;
+const spokenChunkDedupe = new Set<string>();
+
+export function getActiveTurnId(): number {
+  return currentTurnId;
+}
+
+export function beginNewTurn(): number {
+  currentTurnId += 1;
+  spokenChunkDedupe.clear();
+  stopSpeaking();
+  return currentTurnId;
+}
+
+function getWebAudioAnalyser(audioEl: HTMLAudioElement): AnalyserNode | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    if (!sharedAnalyser) {
+      sharedAnalyser = sharedAudioCtx.createAnalyser();
+      sharedAnalyser.fftSize = 256;
+      sharedAnalyser.smoothingTimeConstant = 0.65;
+    }
+    if (!connectedElements.has(audioEl)) {
+      try {
+        const source = sharedAudioCtx.createMediaElementSource(audioEl);
+        source.connect(sharedAnalyser);
+        sharedAnalyser.connect(sharedAudioCtx.destination);
+        connectedElements.add(audioEl);
+      } catch {
+        // Already connected or browser security restriction
+      }
+    }
+    return sharedAnalyser;
+  } catch {
+    return null;
+  }
+}
 
 export function startSyllablePhonemeGenerator() {
-  // Maintained for backward compatibility; lip-sync now driven directly from activeAudio.currentTime
+  // Maintained for backward compatibility; lip-sync now driven directly from activeAudio via Web Audio AnalyserNode
 }
 
 export function stopSyllablePhonemeGenerator() {
@@ -222,6 +317,12 @@ export function stopSyllablePhonemeGenerator() {
 }
 
 export function stopSpeaking() {
+  currentTurnId += 1;
+  spokenChunkDedupe.clear();
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
   if (lipSyncRafId) {
     cancelAnimationFrame(lipSyncRafId);
     lipSyncRafId = null;
@@ -371,9 +472,9 @@ export function convertScriptToRomanIfNeeded(text: string, hasNativeUrduVoice: b
 }
 
 /**
- * Vocalize text using Steve Signature Male Voice via native HTML5 Audio element.
- * Zero AudioContext hardware output rendering prevents collisions with Windows WASAPI mic/cam.
- * Drives 60-FPS lip-sync from audio.currentTime and syllable cadence.
+ * Vocalize text using Steve Canonical Male Voice via native HTML5 Audio element.
+ * Connects to Web Audio API AnalyserNode to drive genuine 60-FPS audio-reactive visemes.
+ * Guaranteed cancellation-safe via monotonic turnId and AbortController.
  */
 export async function speakAsSteve(
   text: string,
@@ -381,9 +482,13 @@ export async function speakAsSteve(
   arg3?: ((v: { audioLevel: number; mouthOpen: number; mouthWide: number }) => void) | (() => void),
   arg4?: (() => void) | string,
   arg5?: (() => void) | SteveEmotion,
-  preferredLangArg?: VoiceLanguage
+  preferredLangArg?: VoiceLanguage,
+  targetTurnId?: number
 ) {
-  stopSpeaking();
+  // If targetTurnId not specified, start a new turn and abort any previous speech
+  const turnId = targetTurnId !== undefined ? targetTurnId : beginNewTurn();
+  activeAbortController = new AbortController();
+  const signal = activeAbortController.signal;
 
   let language = "auto";
   let onViseme: ((v: { audioLevel: number; mouthOpen: number; mouthWide: number }) => void) | undefined;
@@ -436,6 +541,14 @@ export async function speakAsSteve(
     return;
   }
 
+  // Deduplicate spoken chunks within this turn
+  const dedupeKey = `${turnId}:${cleanText.slice(0, 100)}`;
+  if (spokenChunkDedupe.has(dedupeKey)) {
+    onEnd?.();
+    return;
+  }
+  spokenChunkDedupe.add(dedupeKey);
+
   const finish = () => {
     if (lipSyncRafId) cancelAnimationFrame(lipSyncRafId);
     lipSyncRafId = null;
@@ -449,23 +562,70 @@ export async function speakAsSteve(
     onEnd?.();
   };
 
-  const startLipSyncLoop = () => {
+  const startLipSyncLoop = (audioEl: HTMLAudioElement) => {
+    const analyser = getWebAudioAnalyser(audioEl);
+    const freqData = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
+    const timeData = analyser ? new Uint8Array(analyser.fftSize) : null;
+
     const tick = () => {
-      if (!activeAudio || activeAudio.paused || activeAudio.ended) return;
-      const t = activeAudio.currentTime;
-      const duration = Math.max(0.5, activeAudio.duration || cleanText.length * 0.065);
-      const charIdx = Math.min(cleanText.length - 1, Math.floor((t / duration) * cleanText.length));
-      const ch = (cleanText[charIdx] || "a").toLowerCase();
+      if (!activeAudio || activeAudio.paused || activeAudio.ended || signal.aborted || currentTurnId !== turnId) {
+        return;
+      }
 
-      // Natural syllable cadence based on current spoken character + time wave
-      const isPause = /[\s.,!?;:\-]/.test(ch);
-      const isOpenVowel = /[aouآا]/.test(ch);
-      const isWideVowel = /[eiیے]/.test(ch);
-      const syllablePulse = 0.55 + 0.45 * Math.sin(t * 26) * Math.cos(t * 13);
+      let audioLevel = 0;
+      let mouthOpen = 0;
+      let mouthWide = 0;
 
-      const audioLevel = isPause ? 0.08 * syllablePulse : 0.55 + 0.4 * syllablePulse;
-      const mouthOpen = isPause ? 0.05 : (isOpenVowel ? 0.85 : 0.5) * syllablePulse;
-      const mouthWide = isWideVowel ? 0.75 : 0.35;
+      if (analyser && freqData && timeData) {
+        analyser.getByteFrequencyData(freqData);
+        analyser.getByteTimeDomainData(timeData);
+
+        // Low formants: 100-800Hz (bins 1-8 approx)
+        let lowSum = 0;
+        for (let i = 1; i <= 8 && i < freqData.length; i++) {
+          lowSum += freqData[i];
+        }
+        const lowEnergy = lowSum / (8 * 255);
+
+        // Mid formants: 800-2400Hz (bins 9-24 approx)
+        let midSum = 0;
+        for (let i = 9; i <= 24 && i < freqData.length; i++) {
+          midSum += freqData[i];
+        }
+        const midEnergy = midSum / (16 * 255);
+
+        // High formants: 2400-6000Hz (bins 25-64 approx)
+        let highSum = 0;
+        for (let i = 25; i <= 64 && i < freqData.length; i++) {
+          highSum += freqData[i];
+        }
+        const highEnergy = highSum / (40 * 255);
+
+        // RMS Amplitude calculation
+        let sumSquares = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const norm = (timeData[i] - 128) / 128;
+          sumSquares += norm * norm;
+        }
+        const rms = Math.min(1, Math.sqrt(sumSquares / timeData.length) * 3.5);
+
+        audioLevel = Math.max(0, Math.min(1, rms * 0.7 + (lowEnergy + midEnergy) * 0.3));
+        mouthOpen = Math.max(0, Math.min(1, lowEnergy * 1.4 + rms * 0.5));
+        mouthWide = Math.max(0, Math.min(1, midEnergy * 1.2 + highEnergy * 0.6));
+      } else {
+        // Fallback syllable cadence
+        const t = audioEl.currentTime;
+        const duration = Math.max(0.5, audioEl.duration || cleanText.length * 0.065);
+        const charIdx = Math.min(cleanText.length - 1, Math.floor((t / duration) * cleanText.length));
+        const ch = (cleanText[charIdx] || "a").toLowerCase();
+        const isPause = /[\s.,!?;:\-]/.test(ch);
+        const isOpenVowel = /[aouآا]/.test(ch);
+        const isWideVowel = /[eiیے]/.test(ch);
+        const syllablePulse = 0.55 + 0.45 * Math.sin(t * 26) * Math.cos(t * 13);
+        audioLevel = isPause ? 0.05 : 0.55 * syllablePulse;
+        mouthOpen = isPause ? 0.02 : (isOpenVowel ? 0.85 : 0.45) * syllablePulse;
+        mouthWide = isWideVowel ? 0.75 : 0.35;
+      }
 
       const visemeData = { audioLevel, mouthOpen, mouthWide };
       onViseme?.(visemeData);
@@ -497,18 +657,42 @@ export async function speakAsSteve(
       method: "POST",
       headers: reqHeaders,
       body: JSON.stringify({ text: cleanText, language, geminiKey: clientGeminiKey }),
+      signal,
     });
 
+    if (signal.aborted || currentTurnId !== turnId) {
+      finish();
+      return;
+    }
+
     const data = await res.json().catch(() => null);
+
+    if (data?.provider && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("steve:voice-metadata", {
+          detail: {
+            provider: data.provider,
+            voiceId: data.voiceId,
+            isFallback: Boolean(data.isFallback),
+          },
+        })
+      );
+    }
+
     if (!data?.audioBase64) {
-      // Fallback: Steve Reference Voice (/steve/steve-voice.mp3)
+      // Offline fallback: Steve Reference Voice (/steve/steve-voice.mp3)
       try {
         const fallbackAudio = new Audio("/steve/steve-voice.mp3");
         fallbackAudio.volume = 1.0;
         activeAudio = fallbackAudio;
         fallbackAudio.onplay = () => {
+          if (signal.aborted || currentTurnId !== turnId) {
+            fallbackAudio.pause();
+            finish();
+            return;
+          }
           onStart?.();
-          startLipSyncLoop();
+          startLipSyncLoop(fallbackAudio);
         };
         fallbackAudio.onended = finish;
         fallbackAudio.onerror = finish;
@@ -526,16 +710,26 @@ export async function speakAsSteve(
     activeAudio = audio;
 
     audio.onplay = () => {
+      if (signal.aborted || currentTurnId !== turnId) {
+        audio.pause();
+        finish();
+        return;
+      }
       onStart?.();
-      startLipSyncLoop();
+      startLipSyncLoop(audio);
     };
 
     audio.onended = finish;
     audio.onerror = finish;
 
     await audio.play();
-  } catch (err) {
-    console.warn("[VOICE] Native audio playback notice:", err);
+  } catch (err: unknown) {
+    if ((err as any)?.name === "AbortError" || signal.aborted) {
+      // Barge-in or turn cancellation
+      finish();
+      return;
+    }
+    console.warn("[VOICE] Neural audio playback notice:", err);
     finish();
   }
 }
@@ -592,7 +786,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
       if (custom.detail) {
         setVoiceLang(custom.detail);
         if (recognitionRef.current) {
-          recognitionRef.current.lang = custom.detail === "auto" ? "en-US" : custom.detail;
+          recognitionRef.current.lang = resolveDynamicSpeechLocale(custom.detail);
         }
       }
     };
@@ -614,7 +808,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         const recognition = new SpeechRecognition() as SpeechRecognitionInstance;
         recognition.continuous = false;
         recognition.interimResults = true;
-        recognition.lang = voiceLang === "auto" ? "en-US" : voiceLang;
+        recognition.lang = resolveDynamicSpeechLocale(voiceLang);
 
         recognition.onstart = () => {
           setIsListening(true);
@@ -630,6 +824,15 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
             currentTranscript += event.results[i][0].transcript;
           }
           setTranscript(currentTranscript);
+
+          // If in auto mode and non-English text is observed, adjust recognition locale dynamically
+          if (voiceLang === "auto" && currentTranscript.trim().length > 3) {
+            const detectedLocale = resolveDynamicSpeechLocale("auto", currentTranscript);
+            if (recognitionRef.current && recognitionRef.current.lang !== detectedLocale) {
+              recognitionRef.current.lang = detectedLocale;
+            }
+          }
+
           if (onTranscriptReceived) {
             onTranscriptReceived(currentTranscript);
           }
@@ -666,7 +869,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     if (!recognitionRef.current) return;
     try {
       setTranscript("");
-      recognitionRef.current.lang = voiceLang === "auto" ? "en-US" : voiceLang;
+      recognitionRef.current.lang = resolveDynamicSpeechLocale(voiceLang);
       recognitionRef.current.start();
     } catch (e) {
       console.warn("Could not start speech recognition:", e);
