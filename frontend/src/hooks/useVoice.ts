@@ -665,6 +665,11 @@ export async function speakAsSteve(
       return;
     }
 
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.warn(`[VOICE SYNTHESIS] API HTTP ${res.status}:`, errText);
+    }
+
     const data = await res.json().catch(() => null);
 
     if (data?.provider && typeof window !== "undefined") {
@@ -696,7 +701,7 @@ export async function speakAsSteve(
         };
         fallbackAudio.onended = finish;
         fallbackAudio.onerror = finish;
-        await fallbackAudio.play();
+        await fallbackAudio.play().catch(() => finish());
         return;
       } catch {
         finish();
@@ -720,9 +725,15 @@ export async function speakAsSteve(
     };
 
     audio.onended = finish;
-    audio.onerror = finish;
+    audio.onerror = (e) => {
+      console.warn("[VOICE SYNTHESIS] Audio playback error:", e);
+      finish();
+    };
 
-    await audio.play();
+    await audio.play().catch((playErr) => {
+      console.warn("[VOICE SYNTHESIS] Audio play error:", playErr);
+      finish();
+    });
   } catch (err: unknown) {
     if ((err as any)?.name === "AbortError" || signal.aborted) {
       // Barge-in or turn cancellation

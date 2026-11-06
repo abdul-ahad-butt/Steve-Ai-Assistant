@@ -148,8 +148,8 @@ export function detectTurnLanguage(latestMessage: string, uiLang?: string): Turn
     };
   }
 
-  // 4. Check for Roman Urdu tokens and code-switching:
-  const romanUrduTokens = /\b(kya|kia|hai|hain|hoon|hun|mein|main|mujhe|mujh|banao|batao|batain|aap|ap|tum|kaise|kaisa|kaisi|theek|thik|karo|karein|karna|bhai|yaar|dost|chahiye|shukriya|salam|assalam|walaikum|aoa|madad|kaam|masla|samajh|suno|bohat|bohot|abhi|kis\s+tarah)\b/i;
+// 4. Check for Roman Urdu tokens, greetings, and code-switching:
+  const romanUrduTokens = /\b(ass?lam[uo]?|ass?al[a-z]*|salam|slam|walaikum|walikum|alaikum|wsalam|aoa|kya|kia|kaya|kiya|hai|hain|haa|hy|hyn|hoon|hun|hn|hu|ho|mein|main|mn|men|mujhe|mujh|mjhe|mjh|mera|meri|mere|apka|aapka|apki|aapki|tere|teri|tera|banao|batao|batain|batayein|bolo|bolen|sunao|sunayein|aap|ap|tum|tm|tu|kaise|kese|kesay|kaisa|kaisi|theek|thik|thek|teek|tik|karo|karein|karna|krna|kar|kr|raha|rha|rahe|rhe|rahi|rhi|bhai|bhaiya|bro|yaar|yar|dost|chahiye|shukriya|shukria|madad|kaam|kam|masla|samajh|suno|bohat|bohot|bht|abhi|kis\s+tarah|haal|hal|ahwal|kuch|kuchh|kch|acha|achha|theek-thaak|alhamdulillah)\b/i;
   const englishTokens = /\b(the|is|are|you|how|what|code|project|app|build|fix|run|error|can|please|help|check|view|screen|file)\b/i;
 
   const hasRomanUrdu = romanUrduTokens.test(lower);
@@ -161,7 +161,12 @@ export function detectTurnLanguage(latestMessage: string, uiLang?: string): Turn
       scriptMode: "code_switch",
       ttsLocale: "ur-PK",
       isCodeSwitch: true,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is code-switching between English and Roman Urdu. Reply in natural, conversational **Roman Urdu** using the Latin alphabet (A-Z) while keeping English technical terms (code, framework, build, api, etc.) intact.`,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is code-switching between English and Roman Urdu (e.g. "${text.slice(0, 50)}").
+MANDATORY DIRECTIVES:
+1. Reply in natural, conversational **Roman Urdu** using the Latin alphabet (A-Z).
+2. Keep English technical terms (code, framework, build, api, fix, error) intact.
+3. NEVER define, translate, or explain the user's Roman Urdu message in English. Do not act like a dictionary!
+4. Converse directly with Steve's signature warmth and intelligence.`,
     };
   }
 
@@ -171,7 +176,14 @@ export function detectTurnLanguage(latestMessage: string, uiLang?: string): Turn
       scriptMode: "latin",
       ttsLocale: "ur-PK",
       isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu**. Reply 100% in natural, fluent **Roman Urdu** using the Latin alphabet (A-Z). Never use Urdu/Arabic script. Answer their specific question directly and dynamically without repeating canned greetings.`,
+      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu** (e.g. "${text.slice(0, 50)}").
+MANDATORY DIRECTIVES:
+1. You MUST reply 100% in natural, fluent, warm **Roman Urdu** using ONLY the Latin alphabet (A-Z).
+2. NEVER translate, explain, or define what the user's Roman Urdu phrase means in English. DO NOT act like a dictionary or tutor!
+3. NEVER output Arabic/Urdu script characters. Always use Latin alphabet.
+4. Converse directly like Steve in his signature recording:
+   - If greeted with "Asslamu Alaikum kaya haal haa", reply warmly like: "Walaikum Assalam Abdul Ahad bhai! Main bilkul theek-thaak hoon, alhamdulillah. Aap sunayein, aaj kis project pe kaam karna hai?"
+   - For all questions or tasks, converse directly in fluent Roman Urdu.`,
     };
   }
 
@@ -215,7 +227,7 @@ export function detectTurnLanguage(latestMessage: string, uiLang?: string): Turn
     scriptMode: "latin",
     ttsLocale: "en-US",
     isCodeSwitch: false,
-    lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. Answer their query dynamically.`,
+    lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. NEVER act like a dictionary explaining foreign phrases unless explicitly asked "What does X mean?". Answer dynamically.`,
   };
 }
 
@@ -232,10 +244,11 @@ export function buildLanguageDirective(requestedLang = "auto"): string {
    - Reply 100% in natural, fluent **Spanish**.
 4. If the user writes or speaks in French (e.g. "Bonjour"):
    - Reply 100% in natural, fluent **French**.
-5. If the user writes or speaks in Urdu or Punjabi (e.g. "Kya haal hai" or Urdu script):
+5. If the user writes or speaks in Urdu or Punjabi (e.g. "Kya haal hai", "Asslamu Alaikum", or Urdu script):
    - Reply naturally and fluently in **Roman Urdu** or **Roman Punjabi** (using the Latin alphabet A-Z so the Latin neural voice synthesizer pronounces each syllable clearly). NEVER output Arabic/Urdu script characters.
-6. NEVER output canned repetitive robotic greetings—always answer the user's query with intelligence and dynamic context.
-7. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
+6. NEVER define, translate, or explain foreign greetings/phrases in English—converse directly with human warmth.
+7. NEVER output canned repetitive robotic greetings—always answer the user's query with intelligence and dynamic context.
+8. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
 }
 
 export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string, requestedLang = "auto"): string {
@@ -529,7 +542,30 @@ export async function autoExtractUserMemory(
   }
 }
 
-const LOCAL_ENGINE_TIMEOUT_MS = 2000;
+let engineOfflineUntil = 0;
+
+export function isEngineReachable(url?: string): boolean {
+  if (!url || !url.startsWith("http")) return false;
+  const clean = url.replace(/\/+$/, "").toLowerCase();
+  // Cloudflare Workers running in production edge data centers cannot reach local loopback 127.0.0.1 or localhost
+  if (clean.includes("127.0.0.1") || clean.includes("localhost")) {
+    return false;
+  }
+  if (Date.now() < engineOfflineUntil) {
+    return false; // Circuit breaker open: engine was recently unreachable
+  }
+  return true;
+}
+
+export function recordEngineFailure(): void {
+  engineOfflineUntil = Date.now() + 60000; // 60s cooldown
+}
+
+export function recordEngineSuccess(): void {
+  engineOfflineUntil = 0;
+}
+
+const LOCAL_ENGINE_TIMEOUT_MS = 600;
 
 export interface EdgeEnv {
   AI?: any;
@@ -943,13 +979,24 @@ export async function askSteve(
 
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
 
-  // Priority 1: Cloudflare Workers AI Fast Core (@cf/meta/llama-3.3-70b-instruct-fp8-fast)
+  // Priority 1: Google Gemini (gemini-2.5-flash / gemini-2.0-flash) - Ultra low latency (< 600ms) with native Roman Urdu & multilingual fluency
+  if (geminiKey) {
+    try {
+      const geminiRes = await generateGemini(geminiKey, finalMessages, options);
+      if (geminiRes?.text && geminiRes.text.trim()) {
+        return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime, model: "Google Gemini Flash (Multilingual Core)" };
+      }
+    } catch (gErr) {
+      console.warn("[GEMINI] Gemini call error:", gErr);
+    }
+  }
+
+  // Priority 2: Cloudflare Workers AI Fast Core (@cf/meta/llama-3.1-8b-instruct / 70b)
   if (env?.AI) {
     const edgeModels = [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/meta/llama-3.1-8b-instruct",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/google/gemma-3-12b-it",
-      "@cf/google/gemma-7b-it-lora",
     ];
     for (const mId of edgeModels) {
       try {
@@ -967,22 +1014,9 @@ export async function askSteve(
     }
   }
 
-  // Priority 2: Google Gemini (gemini-2.5-flash -> gemini-2.0-flash)
-  if (geminiKey) {
-    try {
-      const geminiRes = await generateGemini(geminiKey, finalMessages, options);
-      if (geminiRes?.text && geminiRes.text.trim()) {
-        return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime, model: "Google Gemini Flash (Multilingual Core)" };
-      }
-    } catch (gErr) {
-      console.warn("[GEMINI] Gemini call error:", gErr);
-    }
-  }
-
-  // Priority 3: Local Gemma-4-12b-it Engine (if configured and reachable)
+  // Priority 3: Local Gemma-4-12b-it Engine (if configured via tunnel and reachable)
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
-  const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
-  if (cleanUrl && !isLikelyLocal) {
+  if (isEngineReachable(cleanUrl)) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), LOCAL_ENGINE_TIMEOUT_MS);
@@ -1000,13 +1034,18 @@ export async function askSteve(
       clearTimeout(timeoutId);
 
       if (res.ok) {
+        recordEngineSuccess();
         const data = (await res.json()) as any;
         const reply = data.reply || data.choices?.[0]?.message?.content;
         if (reply && reply.trim()) {
           return { text: reply.trim(), latencyMs: Date.now() - startTime, usage: data.usage, model: "Gemma-4-12b-it (Local Engine)" };
         }
+      } else {
+        recordEngineFailure();
       }
-    } catch {}
+    } catch {
+      recordEngineFailure();
+    }
   }
 
   // Priority 4: Frontier Escalation (Claude / OpenAI if configured)
@@ -1085,11 +1124,23 @@ export async function askSteveStream(
 
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
 
-  // Priority 1: Cloudflare Workers AI Fast Stream (@cf/meta/llama-3.3-70b-instruct-fp8-fast)
+  // Priority 1: Google Gemini Stream (gemini-2.5-flash / gemini-2.0-flash) - Ultra fast streaming
+  if (geminiKey) {
+    try {
+      const geminiRes = await streamGemini(geminiKey, finalMessages, options.image || (options as any)?.imageBase64);
+      if (geminiRes.response) {
+        return geminiRes.response;
+      }
+    } catch (gErr) {
+      console.warn("[GEMINI] Gemini stream error:", gErr);
+    }
+  }
+
+  // Priority 2: Cloudflare Workers AI Fast Stream (@cf/meta/llama-3.1-8b-instruct / 70b)
   if (env?.AI) {
     for (const mId of [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/meta/llama-3.1-8b-instruct",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "@cf/google/gemma-3-12b-it",
     ]) {
       try {
@@ -1114,22 +1165,9 @@ export async function askSteveStream(
     }
   }
 
-  // Priority 2: Google Gemini Stream (gemini-2.5-flash -> gemini-2.0-flash)
-  if (geminiKey) {
-    try {
-      const geminiRes = await streamGemini(geminiKey, finalMessages, options.image || (options as any)?.imageBase64);
-      if (geminiRes.response) {
-        return geminiRes.response;
-      }
-    } catch (gErr) {
-      console.warn("[GEMINI] Gemini stream error:", gErr);
-    }
-  }
-
-  // Priority 3: Local Gemma-4-12b-it Engine Stream
+  // Priority 3: Local Gemma-4-12b-it Engine Stream (via remote tunnel)
   const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
-  const isLikelyLocal = cleanUrl.includes("127.0.0.1") || cleanUrl.includes("localhost");
-  if (cleanUrl && !isLikelyLocal) {
+  if (isEngineReachable(cleanUrl)) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), LOCAL_ENGINE_TIMEOUT_MS);
@@ -1148,6 +1186,7 @@ export async function askSteveStream(
       clearTimeout(timeoutId);
 
       if (res.ok && res.body) {
+        recordEngineSuccess();
         return new Response(res.body, {
           headers: {
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -1157,8 +1196,12 @@ export async function askSteveStream(
             "Access-Control-Allow-Private-Network": "true",
           },
         });
+      } else {
+        recordEngineFailure();
       }
-    } catch {}
+    } catch {
+      recordEngineFailure();
+    }
   }
 
   // Priority 4: Frontier Escalation Stream (Claude / OpenAI if configured)

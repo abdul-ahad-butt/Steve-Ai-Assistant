@@ -284,6 +284,22 @@ async function requireAuth(c: any, next: () => Promise<void>) {
   await next();
 }
 
+// Optional Auth Middleware: Verifies session token if present, but permits guest / same-origin calls
+async function optionalAuth(c: any, next: () => Promise<void>) {
+  const authHeader = c.req.header("Authorization");
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.substring(7).trim();
+    const effectiveSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
+    try {
+      const payload = await verifyJwt(token, effectiveSecret);
+      if (payload) {
+        c.set("user", payload);
+      }
+    } catch {}
+  }
+  await next();
+}
+
 // ----------------------------------------------------
 // Public Routes
 // ----------------------------------------------------
@@ -593,7 +609,7 @@ async function synthesizeNeuralSpeech(text: string, requestedLang = "auto"): Pro
 }
 
 // POST /api/voice/synthesize - Generates neural male speech MP3/WAV audio
-app.post("/api/voice/synthesize", requireAuth, async (c) => {
+app.post("/api/voice/synthesize", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const text = String(body.text || "").trim();
@@ -737,7 +753,7 @@ async function buildEnhancedSteveDirective(
   };
 }
 
-app.post("/api/chat", requireAuth, async (c) => {
+app.post("/api/chat", optionalAuth, async (c) => {
   try {
     const body = await c.req.json();
     const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig } = body;
@@ -926,7 +942,7 @@ app.post("/api/chat", requireAuth, async (c) => {
 });
 
 // SSE Streaming Route for Real-Time Chain-of-Thought & Token Delivery
-app.post("/api/chat/stream", requireAuth, async (c) => {
+app.post("/api/chat/stream", optionalAuth, async (c) => {
   try {
     const body = await c.req.json();
     const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig } = body;
@@ -1127,7 +1143,7 @@ app.post("/api/chat/stream", requireAuth, async (c) => {
 });
 
 // Multimodal Audio Voice Transcription & Direct Speech Understanding Route
-app.post("/api/voice/transcribe", requireAuth, async (c) => {
+app.post("/api/voice/transcribe", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const { audioBase64, mimeType, language, geminiKey: clientKey } = body;

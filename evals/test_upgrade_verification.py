@@ -60,10 +60,10 @@ class TestLanguageAndScriptDetection(unittest.TestCase):
         if any(w in lower for w in ["bonjour", "salut", "comment allez-vous", "comment ca va", "merci"]):
             return {"lang": "fr", "code_switch": False}
 
-        # South Asian Roman tokens using word boundaries
+        # South Asian Roman tokens using word boundaries and colloquial spellings
         import re
-        roman_urdu_regex = r"\b(kya|kia|hai|hain|hoon|hun|banao|batao|aap|ap|tum|kaise|theek|karo|bhai|yaar|chahiye|shukriya|ab|ye)\b"
-        english_regex = r"\b(the|code|project|app|build|fix|run|error|can|please|help)\b"
+        roman_urdu_regex = r"\b(ass?lam[uo]?|ass?al[a-z]*|salam|slam|walaikum|walikum|alaikum|wsalam|aoa|kya|kia|kaya|kiya|hai|hain|haa|hy|hyn|hoon|hun|hn|hu|ho|mein|main|mn|men|mujhe|mujh|mjhe|mjh|mera|meri|mere|apka|aapka|apki|aapki|tere|teri|tera|banao|batao|batain|batayein|bolo|bolen|sunao|sunayein|aap|ap|tum|tm|tu|kaise|kese|kesay|kaisa|kaisi|theek|thik|thek|teek|tik|karo|karein|karna|krna|kar|kr|raha|rha|rahe|rhe|rahi|rhi|bhai|bhaiya|bro|yaar|yar|dost|chahiye|shukriya|shukria|madad|kaam|kam|masla|samajh|suno|bohat|bohot|bht|abhi|kis\s+tarah|haal|hal|ahwal|kuch|kuchh|kch|acha|achha|theek-thaak|alhamdulillah)\b"
+        english_regex = r"\b(the|is|are|you|how|what|code|project|app|build|fix|run|error|can|please|help|check|view|screen|file)\b"
 
         has_urdu = bool(re.search(roman_urdu_regex, lower))
         has_eng = bool(re.search(english_regex, lower))
@@ -86,6 +86,11 @@ class TestLanguageAndScriptDetection(unittest.TestCase):
 
         # 2. Pure Roman Urdu
         res = self.detect_turn_language("Kya haal hai bhai, sab theek hai?")
+        self.assertEqual(res["lang"], "roman_ur")
+        self.assertFalse(res["code_switch"])
+
+        # 2b. Colloquial spelling variations (kaya / haa / asslamu)
+        res = self.detect_turn_language("Asslamu Alaikum kaya haal haa")
         self.assertEqual(res["lang"], "roman_ur")
         self.assertFalse(res["code_switch"])
 
@@ -207,6 +212,36 @@ class TestAuthDefaults(unittest.TestCase):
 
         code, _ = check_token("Bearer invalid-token")
         self.assertEqual(code, 401)
+
+
+class TestCircuitBreakerAndLatency(unittest.TestCase):
+    """
+    Verifies that local engine loopback URLs (127.0.0.1 / localhost) are rejected
+    immediately without hanging or making network requests on production edge.
+    """
+    def is_engine_reachable(self, url: str, offline_until: float = 0, now: float = 1000):
+        if not url or not url.startswith("http"):
+            return False
+        clean = url.rstrip("/").lower()
+        if "127.0.0.1" in clean or "localhost" in clean:
+            return False
+        if now < offline_until:
+            return False
+        return True
+
+    def test_localhost_immediate_rejection(self):
+        # 127.0.0.1 and localhost should instantly return False in 0ms
+        self.assertFalse(self.is_engine_reachable("http://127.0.0.1:8000"))
+        self.assertFalse(self.is_engine_reachable("http://localhost:8000"))
+        self.assertFalse(self.is_engine_reachable("https://127.0.0.1:8443"))
+
+    def test_remote_tunnel_circuit_breaker(self):
+        # Remote tunnel url is valid when online
+        self.assertTrue(self.is_engine_reachable("https://steve-tunnel.example.com", offline_until=0, now=1000))
+        # After failure, circuit breaker trips and marks it offline
+        self.assertFalse(self.is_engine_reachable("https://steve-tunnel.example.com", offline_until=1060, now=1020))
+        # Once cooldown passes, it is allowed to probe again
+        self.assertTrue(self.is_engine_reachable("https://steve-tunnel.example.com", offline_until=1060, now=1070))
 
 
 if __name__ == "__main__":

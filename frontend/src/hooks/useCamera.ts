@@ -89,6 +89,21 @@ export function useCamera() {
     }
   }, [isActive]);
 
+  // Listen for external requests to yield camera hardware (e.g. when 3D Voice Room opens)
+  useEffect(() => {
+    const handleRelease = () => {
+      if (isActive) {
+        stopCamera();
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("steve:request-camera-release", handleRelease);
+      return () => {
+        window.removeEventListener("steve:request-camera-release", handleRelease);
+      };
+    }
+  }, [isActive, stopCamera]);
+
   const toggleCamera = useCallback(() => {
     if (isActive) {
       stopCamera();

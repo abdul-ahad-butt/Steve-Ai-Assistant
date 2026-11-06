@@ -107,11 +107,24 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
       }
       return;
     }
+
     cameraPendingRef.current = true;
     setCameraPermissionError(null);
+
+    // Yield any background camera locks (e.g. VisionFeed in main chat)
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("steve:request-camera-release"));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 24 },
+          facingMode: "user",
+        },
         audio: false,
       });
       cameraStreamRef.current = stream;
@@ -122,11 +135,13 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         await videoRef.current.play().catch(() => {});
       }
     } catch (err: any) {
-      console.warn("[VOICE ROOM] Camera access error:", err);
-      // Only set error if no active stream exists
+      console.warn("[VOICE ROOM] Camera access note:", err?.name || err);
+      // Only set error if no active stream exists and don't block voice
       if (!cameraStreamRef.current?.active) {
         setIsCameraActive(false);
-        setCameraPermissionError("Camera is busy or permission was declined.");
+        if (err?.name !== "AbortError" && err?.name !== "NotReadableError") {
+          setCameraPermissionError("Camera is busy or permission was declined.");
+        }
       }
     } finally {
       cameraPendingRef.current = false;

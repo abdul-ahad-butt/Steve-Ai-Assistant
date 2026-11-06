@@ -4,6 +4,8 @@
  * matching E:\My Agent (Steve)\Steve\voice-preview.mp3 across ALL languages.
  */
 
+import { isEngineReachable, recordEngineFailure, recordEngineSuccess } from "./chat";
+
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 export const DEFAULT_CANONICAL_VOICE_ID = "hi-IN-MadhurNeural";
 
@@ -87,7 +89,7 @@ export function pcmToWavBase64(pcmBase64: string, sampleRate = 24000): string {
  * Clean spoken text from code blocks, markup, thought tags, and emotion brackets.
  */
 export function sanitizeTextForSpeech(text: string): string {
-  return text
+  let clean = text
     .replace(/^\[EMOTION:\s*\w+\]\s*/gi, "")
     .replace(/\[EMOTION:\s*\w+\]/gi, "")
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
@@ -97,6 +99,18 @@ export function sanitizeTextForSpeech(text: string): string {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+
+  // South Asian phonetic normalization for natural speech cadence
+  clean = clean
+    .replace(/\b(kaya|kiya)\b/gi, "kya")
+    .replace(/\bhaa\b/gi, "hai")
+    .replace(/\bass?lam[uo]?\s+alaikum\b/gi, "Assalamu Alaikum")
+    .replace(/\bwalikum\s+ass?lam[uo]?\b/gi, "Walaikum Assalam")
+    .replace(/\bthek\b/gi, "theek")
+    .replace(/\brha\b/gi, "raha")
+    .replace(/\bkr\b/gi, "kar");
+
+  return clean.trim();
 }
 
 /**
@@ -420,16 +434,22 @@ export async function synthesizeNeuralAudio(
   const targetVoice = canonicalVoiceId;
   const targetLang = "hi"; // Anchored South Asian phoneme cadence
 
-  // 1. Local Python Engine Gateway (if online with edge-tts or custom voice clone)
+  // 1. Local Python Engine Gateway (if online with edge-tts or custom voice clone via tunnel)
   const engineUrl = env.ENGINE_URL || env.ENGINE_API_URL;
-  if (engineUrl && engineUrl.startsWith("http")) {
+  if (isEngineReachable(engineUrl)) {
     try {
-      const res = await fetch(`${engineUrl}/api/voice/synthesize`, {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 600);
+      const res = await fetch(`${engineUrl.replace(/\/+$/, "")}/api/voice/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: clean, language, voiceId: targetVoice }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
+
       if (res.ok) {
+        recordEngineSuccess();
         const ct = res.headers.get("content-type") || "";
         const providerHeader = res.headers.get("X-Voice-Provider") || "local-engine";
         const voiceIdHeader = res.headers.get("X-Voice-Id") || targetVoice;
@@ -461,8 +481,12 @@ export async function synthesizeNeuralAudio(
             isFallback: isFallbackHeader,
           };
         }
+      } else {
+        recordEngineFailure();
       }
-    } catch {}
+    } catch {
+      recordEngineFailure();
+    }
   }
 
   // 2. Signed Microsoft Edge ReadAloud WebSocket via Sec-MS-GEC (Primary Cloud Neural TTS)
