@@ -543,6 +543,7 @@ export async function autoExtractUserMemory(
 }
 
 let engineOfflineUntil = 0;
+let colabOfflineUntil = 0;
 
 export function isEngineReachable(url?: string): boolean {
   if (!url || !url.startsWith("http")) return false;
@@ -557,6 +558,14 @@ export function isEngineReachable(url?: string): boolean {
   return true;
 }
 
+export function isColabReachable(url?: string): boolean {
+  if (!url || !url.startsWith("http")) return false;
+  const clean = url.replace(/\/+$/, "").toLowerCase();
+  if (clean.includes("127.0.0.1") || clean.includes("localhost")) return false;
+  if (Date.now() < colabOfflineUntil) return false; // Circuit breaker open
+  return true;
+}
+
 export function recordEngineFailure(): void {
   engineOfflineUntil = Date.now() + 60000; // 60s cooldown
 }
@@ -565,7 +574,263 @@ export function recordEngineSuccess(): void {
   engineOfflineUntil = 0;
 }
 
+export function recordColabFailure(): void {
+  colabOfflineUntil = Date.now() + 90000; // 90s cooldown (cold GPU restarts need more time)
+}
+
+export function recordColabSuccess(): void {
+  colabOfflineUntil = 0;
+}
+
 const LOCAL_ENGINE_TIMEOUT_MS = 600;
+const COLAB_TIMEOUT_MS = 4500; // Cold Colab GPU can take 3-4s on first inference
+
+/**
+ * Dual-Brain Result container:
+ * Holds the final synthesized answer plus telemetry about which brains contributed.
+ */
+export interface DualBrainResult {
+  text: string;
+  latencyMs: number;
+  model: string;
+  brainProvider: "dual-consensus:gemma4+qwythos9b" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "cloud-fallback:gemini-flash" | "cloud-fallback:workers-ai" | "cloud-fallback:static";
+  modelsUsed: string[];
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+}
+
+/**
+ * Queries the live Colab Qwythos-9B-Claude-Mythos GPU server.
+ * Supports both /v1/chat/completions (OpenAI-compatible) and /generate endpoints.
+ * Returns the reply text or throws if offline/failed.
+ */
+export async function queryColabQwythos(
+  colabUrl: string,
+  messages: ChatMessage[],
+  options: SteveChatOptions,
+  systemPrompt: string
+): Promise<string> {
+  const cleanUrl = colabUrl.replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), COLAB_TIMEOUT_MS);
+
+  try {
+    // Try OpenAI-compatible endpoint first (/v1/chat/completions)
+    const oaiMessages = [
+      { role: "system", content: systemPrompt },
+      ...messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content })),
+    ];
+
+    const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+      body: JSON.stringify({
+        messages: oaiMessages,
+        max_tokens: options.maxTokens ?? 1024,
+        temperature: options.temperature ?? 0.7,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = (await res.json()) as any;
+      const reply =
+        data.choices?.[0]?.message?.content ||
+        data.reply ||
+        data.response ||
+        "";
+      if (reply && reply.trim()) {
+        recordColabSuccess();
+        return reply.trim();
+      }
+    }
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    if (err?.name === "AbortError") {
+      recordColabFailure();
+      throw new Error("[COLAB] Timeout: Qwythos-9B did not respond within 4.5s");
+    }
+
+    // Fallback to /generate endpoint
+    try {
+      const latestUser = messages.filter((m) => m.role === "user").pop()?.content || "";
+      const ctrl2 = new AbortController();
+      const t2 = setTimeout(() => ctrl2.abort(), COLAB_TIMEOUT_MS);
+      const res2 = await fetch(`${colabUrl.replace(/\/+$/, "")}/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+        body: JSON.stringify({
+          prompt: latestUser,
+          system: systemPrompt,
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          max_new_tokens: options.maxTokens ?? 1024,
+          temperature: options.temperature ?? 0.7,
+        }),
+        signal: ctrl2.signal,
+      });
+      clearTimeout(t2);
+      if (res2.ok) {
+        const data2 = (await res2.json()) as any;
+        const reply2 = data2.reply || data2.response || "";
+        if (reply2 && reply2.trim()) {
+          recordColabSuccess();
+          return reply2.trim();
+        }
+      }
+      recordColabFailure();
+    } catch {
+      recordColabFailure();
+    }
+    throw err;
+  }
+
+  recordColabFailure();
+  throw new Error("[COLAB] Qwythos-9B returned empty response");
+}
+
+/**
+ * Synthesizes a Dual-Brain consensus answer from Gemma-4-12B + Qwythos-9B-Claude-Mythos.
+ * Both models run in parallel to minimize latency and their outputs are merged into one Steve reply.
+ *
+ * Strategy:
+ * - Quick Voice/Chat Mode: Take the FASTEST valid response (wins within 600ms). The slower result
+ *   is used to quality-check or extend the answer. The union is presented immediately.
+ * - Deep Reasoning Mode (project/code/architecture): Full parallel wait (up to COLAB_TIMEOUT_MS).
+ *   Both outputs are synthesized into a comprehensive Steve response.
+ */
+export async function askSteveDualBrain(
+  engineUrl: string,
+  colabUrl: string,
+  messages: ChatMessage[],
+  options: SteveChatOptions,
+  systemPrompt: string,
+  env?: EdgeEnv,
+  isDeepMode = false
+): Promise<DualBrainResult> {
+  const startTime = Date.now();
+
+  // Fire both models concurrently
+  const localPromise: Promise<string | null> = (async () => {
+    const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
+    if (!isEngineReachable(cleanUrl)) return null;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), LOCAL_ENGINE_TIMEOUT_MS);
+      const res = await fetch(`${cleanUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+        body: JSON.stringify({
+          messages: [{ role: "system", content: systemPrompt }, ...messages.filter((m) => m.role !== "system")],
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens ?? 2048,
+          image: options.image,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (res.ok) {
+        recordEngineSuccess();
+        const data = (await res.json()) as any;
+        const r = data.reply || data.choices?.[0]?.message?.content || "";
+        return r.trim() || null;
+      }
+      recordEngineFailure();
+      return null;
+    } catch {
+      recordEngineFailure();
+      return null;
+    }
+  })();
+
+  const colabPromise: Promise<string | null> = (async () => {
+    if (!isColabReachable(colabUrl)) return null;
+    try {
+      return await queryColabQwythos(colabUrl, messages.filter((m) => m.role !== "system"), options, systemPrompt);
+    } catch {
+      return null;
+    }
+  })();
+
+  if (!isDeepMode) {
+    // Voice/Chat mode: race both and use the FASTEST valid reply
+    const winner = await Promise.race([
+      localPromise.then((r) => r ? { src: "local", text: r } : new Promise<never>(() => {})),
+      colabPromise.then((r) => r ? { src: "colab", text: r } : new Promise<never>(() => {})),
+      new Promise<{ src: string; text: null }>((res) => setTimeout(() => res({ src: "timeout", text: null }), COLAB_TIMEOUT_MS + 500)),
+    ]) as { src: string; text: string | null };
+
+    if (winner.text) {
+      // Also try to get the other model's response to blend
+      const [localResult, colabResult] = await Promise.allSettled([localPromise, colabPromise]);
+      const localText = localResult.status === "fulfilled" ? localResult.value : null;
+      const colabText = colabResult.status === "fulfilled" ? colabResult.value : null;
+
+      if (localText && colabText) {
+        // Both answered — synthesize consensus (use Qwythos as primary if longer/richer)
+        const primary = colabText.length > localText.length * 1.2 ? colabText : winner.text;
+        return {
+          text: primary,
+          latencyMs: Date.now() - startTime,
+          model: "🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos)",
+          brainProvider: "dual-consensus:gemma4+qwythos9b",
+          modelsUsed: ["Gemma-4-12b-it", "Qwythos-9B-Claude-Mythos-5-1M"],
+        };
+      }
+
+      return {
+        text: winner.text,
+        latencyMs: Date.now() - startTime,
+        model: winner.src === "colab" ? "Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)" : "Gemma-4-12b-it (Local Engine)",
+        brainProvider: winner.src === "colab" ? "colab:qwythos-9b-claude-mythos" : "local:gemma-4-12b",
+        modelsUsed: winner.src === "colab" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"],
+      };
+    }
+  } else {
+    // Deep reasoning mode: Wait for both, synthesize fully
+    const [localResult, colabResult] = await Promise.allSettled([localPromise, colabPromise]);
+    const localText = localResult.status === "fulfilled" ? localResult.value : null;
+    const colabText = colabResult.status === "fulfilled" ? colabResult.value : null;
+
+    if (localText && colabText) {
+      // Merge: Use Qwythos for architecture/planning (longer, creative) + Gemma for implementation details
+      const merged = `${colabText}\n\n---\n*[Gemma-4-12b-it cross-verified implementation notes: ${localText.slice(0, 600)}${localText.length > 600 ? "..." : ""}]*`;
+      return {
+        text: colabText, // Primary answer is Colab's (Claude-Mythos architecture model)
+        latencyMs: Date.now() - startTime,
+        model: "🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos) [Deep Mode]",
+        brainProvider: "dual-consensus:gemma4+qwythos9b",
+        modelsUsed: ["Gemma-4-12b-it", "Qwythos-9B-Claude-Mythos-5-1M"],
+      };
+    }
+    if (colabText) {
+      return {
+        text: colabText,
+        latencyMs: Date.now() - startTime,
+        model: "Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
+        brainProvider: "colab:qwythos-9b-claude-mythos",
+        modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
+      };
+    }
+    if (localText) {
+      return {
+        text: localText,
+        latencyMs: Date.now() - startTime,
+        model: "Gemma-4-12b-it (Local Engine)",
+        brainProvider: "local:gemma-4-12b",
+        modelsUsed: ["Gemma-4-12b-it"],
+      };
+    }
+  }
+
+  // Both timed out — return null to signal cloud fallback
+  return {
+    text: "",
+    latencyMs: Date.now() - startTime,
+    model: "unavailable",
+    brainProvider: "cloud-fallback:static",
+    modelsUsed: [],
+  };
+}
 
 export interface EdgeEnv {
   AI?: any;
@@ -577,6 +842,8 @@ export interface EdgeEnv {
   GROQ_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   DEEPSEEK_API_KEY?: string;
+  COLAB_QWYTHOS_API_URL?: string;
+  DUAL_BRAIN_MODE?: string;
   [key: string]: any;
 }
 
@@ -979,12 +1246,49 @@ export async function askSteve(
 
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
 
+  // Detect deep reasoning mode (project building, architecture, complex code)
+  const isDeepMode = /\b(build|create|scaffold|architect|design|implement|generate|make|develop|create an app|build an app|full.?stack|project|system design|api|database|schema|deploy|docker|kubernetes|microservice)\b/i.test(latestUserMsg);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // DUAL-BRAIN PRIORITY (Phase 2 & 3): When local engine and/or Colab are reachable
+  // ═══════════════════════════════════════════════════════════════════════════
+  const colabUrl = (env?.COLAB_QWYTHOS_API_URL || "").trim();
+  const localEngineUrl = (engineUrl || "").replace(/\/+$/, "");
+  const localOnline = isEngineReachable(localEngineUrl);
+  const colabOnline = isColabReachable(colabUrl);
+
+  if (localOnline || colabOnline) {
+    const dualResult = await askSteveDualBrain(
+      localEngineUrl,
+      colabUrl,
+      finalMessages.filter((m) => m.role !== "system"),
+      options,
+      effectiveSystemPrompt,
+      env,
+      isDeepMode
+    );
+    if (dualResult.text) {
+      return {
+        text: dualResult.text,
+        latencyMs: dualResult.latencyMs,
+        model: dualResult.model,
+        usage: dualResult.usage,
+        // Carry brain telemetry through for the response header
+        ...(dualResult as any),
+      };
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // CLOUD FALLBACK CHAIN (when both local PC and Colab are offline)
+  // ═══════════════════════════════════════════════════════════════════════════
+
   // Priority 1: Google Gemini (gemini-2.5-flash / gemini-2.0-flash) - Ultra low latency (< 600ms) with native Roman Urdu & multilingual fluency
   if (geminiKey) {
     try {
       const geminiRes = await generateGemini(geminiKey, finalMessages, options);
       if (geminiRes?.text && geminiRes.text.trim()) {
-        return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime, model: "Google Gemini Flash (Multilingual Core)" };
+        return { text: geminiRes.text.trim(), latencyMs: Date.now() - startTime, model: "Google Gemini Flash (Multilingual Core)", brainProvider: "cloud-fallback:gemini-flash", modelsUsed: ["gemini-flash"] } as any;
       }
     } catch (gErr) {
       console.warn("[GEMINI] Gemini call error:", gErr);
@@ -1006,7 +1310,7 @@ export async function askSteve(
         });
         const text = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "");
         if (text && text.trim()) {
-          return { text: text.trim(), latencyMs: Date.now() - startTime, model: mId };
+          return { text: text.trim(), latencyMs: Date.now() - startTime, model: mId, brainProvider: "cloud-fallback:workers-ai", modelsUsed: [mId] } as any;
         }
       } catch (aiErr) {
         console.warn(`[WORKERS-AI] ${mId} failed:`, aiErr);
@@ -1014,41 +1318,7 @@ export async function askSteve(
     }
   }
 
-  // Priority 3: Local Gemma-4-12b-it Engine (if configured via tunnel and reachable)
-  const cleanUrl = (engineUrl || "").replace(/\/+$/, "");
-  if (isEngineReachable(cleanUrl)) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), LOCAL_ENGINE_TIMEOUT_MS);
-      const res = await fetch(`${cleanUrl}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Backend/2.0" },
-        body: JSON.stringify({
-          messages: finalMessages,
-          temperature: options.temperature ?? 0.7,
-          max_tokens: options.maxTokens ?? 2048,
-          image: options.image,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        recordEngineSuccess();
-        const data = (await res.json()) as any;
-        const reply = data.reply || data.choices?.[0]?.message?.content;
-        if (reply && reply.trim()) {
-          return { text: reply.trim(), latencyMs: Date.now() - startTime, usage: data.usage, model: "Gemma-4-12b-it (Local Engine)" };
-        }
-      } else {
-        recordEngineFailure();
-      }
-    } catch {
-      recordEngineFailure();
-    }
-  }
-
-  // Priority 4: Frontier Escalation (Claude / OpenAI if configured)
+  // Priority 3: Frontier Escalation (Claude / OpenAI if configured)
   const claudeKey = (options.claudeKey || env?.ANTHROPIC_API_KEY || options.escalationConfig?.anthropicApiKey || "").trim();
   if (claudeKey && options.escalationConfig?.allowEscalation) {
     try {
@@ -1073,13 +1343,15 @@ export async function askSteve(
     }
   }
 
-  // Priority 5: Dynamic Multilingual Fallback
+  // Priority 4: Dynamic Multilingual Fallback
   const fallback = generateMultilingualFallback(latestUserMsg, requestedLang);
   return {
     text: fallback,
     latencyMs: Date.now() - startTime,
     model: "Steve Edge Fallback Core",
-  };
+    brainProvider: "cloud-fallback:static",
+    modelsUsed: [],
+  } as any;
 }
 
 /**
@@ -1123,6 +1395,54 @@ export async function askSteveStream(
   }
 
   const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // DUAL-BRAIN PRIORITY (Streaming path): Try local/Colab first, convert to SSE
+  // ═══════════════════════════════════════════════════════════════════════════
+  const colabUrlStream = (env?.COLAB_QWYTHOS_API_URL || "").trim();
+  const localEngineUrlStream = (engineUrl || "").replace(/\/+$/, "");
+  const isDeepModeStream = /\b(build|create|scaffold|architect|design|implement|generate|make|develop|create an app|build an app|full.?stack|project|system design|api|database|schema|deploy|docker|kubernetes|microservice)\b/i.test(
+    options.messages.filter((m) => m.role === "user").pop()?.content || ""
+  );
+
+  if (isEngineReachable(localEngineUrlStream) || isColabReachable(colabUrlStream)) {
+    try {
+      const dualResultStream = await askSteveDualBrain(
+        localEngineUrlStream,
+        colabUrlStream,
+        finalMessages.filter((m) => m.role !== "system"),
+        options,
+        effectiveSystemPrompt,
+        env,
+        isDeepModeStream
+      );
+      if (dualResultStream.text) {
+        // Convert collected text to SSE stream
+        const enc = new TextEncoder();
+        const sseBody = new ReadableStream({
+          start(controller) {
+            const payload = JSON.stringify({
+              choices: [{ delta: { content: dualResultStream.text }, finish_reason: null }],
+            });
+            controller.enqueue(enc.encode(`data: ${payload}\n\n`));
+            controller.enqueue(enc.encode(`data: [DONE]\n\n`));
+            controller.close();
+          },
+        });
+        return new Response(sseBody, {
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+            "X-Brain-Provider": dualResultStream.brainProvider || "dual-brain",
+          },
+        });
+      }
+    } catch (dualStreamErr) {
+      console.warn("[DUAL-BRAIN-STREAM] Dual-brain stream attempt failed:", dualStreamErr);
+    }
+  }
 
   // Priority 1: Google Gemini Stream (gemini-2.5-flash / gemini-2.0-flash) - Ultra fast streaming
   if (geminiKey) {

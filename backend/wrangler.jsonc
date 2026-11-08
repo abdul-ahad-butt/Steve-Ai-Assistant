@@ -24,7 +24,9 @@
     "JWT_SECRET": "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!",
     "TELEGRAM_BOT_TOKEN": "",
     "TELEGRAM_ALLOWED_CHAT_IDS": "",
-    "TELEGRAM_SECRET_TOKEN": "steve_webhook_guard_token_2026"
+    "TELEGRAM_SECRET_TOKEN": "steve_webhook_guard_token_2026",
+    "COLAB_QWYTHOS_API_URL": "https://supplemental-admit-rough-downloads.trycloudflare.com",
+    "DUAL_BRAIN_MODE": "consensus"
   },
   "unsafe": {
     "bindings": [

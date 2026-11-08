@@ -73,6 +73,9 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   API?: any;
+  // Phase 7 Dual-Brain Colab Architecture
+  COLAB_QWYTHOS_API_URL?: string;
+  DUAL_BRAIN_MODE?: string;
 }
 
 export interface AppVariables {
@@ -200,6 +203,29 @@ app.use("*", async (c, next) => {
       }
     } catch {
       // D1 lookup non-fatal if table not initialized
+    }
+  }
+
+  // Load Colab URL from KV/D1 at runtime (Phase 7 Dual-Brain)
+  if (!c.env.COLAB_QWYTHOS_API_URL && c.env.KV_MEMORY) {
+    try {
+      const storedColab = await c.env.KV_MEMORY.get("STEVE_COLAB_URL");
+      if (storedColab && typeof storedColab === "string" && storedColab.trim()) {
+        c.env.COLAB_QWYTHOS_API_URL = storedColab.trim();
+      }
+    } catch {
+      // KV lookup non-fatal
+    }
+  } else if (!c.env.COLAB_QWYTHOS_API_URL && c.env.DB) {
+    try {
+      const colabRow: any = await c.env.DB.prepare(
+        "SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1"
+      ).first();
+      if (colabRow?.value) {
+        c.env.COLAB_QWYTHOS_API_URL = String(colabRow.value).trim();
+      }
+    } catch {
+      // D1 lookup non-fatal
     }
   }
 
@@ -371,15 +397,45 @@ app.get("/api/engine/health", async (c) => {
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
 app.get("/api/engine/config", requireAuth, (c) => {
   const currentUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const colabUrl = c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com";
   return c.json({
     tunnelUrl: currentUrl,
     isCustomTunnel: Boolean(activeTunnelUrl),
+    colabApiUrl: colabUrl,
+    dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
 });
 
 app.post("/api/engine/config", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
+
+    // Handle Colab URL update (Phase 7 Dual-Brain)
+    if (body.colabApiUrl !== undefined) {
+      let rawColabUrl = String(body.colabApiUrl || "").trim();
+      if (rawColabUrl) {
+        if (!/^https?:\/\//i.test(rawColabUrl)) rawColabUrl = `https://${rawColabUrl}`;
+        try {
+          const parsedColab = new URL(rawColabUrl);
+          const cleanColabUrl = `${parsedColab.protocol}//${parsedColab.host}${parsedColab.pathname === "/" ? "" : parsedColab.pathname}`.replace(/\/+$/, "");
+          c.env.COLAB_QWYTHOS_API_URL = cleanColabUrl;
+          if (c.env.KV_MEMORY) {
+            try { await c.env.KV_MEMORY.put("STEVE_COLAB_URL", cleanColabUrl); } catch {}
+          }
+          const dbColab = c.env.DB || (c.env as any).STEVE_DB;
+          if (dbColab) {
+            try {
+              await dbColab.prepare("CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
+              await dbColab.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_COLAB_URL', ?, CURRENT_TIMESTAMP)").bind(cleanColabUrl).run();
+            } catch {}
+          }
+          return c.json({ success: true, message: "Colab Brain URL updated", colabApiUrl: cleanColabUrl });
+        } catch {
+          return c.json({ error: "Invalid Colab URL format" }, 400);
+        }
+      }
+    }
+
     let rawUrl = String(body.tunnelUrl || body.engineUrl || "").trim();
 
     if (!rawUrl) {
@@ -879,6 +935,8 @@ app.post("/api/chat", optionalAuth, async (c) => {
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
+      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
@@ -899,7 +957,10 @@ app.post("/api/chat", optionalAuth, async (c) => {
       effectiveEnv
     );
 
+    const brainProvider = (result as any).brainProvider || "cloud-fallback:gemini-flash";
+    const modelsUsed = (result as any).modelsUsed || [];
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
+    c.header("X-Brain-Provider", brainProvider);
 
     const { emotion: parsedEmotion, cleanReply } = parseEmotionFromReply(result.text);
     const finalEmotion = parsedEmotion || detectedEmotion || "happy";
@@ -924,6 +985,8 @@ app.post("/api/chat", optionalAuth, async (c) => {
       latencyMs: result.latencyMs,
       usage: result.usage,
       model: (result as any).model || "Steve Multilingual Core (Gemini / Workers AI)",
+      brainProvider,
+      modelsUsed,
       m2mTensor: (result as any).m2mTensor || null,
       recalledMemories: recalledMemories.length,
       lessonCount: recalledLessons.length,
@@ -1074,6 +1137,8 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
+      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
     const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
@@ -1096,12 +1161,14 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
 
     // Prepend initial SSE event containing recalled lessons, domains, and detected turn language
     const turnLangInfo = detectTurnLanguage(latestMsg, requestedLang);
+    const brainProvider = streamRes.headers.get("X-Brain-Provider") || "cloud-fallback:gemini-flash";
     const initialPayload = `data: ${JSON.stringify({
       type: "recalled_context",
       lessons: recalledLessons,
       memories: recalledMemories,
       domains: identifiedDomains,
       turnLanguage: turnLangInfo,
+      brainProvider,
     })}\n\n`;
 
     const { readable, writable } = new TransformStream();
@@ -1134,6 +1201,7 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
         "Connection": "keep-alive",
         "Access-Control-Allow-Origin": "*",
         "X-Recalled-Lessons-Count": String(recalledLessons.length),
+        "X-Brain-Provider": brainProvider,
       },
     });
   } catch (err: unknown) {

@@ -30,6 +30,8 @@ logging.basicConfig(
 logger = logging.getLogger("steve_engine")
 
 START_TIME = time.time()
+COLAB_QWYTHOS_API_URL = os.getenv("COLAB_QWYTHOS_API_URL", "https://supplemental-admit-rough-downloads.trycloudflare.com")
+DUAL_BRAIN_MODE = os.getenv("DUAL_BRAIN_MODE", "consensus")
 
 app = FastAPI(
     title="Steve Model Engine (Gemma-4-12b-it 17GB)",
@@ -686,7 +688,9 @@ def health_check():
         "status": "healthy",
         "model": "Gemma-4-12b-it (17GB)",
         "backend": LOADED_BACKEND,
-        "uptime_seconds": round(uptime, 2)
+        "uptime_seconds": round(uptime, 2),
+        "colab_api_url": COLAB_QWYTHOS_API_URL,
+        "dual_brain_mode": DUAL_BRAIN_MODE
     }
 
 @app.get("/v1/models")
@@ -717,6 +721,33 @@ def api_engine_health():
         "vault_entries": vault_entries,
         "uptime_seconds": round(uptime, 2),
         "timestamp": time.time(),
+        "colab_api_url": COLAB_QWYTHOS_API_URL,
+        "dual_brain_mode": DUAL_BRAIN_MODE
+    }
+
+class ColabConfigRequest(BaseModel):
+    colabApiUrl: Optional[str] = None
+    dualBrainMode: Optional[str] = None
+
+@app.get("/api/colab/config")
+def get_colab_config():
+    global COLAB_QWYTHOS_API_URL, DUAL_BRAIN_MODE
+    return {
+        "colabApiUrl": COLAB_QWYTHOS_API_URL,
+        "dualBrainMode": DUAL_BRAIN_MODE
+    }
+
+@app.post("/api/colab/config")
+def set_colab_config(req: ColabConfigRequest):
+    global COLAB_QWYTHOS_API_URL, DUAL_BRAIN_MODE
+    if req.colabApiUrl:
+        COLAB_QWYTHOS_API_URL = req.colabApiUrl.strip().rstrip("/")
+    if req.dualBrainMode:
+        DUAL_BRAIN_MODE = req.dualBrainMode.strip()
+    return {
+        "status": "updated",
+        "colabApiUrl": COLAB_QWYTHOS_API_URL,
+        "dualBrainMode": DUAL_BRAIN_MODE
     }
 
 class QnAIngestRequest(BaseModel):

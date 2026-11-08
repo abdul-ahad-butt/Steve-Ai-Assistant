@@ -48,7 +48,7 @@ export type StreamEvent =
   | { type: "tool_result"; tool: string; result: unknown; success?: boolean; step?: number }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
-  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo }
+  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; brainProvider?: string }
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string };
 
@@ -65,6 +65,8 @@ export interface ChatResponse {
   recalledMemories?: number;
   latencyMs: number;
   model: string;
+  brainProvider?: string;
+  modelsUsed?: string[];
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;
@@ -102,6 +104,8 @@ export interface EngineConfigResponse {
   message?: string;
   tunnelUrl: string;
   isCustomTunnel?: boolean;
+  colabApiUrl?: string;
+  dualBrainMode?: string;
   health?: {
     online: boolean;
     latencyMs?: number;
@@ -397,8 +401,8 @@ export const api = {
     }
   },
 
-  async getEngineConfig(): Promise<{ tunnelUrl: string; isCustomTunnel?: boolean }> {
-    return this.request<{ tunnelUrl: string; isCustomTunnel?: boolean }>("/api/engine/config", {
+  async getEngineConfig(): Promise<{ tunnelUrl: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }> {
+    return this.request<{ tunnelUrl: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }>("/api/engine/config", {
       method: "GET",
     });
   },
@@ -407,6 +411,13 @@ export const api = {
     return this.request<EngineConfigResponse>("/api/engine/config", {
       method: "POST",
       body: JSON.stringify({ tunnelUrl }),
+    });
+  },
+
+  async updateColabUrl(colabApiUrl: string): Promise<EngineConfigResponse> {
+    return this.request<EngineConfigResponse>("/api/engine/config", {
+      method: "POST",
+      body: JSON.stringify({ colabApiUrl }),
     });
   },
 

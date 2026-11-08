@@ -39,3 +39,8 @@ ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 ALLOW_FRONTIER_ESCALATION=false
 
+# Phase 7: Dual-Brain Cooperative Architecture (Colab GPU + Local Engine)
+# Cloudflare Tunnel URL to Google Colab running empero-ai/Qwythos-9B-Claude-Mythos-5-1M
+COLAB_QWYTHOS_API_URL=https://supplemental-admit-rough-downloads.trycloudflare.com
+DUAL_BRAIN_MODE=consensus
+

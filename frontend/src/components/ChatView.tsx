@@ -58,6 +58,8 @@ interface DisplayMessage extends ChatMessage {
   recalledLessons?: any[];
   recalledMemories?: any[];
   domains?: string[];
+  brainProvider?: string;
+  modelsUsed?: string[];
 }
 
 // Helper: Split raw content into <thought>, final response, and extracted [EMOTION: <state>]
@@ -579,6 +581,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         recalledLessons: event.lessons || [],
                         recalledMemories: event.memories || [],
                         domains: event.domains || [],
+                        brainProvider: (event as any).brainProvider || msg.brainProvider,
                       }
                     : msg
                 )
@@ -1532,6 +1535,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   ) : null}
                 </div>
+
+                {/* Dual-Brain Inference Telemetry Badge */}
+                {isSteve && !msg.isStreaming && (
+                  <div className="mt-2 flex items-center space-x-2">
+                    {msg.brainProvider?.includes("consensus") ? (
+                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-cyan-950/90 to-purple-950/90 border border-cyan-400/60 text-cyan-200 shadow-glow-cyan">
+                        <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                        <span>🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos)</span>
+                      </span>
+                    ) : msg.brainProvider?.includes("colab") ? (
+                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-950/80 border border-purple-500/50 text-purple-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
+                        <span>🧠 Colab GPU (Qwythos-9B-Mythos)</span>
+                      </span>
+                    ) : msg.brainProvider?.includes("local") ? (
+                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/50 text-emerald-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        <span>🧠 Local Engine (Gemma-4-12B)</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyber-900 border border-cyber-border text-slate-400">
+                        <span>☁️ Cloud Fallback (Gemini Flash)</span>
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Recalled D1 Memories & Lessons Chip for Steve */}
                 {isSteve && !msg.isStreaming && (

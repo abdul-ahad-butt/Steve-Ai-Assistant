@@ -39,6 +39,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
   systemPrompt,
 }) => {
   const [callStatus, setCallStatus] = useState<CallStatus>("listening");
+  const [lastBrainProvider, setLastBrainProvider] = useState<string>("consensus");
   const [isMuted, setIsMuted] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [lastUserSpeech, setLastUserSpeech] = useState("");
@@ -491,6 +492,9 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
             finalSpoken = response.spokenReply || finalReply;
             answered = true;
+            if (response.brainProvider) {
+              setLastBrainProvider(response.brainProvider);
+            }
           }
         } catch (chatErr) {
           console.error("[VOICE ROOM] Chat fallback error:", chatErr);
@@ -835,6 +839,21 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
                   Duplex Co-Presence
                 </span>
+                {lastBrainProvider.includes("consensus") ? (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1 shadow-glow-cyan">
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                    <span>🧠 DUAL CONSENSUS</span>
+                  </span>
+                ) : lastBrainProvider.includes("colab") ? (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-500/40 text-purple-300 flex items-center space-x-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
+                    <span>🧠 COLAB QWYTHOS</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1">
+                    <span>☁️ CLOUD CORE</span>
+                  </span>
+                )}
                 {isCameraActive && (
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1">
                     <Eye className="w-3 h-3 text-cyan-400 animate-pulse" />

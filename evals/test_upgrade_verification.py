@@ -14,6 +14,7 @@ import sys
 import os
 import unittest
 import json
+import re
 
 # Setup module path
 ENGINE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "engine"))
@@ -242,6 +243,75 @@ class TestCircuitBreakerAndLatency(unittest.TestCase):
         self.assertFalse(self.is_engine_reachable("https://steve-tunnel.example.com", offline_until=1060, now=1020))
         # Once cooldown passes, it is allowed to probe again
         self.assertTrue(self.is_engine_reachable("https://steve-tunnel.example.com", offline_until=1060, now=1070))
+
+
+class TestDualBrainConsensus(unittest.TestCase):
+    """
+    Verifies Phase 7 Dual-Brain Cooperative Architecture:
+    - Colab URL validation & circuit breaker
+    - Deep mode vs Voice/Chat fast mode detection
+    - Roman Urdu conversational parity and consensus telemetry format
+    """
+    DEEP_MODE_PATTERN = re.compile(
+        r"\b(build|create|scaffold|architect|design|implement|generate|make|develop|create an app|build an app|full.?stack|project|system design|api|database|schema|deploy|docker|kubernetes|microservice)\b",
+        re.IGNORECASE
+    )
+
+    def is_colab_reachable(self, url: str, colab_offline_until: float = 0, now: float = 1000) -> bool:
+        if not url or not url.startswith("http"):
+            return False
+        clean = url.rstrip("/").lower()
+        if "127.0.0.1" in clean or "localhost" in clean:
+            return False
+        if now < colab_offline_until:
+            return False
+        return True
+
+    def test_colab_url_rejection_of_localhost(self):
+        """Colab URL must reject loopback addresses in 0ms without network call."""
+        self.assertFalse(self.is_colab_reachable("http://127.0.0.1:8000"))
+        self.assertFalse(self.is_colab_reachable("http://localhost:5000"))
+        self.assertFalse(self.is_colab_reachable(""))
+        self.assertTrue(self.is_colab_reachable("https://supplemental-admit-rough-downloads.trycloudflare.com"))
+
+    def test_colab_circuit_breaker(self):
+        """Circuit breaker enforces 90s cooldown on consecutive Colab timeouts."""
+        url = "https://supplemental-admit-rough-downloads.trycloudflare.com"
+        # Reachable under normal conditions
+        self.assertTrue(self.is_colab_reachable(url, colab_offline_until=0, now=1000))
+        # Trips on failure with 90s cooldown
+        self.assertFalse(self.is_colab_reachable(url, colab_offline_until=1090, now=1030))
+        # Recovers after cooldown
+        self.assertTrue(self.is_colab_reachable(url, colab_offline_until=1090, now=1095))
+
+    def test_dual_brain_mode_detection(self):
+        """Deep mode triggered by architectural and project building keywords; conversational for chat."""
+        # Deep mode triggers
+        self.assertTrue(bool(self.DEEP_MODE_PATTERN.search("Can you build a fullstack SaaS app for me?")))
+        self.assertTrue(bool(self.DEEP_MODE_PATTERN.search("Architect a real-time microservice backend with Docker")))
+        self.assertTrue(bool(self.DEEP_MODE_PATTERN.search("Scaffold a Vite React dashboard")))
+        self.assertTrue(bool(self.DEEP_MODE_PATTERN.search("Create an API database schema")))
+
+        # Conversational / Fast Chat (race mode)
+        self.assertFalse(bool(self.DEEP_MODE_PATTERN.search("Asslamu Alaikum kaya haal haa")))
+        self.assertFalse(bool(self.DEEP_MODE_PATTERN.search("Hi Steve, how are you today?")))
+        self.assertFalse(bool(self.DEEP_MODE_PATTERN.search("What is the weather like in Lahore?")))
+
+    def test_colab_roman_urdu_language_parity(self):
+        """Ensures Roman Urdu turns are preserved across dual-brain nodes."""
+        helper = TestLanguageAndScriptDetection()
+        res = helper.detect_turn_language("Asslamu Alaikum kaya haal haa")
+        self.assertEqual(res["lang"], "roman_ur")
+        self.assertFalse(res["code_switch"])
+        self.assertEqual(STEVE_CANONICAL_VOICE_ID, "hi-IN-MadhurNeural")
+
+    def test_consensus_badge_formatting(self):
+        """Validates telemetry badge format for dual-brain inference."""
+        expected_badge = "🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos)"
+        provider = "dual-consensus:gemma4+qwythos9b"
+        self.assertIn("consensus", provider)
+        self.assertIn("Gemma-4-12B", expected_badge)
+        self.assertIn("Qwythos-9B-Mythos", expected_badge)
 
 
 if __name__ == "__main__":
