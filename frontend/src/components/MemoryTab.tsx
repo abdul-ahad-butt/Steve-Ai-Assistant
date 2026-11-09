@@ -49,6 +49,7 @@ export const MemoryTab: React.FC = () => {
   const [recalledList, setRecalledList] = useState<MemoryItem[] | null>(null);
   const [recalling, setRecalling] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [purging, setPurging] = useState(false);
 
   const fetchMemories = async () => {
     setLoading(true);
@@ -84,21 +85,23 @@ export const MemoryTab: React.FC = () => {
     }
   };
 
-  // Auto-sync lessons on initial mount so Memory tab immediately displays learned lessons
-  useEffect(() => {
-    api.syncMemoriesFromLessons()
-      .then((res) => {
-        if (res.synced > 0) {
-          setSuccess(`Auto-synced ${res.synced} lesson(s) into memory core.`);
-          setTimeout(() => setSuccess(null), 3000);
-        }
-      })
-      .catch(() => null)
-      .finally(() => {
-        fetchMemories();
-      });
-  }, []);
+  const handlePurgeMentorNoise = async () => {
+    setPurging(true);
+    setError(null);
+    try {
+      const res = await api.purgeMentorNoise();
+      setSuccess(`Purged ${res.purgedCount} robotic mentor directive(s) from persistent memory.`);
+      await fetchMemories();
+      setTimeout(() => setSuccess(null), 3500);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`Purge failed: ${msg}`);
+    } finally {
+      setPurging(false);
+    }
+  };
 
+  // Fetch memories cleanly on mount and when search changes (NO auto-sync pollution)
   useEffect(() => {
     fetchMemories();
   }, [search]);
@@ -229,6 +232,16 @@ export const MemoryTab: React.FC = () => {
             title="Refresh Memories"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-cyan-400" : ""}`} />
+          </button>
+          <button
+            type="button"
+            onClick={handlePurgeMentorNoise}
+            disabled={purging}
+            className="px-3.5 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900/90 border border-rose-500/40 text-rose-300 font-semibold text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
+            title="Purge all robotic mentor-generated directives from persistent memory core"
+          >
+            <Trash2 className={`w-3.5 h-3.5 ${purging ? "animate-spin text-rose-400" : "text-rose-400"}`} />
+            <span>{purging ? "Purging..." : "Purge Mentor Noise"}</span>
           </button>
           <button
             type="button"

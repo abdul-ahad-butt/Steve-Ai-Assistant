@@ -730,6 +730,12 @@ export const api = {
     });
   },
 
+  async purgeMentorNoise(): Promise<{ success: boolean; purgedCount: number }> {
+    return this.request<{ success: boolean; purgedCount: number }>("/api/memory/purge-mentor-noise", {
+      method: "POST",
+    });
+  },
+
   // Phase 4: Self-Improvement (Lessons & Prompt Evolution)
   async getLessons(limit = 50): Promise<{ success: boolean; lessons: LessonItem[] }> {
     return this.request<{ success: boolean; lessons: LessonItem[] }>(`/api/lessons?limit=${limit}`, {
@@ -939,7 +945,51 @@ export const api = {
       method: "GET",
     });
   },
+
+  async getLiveBrainStatus(): Promise<LiveBrainStatusResponse> {
+    return this.request<LiveBrainStatusResponse>("/api/brain/live-status", {
+      method: "GET",
+    });
+  },
+
+  async generateApp(prompt: string, framework = "pwa", projectName?: string): Promise<GenerateAppResponse> {
+    return this.request<GenerateAppResponse>("/api/builder/generate", {
+      method: "POST",
+      body: JSON.stringify({ prompt, framework, projectName }),
+    });
+  },
 };
+
+export interface LiveBrainStatusResponse {
+  primaryBrain: {
+    name: string;
+    url: string;
+    online: boolean;
+    latencyMs?: number;
+    state: "ONLINE" | "OFFLINE";
+    error?: string;
+  };
+  secondaryBrain: {
+    name: string;
+    url: string;
+    online: boolean;
+    latencyMs?: number;
+    state: "ONLINE" | "OFFLINE";
+    error?: string;
+  };
+  activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK";
+  timestamp: string;
+}
+
+export interface GenerateAppResponse {
+  success: boolean;
+  projectName: string;
+  files: Record<string, string>;
+  thought?: string;
+  routing?: string;
+  latencyMs?: number;
+  error?: string;
+}
 
 export async function startKnowledgeDistillation(
   topic: string,

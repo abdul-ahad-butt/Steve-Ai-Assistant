@@ -661,20 +661,9 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
 
       const finalTrimmed = finalSpeech.trim();
       const interimTrimmed = interim.trim();
+      const currentText = (finalTrimmed ? `${finalTrimmed} ${interimTrimmed}` : interimTrimmed).trim() || finalTrimmed;
 
-      // Immediate response on isFinal result of >= 2 characters
-      if (finalTrimmed.length >= 2) {
-        if (silenceTimerRef.current) {
-          clearTimeout(silenceTimerRef.current);
-          silenceTimerRef.current = null;
-        }
-        setLiveTranscript(finalTrimmed);
-        dispatchPromptToSteve(finalTrimmed);
-        return;
-      }
-
-      // Fast 650ms debounce for interim transcripts
-      const currentText = (finalTrimmed || interimTrimmed).trim();
+      // 1,100ms Voice Activity Detection (VAD) silence auto-stop & auto-dispatch
       if (currentText && currentText.length >= 2) {
         setLiveTranscript(currentText);
         if (silenceTimerRef.current) {
@@ -684,7 +673,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           if (isOpenRef.current && callStatusRef.current === "listening") {
             dispatchPromptToSteve(currentText);
           }
-        }, 650);
+        }, 1100);
       }
     };
 

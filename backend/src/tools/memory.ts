@@ -107,10 +107,13 @@ export class MemoryService {
 
   /**
    * Recall: Queries memories using keyword matching and recency ranking.
+   * Strictly filters out robotic mentor study noise so personal user context remains clean.
    */
   async recall(query: string, limit = 5): Promise<RecallResult> {
     const cleanQuery = query?.trim() || "";
     let memories: MemoryRecord[] = [];
+
+    const noiseFilter = "(source IS NULL OR source != 'lesson_sync') AND fact NOT LIKE '[Mastered Directive:%' AND fact NOT LIKE '[M2M Learned:%'";
 
     if (this.db) {
       if (cleanQuery) {
@@ -129,15 +132,15 @@ export class MemoryService {
             bindings.push(`%${w}%`, `%${w}%`);
           }
 
-          const sql = `SELECT * FROM memories WHERE ${conditions} ORDER BY created_at DESC LIMIT ?`;
+          const sql = `SELECT * FROM memories WHERE (${conditions}) AND ${noiseFilter} ORDER BY created_at DESC LIMIT ?`;
           const res = await this.db.prepare(sql).bind(...bindings, limit).all();
           memories = (res.results || []) as MemoryRecord[];
         } else {
-          const res = await this.db.prepare("SELECT * FROM memories ORDER BY created_at DESC LIMIT ?").bind(limit).all();
+          const res = await this.db.prepare(`SELECT * FROM memories WHERE ${noiseFilter} ORDER BY created_at DESC LIMIT ?`).bind(limit).all();
           memories = (res.results || []) as MemoryRecord[];
         }
       } else {
-        const res = await this.db.prepare("SELECT * FROM memories ORDER BY created_at DESC LIMIT ?").bind(limit).all();
+        const res = await this.db.prepare(`SELECT * FROM memories WHERE ${noiseFilter} ORDER BY created_at DESC LIMIT ?`).bind(limit).all();
         memories = (res.results || []) as MemoryRecord[];
       }
     } else if (this.kv) {
@@ -148,7 +151,14 @@ export class MemoryService {
         const raw = await this.kv.get(key.name);
         if (raw) {
           try {
-            items.push(JSON.parse(raw));
+            const parsed = JSON.parse(raw);
+            if (
+              parsed.source !== "lesson_sync" &&
+              !parsed.fact?.startsWith("[Mastered Directive:") &&
+              !parsed.fact?.startsWith("[M2M Learned:")
+            ) {
+              items.push(parsed);
+            }
           } catch {
             // pass
           }
@@ -182,34 +192,57 @@ export class MemoryService {
   }
 
   /**
-   * List: Retrieves memories with pagination and optional search filter.
+   * Purge all robotic mentor distillation blocks from the user's personal memory core.
    */
-  async list(search = "", limit = 50, offset = 0): Promise<{ memories: MemoryRecord[]; total: number }> {
+  async purgeMentorNoise(): Promise<number> {
+    if (!this.db) return 0;
+    try {
+      const res = await this.db.prepare(`
+        DELETE FROM memories
+        WHERE source = 'lesson_sync'
+           OR fact LIKE '[Mastered Directive:%'
+           OR fact LIKE '[M2M Learned:%'
+      `).run();
+      return Number(res?.meta?.changes || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * List: Retrieves memories with pagination and optional search filter.
+   * By default (includeNoise = false), mentor-generated walls of text are excluded.
+   */
+  async list(search = "", limit = 50, offset = 0, includeNoise = false): Promise<{ memories: MemoryRecord[]; total: number }> {
     if (!this.db) {
       return { memories: [], total: 0 };
     }
 
+    const noiseClause = includeNoise
+      ? "1=1"
+      : "(source IS NULL OR source != 'lesson_sync') AND fact NOT LIKE '[Mastered Directive:%' AND fact NOT LIKE '[M2M Learned:%'";
+
     if (search.trim()) {
       const term = `%${search.trim().toLowerCase()}%`;
       const countRes = await this.db
-        .prepare("SELECT COUNT(*) as count FROM memories WHERE LOWER(fact) LIKE ? OR LOWER(category) LIKE ?")
+        .prepare(`SELECT COUNT(*) as count FROM memories WHERE (LOWER(fact) LIKE ? OR LOWER(category) LIKE ?) AND ${noiseClause}`)
         .bind(term, term)
         .first();
       const total = Number(countRes?.count || 0);
 
       const res = await this.db
-        .prepare("SELECT * FROM memories WHERE LOWER(fact) LIKE ? OR LOWER(category) LIKE ? ORDER BY created_at DESC LIMIT ? OFFSET ?")
+        .prepare(`SELECT * FROM memories WHERE (LOWER(fact) LIKE ? OR LOWER(category) LIKE ?) AND ${noiseClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
         .bind(term, term, limit, offset)
         .all();
 
       return { memories: (res.results || []) as MemoryRecord[], total };
     }
 
-    const countRes = await this.db.prepare("SELECT COUNT(*) as count FROM memories").first();
+    const countRes = await this.db.prepare(`SELECT COUNT(*) as count FROM memories WHERE ${noiseClause}`).first();
     const total = Number(countRes?.count || 0);
 
     const res = await this.db
-      .prepare("SELECT * FROM memories ORDER BY created_at DESC LIMIT ? OFFSET ?")
+      .prepare(`SELECT * FROM memories WHERE ${noiseClause} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
       .bind(limit, offset)
       .all();
 

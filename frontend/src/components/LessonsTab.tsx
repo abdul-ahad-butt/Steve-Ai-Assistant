@@ -644,10 +644,10 @@ export const LessonsTab: React.FC = () => {
                     }}
                     className="glass-panel p-3.5 rounded-xl border border-cyber-border hover:border-cyan-500/50 hover:bg-cyber-900/60 transition-all cursor-pointer space-y-2 group"
                   >
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="flex items-center space-x-2 truncate">
-                        <span className="text-lg">{domain.icon}</span>
-                        <span className="text-xs font-bold font-mono text-white truncate group-hover:text-cyan-300 transition-colors">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start space-x-2 min-w-0 flex-1">
+                        <span className="text-lg shrink-0 mt-0.5">{domain.icon}</span>
+                        <span className="text-xs font-bold font-mono text-white group-hover:text-cyan-300 transition-colors line-clamp-2 leading-tight">
                           {domain.domain}
                         </span>
                       </div>
@@ -659,7 +659,7 @@ export const LessonsTab: React.FC = () => {
                     {/* Progress Bar */}
                     <div className="space-y-1">
                       <div className="flex justify-between items-center text-[10px] font-mono text-slate-400">
-                        <span>{domain.lessonCount} / {domain.totalTopics} Topics</span>
+                        <span>{domain.lessonCount} / {Math.max(domain.totalTopics || 4, domain.lessonCount)} Topics</span>
                         <span className="text-slate-300 font-bold">{domain.completionPercent}%</span>
                       </div>
                       <div className="w-full bg-cyber-950 rounded-full h-1.5 overflow-hidden">

@@ -9,7 +9,7 @@ import {
   BookOpen,
   Code2,
 } from "lucide-react";
-import { ColabBrainPill } from "./ColabBrainPill";
+import { ColabBrainPill, LocalBrainPill } from "./ColabBrainPill";
 
 export type NavTab = "chat" | "memory" | "lessons" | "builder" | "telegram";
 
@@ -138,11 +138,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             </span>
           </button>
 
-          {/* Live Gemma-4-12b-it 17GB Core + M2M Auto-Q&A Active Badge */}
-          <div className="hidden lg:flex items-center space-x-2 px-3 py-1 rounded-full text-[11px] font-mono bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 shadow-glow-sm">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-glow-cyan" />
-            <span className="font-semibold">🟢 Gemma-4-12b-it 17GB Core</span>
-          </div>
+          {/* Live Gemma-4-12b-it 17GB Core Telemetry Pill */}
+          <LocalBrainPill />
 
           {/* Colab Brain Tunnel Dynamic Pill */}
           <ColabBrainPill />

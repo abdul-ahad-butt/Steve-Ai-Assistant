@@ -745,10 +745,18 @@ export async function speakAsSteve(
   }
 }
 
-export function useVoice(onTranscriptReceived?: (text: string) => void) {
+export type VadState = "idle" | "listening" | "speech_detected" | "processing";
+
+export function useVoice(
+  onTranscriptReceived?: (text: string) => void,
+  onAutoSubmit?: (text: string) => void
+) {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [vadState, setVadState] = useState<VadState>("idle");
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentTranscriptRef = useRef<string>("");
 
   useEffect(() => {
     const handleAudioLevel = (e: Event) => {
@@ -808,7 +816,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     };
   }, []);
 
-  // Initialize SpeechRecognition with locale binding
+  // Initialize SpeechRecognition with locale binding & 1100ms VAD silence auto-submission
   useEffect(() => {
     if (typeof window !== "undefined") {
       const SpeechRecognition =
@@ -817,12 +825,14 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
       if (SpeechRecognition) {
         setHasSTTSupport(true);
         const recognition = new SpeechRecognition() as SpeechRecognitionInstance;
-        recognition.continuous = false;
+        recognition.continuous = true;
         recognition.interimResults = true;
         recognition.lang = resolveDynamicSpeechLocale(voiceLang);
 
         recognition.onstart = () => {
           setIsListening(true);
+          setVadState("listening");
+          currentTranscriptRef.current = "";
           if (window.speechSynthesis) {
             window.speechSynthesis.cancel();
             setIsSpeaking(false);
@@ -831,9 +841,10 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
 
         recognition.onresult = (event: any) => {
           let currentTranscript = "";
-          for (let i = event.resultIndex; i < event.results.length; i++) {
+          for (let i = 0; i < event.results.length; i++) {
             currentTranscript += event.results[i][0].transcript;
           }
+          currentTranscriptRef.current = currentTranscript;
           setTranscript(currentTranscript);
 
           // If in auto mode and non-English text is observed, adjust recognition locale dynamically
@@ -847,17 +858,52 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
           if (onTranscriptReceived) {
             onTranscriptReceived(currentTranscript);
           }
+
+          // Voice Activity Detection: If user spoke, set speech_detected and arm 1100ms silence auto-stop timer
+          const trimmed = currentTranscript.trim();
+          if (trimmed.length > 0) {
+            setVadState("speech_detected");
+            if (silenceTimerRef.current) {
+              clearTimeout(silenceTimerRef.current);
+            }
+            silenceTimerRef.current = setTimeout(() => {
+              const finalTxt = currentTranscriptRef.current.trim();
+              if (finalTxt.length >= 2) {
+                setVadState("processing");
+                try {
+                  recognition.stop();
+                } catch {}
+                setIsListening(false);
+                if (onAutoSubmit) {
+                  onAutoSubmit(finalTxt);
+                }
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(new CustomEvent("steve:auto-submit-speech", { detail: { transcript: finalTxt } }));
+                }
+              }
+            }, 1100);
+          }
         };
 
         recognition.onerror = (event: any) => {
           if (event.error !== "no-speech" && event.error !== "aborted") {
             console.warn("[VOICE] Speech recognition error:", event.error);
           }
+          if (silenceTimerRef.current) {
+            clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = null;
+          }
           setIsListening(false);
+          setVadState("idle");
         };
 
         recognition.onend = () => {
           setIsListening(false);
+          if (silenceTimerRef.current) {
+            clearTimeout(silenceTimerRef.current);
+            silenceTimerRef.current = null;
+          }
+          setVadState((prev) => (prev === "processing" ? "processing" : "idle"));
         };
 
         recognitionRef.current = recognition;
@@ -865,6 +911,10 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     }
 
     return () => {
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -874,7 +924,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [onTranscriptReceived, voiceLang]);
+  }, [onTranscriptReceived, onAutoSubmit, voiceLang]);
 
   const startListening = useCallback(() => {
     if (!recognitionRef.current) return;
@@ -888,6 +938,11 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
   }, [voiceLang]);
 
   const stopListening = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    setVadState("idle");
     if (!recognitionRef.current) return;
     try {
       recognitionRef.current.stop();
@@ -965,6 +1020,7 @@ export function useVoice(onTranscriptReceived?: (text: string) => void) {
     isListening,
     isSpeaking,
     audioLevel,
+    vadState,
     autoRead,
     hasSTTSupport,
     hasTTSSupport,

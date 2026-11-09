@@ -16,8 +16,12 @@ import {
   CheckCircle2,
   HardDrive,
   Eye,
+  Sparkles,
+  Zap,
+  Loader2,
 } from "lucide-react";
 import { downloadZip } from "../lib/zip";
+import { api } from "../lib/api";
 
 // Pre-packaged Starter Templates
 const STARTER_TEMPLATES: Record<
@@ -124,8 +128,8 @@ body { background: var(--bg-dark); color: var(--text); min-height: 100vh; displa
 .badge.expense { color: var(--rose); font-weight: 700; }
 .form-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 1.25rem; padding: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
 .form-card h3 { font-size: 0.95rem; color: #fff; }
-.form-card input, .form-card select { background: #070b14; border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem 1rem; color: var(--text); font-size: 0.9rem; outline: none; }
-.split-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.form-card input, .form-card select { background: #070b14; border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem 0.65rem; color: var(--text); font-size: 0.82rem; outline: none; width: 100%; box-sizing: border-box; }
+.split-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; width: 100%; }
 .primary-btn { background: linear-gradient(135deg, var(--cyan), #0284c7); color: #040811; font-weight: 700; border: none; border-radius: 0.75rem; padding: 0.85rem; font-size: 0.95rem; cursor: pointer; transition: transform 0.1s ease; }
 .primary-btn:active { transform: scale(0.98); }
 .activity-section h3 { font-size: 0.95rem; color: var(--muted); margin-bottom: 0.75rem; }
@@ -326,6 +330,36 @@ export const ProjectBuilderTab: React.FC = () => {
   const [isWritingToDisk, setIsWritingToDisk] = useState<boolean>(false);
   const [writeDiskResult, setWriteDiskResult] = useState<string | null>(null);
   const [copiedFile, setCopiedFile] = useState<boolean>(false);
+  const [customPrompt, setCustomPrompt] = useState<string>("");
+  const [appFramework, setAppFramework] = useState<string>("pwa");
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [generationStatus, setGenerationStatus] = useState<string | null>(null);
+
+  const handleGenerateCustomApp = async () => {
+    const trimmed = customPrompt.trim();
+    if (!trimmed) return;
+    setIsGenerating(true);
+    setGenerationStatus("🧠 Brain 1 (Qwythos-9B) & Brain 2 (Gemma-4-12B) synthesizing full stack architecture...");
+    try {
+      const res = await api.generateApp(trimmed, appFramework);
+      if (res.success && res.files && Object.keys(res.files).length > 0) {
+        setFiles(res.files);
+        const firstFile = res.files["index.html"] ? "index.html" : Object.keys(res.files)[0];
+        setActiveFile(firstFile);
+        setEditorContent(res.files[firstFile] || "");
+        setProjectName(res.projectName || "custom_app");
+        setGenerationStatus(`Architecture generated successfully by ${res.routing || "Dual-Brain Engine"} (${res.latencyMs || 0}ms).`);
+        setTimeout(() => setGenerationStatus(null), 5000);
+      } else {
+        setGenerationStatus(res.error || "Generation complete");
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGenerationStatus(`Generation failed: ${msg}`);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
 
   // Sync editor content with active file
   useEffect(() => {
@@ -639,6 +673,68 @@ export const ProjectBuilderTab: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Live Dual-Brain App Generator Prompt Bar (Qwythos-9B Primary + Gemma-4-12B Secondary) */}
+      <div className="bg-[#080e1b] border-b border-cyber-border/80 px-4 py-2.5 flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex items-center space-x-1.5 text-xs font-mono text-purple-300 shrink-0">
+          <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" />
+          <span className="font-bold">Dual-Brain Architect:</span>
+        </div>
+        <div className="flex-1 min-w-[280px] flex items-center bg-[#050914] border border-[#1e2d44] focus-within:border-cyan-500/70 rounded-xl px-3 py-1.5 shadow-inner">
+          <input
+            type="text"
+            value={customPrompt}
+            onChange={(e) => setCustomPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !isGenerating) handleGenerateCustomApp();
+            }}
+            placeholder="Describe any web app, dashboard, mobile PWA, or cybersecurity tool for Qwythos-9B + Gemma-4-12B to build..."
+            className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none font-mono"
+          />
+        </div>
+        <select
+          value={appFramework}
+          onChange={(e) => setAppFramework(e.target.value)}
+          className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
+        >
+          <option value="pwa">📱 PWA / Mobile Web</option>
+          <option value="spa">🌐 Single Page App</option>
+          <option value="cybersecurity">🛡️ Security Dashboard</option>
+          <option value="react">⚛️ React / Modern UI</option>
+        </select>
+        <button
+          type="button"
+          onClick={handleGenerateCustomApp}
+          disabled={isGenerating || !customPrompt.trim()}
+          className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-purple cursor-pointer disabled:opacity-50"
+        >
+          {isGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+          <span>{isGenerating ? "Synthesizing Architecture..." : "⚡ Build with Dual Brains"}</span>
+        </button>
+      </div>
+
+      {/* Generation Status Banner */}
+      {generationStatus && (
+        <div className="px-4 py-2 bg-purple-950/70 border-b border-purple-500/40 text-xs font-mono text-purple-200 flex items-center justify-between animate-fade-in shrink-0">
+          <span className="flex items-center space-x-2 truncate">
+            {isGenerating ? (
+              <Loader2 className="w-3.5 h-3.5 text-purple-400 animate-spin shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
+            <span className="truncate">{generationStatus}</span>
+          </span>
+          {!isGenerating && (
+            <button
+              type="button"
+              onClick={() => setGenerationStatus(null)}
+              className="text-slate-400 hover:text-white ml-2 cursor-pointer"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Builder Grid: Left File Tree, Center Code Editor, Right Live Viewport */}
       <div className="flex-1 w-full flex flex-col lg:flex-row overflow-hidden">

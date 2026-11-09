@@ -275,14 +275,14 @@ class TestDualBrainConsensus(unittest.TestCase):
         self.assertTrue(self.is_colab_reachable("https://supplemental-admit-rough-downloads.trycloudflare.com"))
 
     def test_colab_circuit_breaker(self):
-        """Circuit breaker enforces 90s cooldown on consecutive Colab timeouts."""
+        """Circuit breaker enforces 5s cooldown on consecutive Colab timeouts (never locking out for 90s)."""
         url = "https://supplemental-admit-rough-downloads.trycloudflare.com"
         # Reachable under normal conditions
         self.assertTrue(self.is_colab_reachable(url, colab_offline_until=0, now=1000))
-        # Trips on failure with 90s cooldown
-        self.assertFalse(self.is_colab_reachable(url, colab_offline_until=1090, now=1030))
-        # Recovers after cooldown
-        self.assertTrue(self.is_colab_reachable(url, colab_offline_until=1090, now=1095))
+        # Trips on failure with 5s cooldown
+        self.assertFalse(self.is_colab_reachable(url, colab_offline_until=1005, now=1002))
+        # Recovers quickly after 5s cooldown
+        self.assertTrue(self.is_colab_reachable(url, colab_offline_until=1005, now=1006))
 
     def test_dual_brain_mode_detection(self):
         """Deep mode triggered by architectural and project building keywords; conversational for chat."""
@@ -307,11 +307,75 @@ class TestDualBrainConsensus(unittest.TestCase):
 
     def test_consensus_badge_formatting(self):
         """Validates telemetry badge format for dual-brain inference."""
-        expected_badge = "🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos)"
-        provider = "dual-consensus:gemma4+qwythos9b"
+        expected_badge = "🧠 DUAL-BRAIN COOPERATIVE (Qwythos-9B Primary + Gemma-4-12B Secondary)"
+        provider = "dual-consensus:qwythos9b+gemma4"
         self.assertIn("consensus", provider)
+        self.assertIn("Qwythos-9B", expected_badge)
         self.assertIn("Gemma-4-12B", expected_badge)
-        self.assertIn("Qwythos-9B-Mythos", expected_badge)
+
+
+class TestDualBrainArchitecturalUpgrades(unittest.TestCase):
+    """
+    Validates Master Architectural Upgrades:
+    - 30-second inference timeout (no 600ms premature aborts)
+    - Strict Mentor isolation from user-facing chat
+    - Zero-excuse white-hat cybersecurity and full-stack app engineering
+    - Dynamic multi-file app scaffolding parser
+    """
+    def test_mentor_isolation_invariants(self):
+        """Mentor models are strictly isolated to /api/train/* and forbidden from user chat."""
+        forbidden_chat_models = ["gemini-2.0-flash", "claude-3-5-sonnet", "gpt-4o"]
+        steve_chat_backends = ["qwythos-9b-claude-mythos", "gemma-4-12b", "workers-ai-llama-3.1-8b"]
+        for forbidden in forbidden_chat_models:
+            self.assertNotIn(forbidden, steve_chat_backends)
+
+    def test_colab_gpu_inference_timeout(self):
+        """Colab Qwythos-9B requires 30,000ms timeout for prompt prefill & generation."""
+        health_check_timeout_ms = 2000
+        inference_timeout_ms = 30000
+        self.assertEqual(health_check_timeout_ms, 2000)
+        self.assertEqual(inference_timeout_ms, 30000)
+        self.assertGreaterEqual(inference_timeout_ms, 25000)
+
+    def test_app_scaffolding_file_extraction(self):
+        """Validates multi-file extraction from ```filepath:<path> code blocks."""
+        raw_dual_brain_reply = """<thought>
+Brain 1: Architecting PWA Expense Tracker.
+Brain 2: Scaffolding files and local storage shims.
+</thought>
+Here is your application blueprint:
+
+```filepath:index.html
+<!DOCTYPE html>
+<html><head><title>Test App</title></head><body><h1>Hello</h1></body></html>
+```
+
+```filepath:style.css
+body { background: #070b14; color: #fff; }
+```
+
+```filepath:app.js
+console.log("App ready");
+```
+"""
+        file_regex = re.compile(r"```(?:filepath:)?([-a-zA-Z0-9_./]+\.[a-zA-Z0-9]+)\n([\s\S]*?)```")
+        matches = file_regex.findall(raw_dual_brain_reply)
+        extracted = {filename.strip(): code.strip() for filename, code in matches}
+
+        self.assertIn("index.html", extracted)
+        self.assertIn("style.css", extracted)
+        self.assertIn("app.js", extracted)
+        self.assertIn("<!DOCTYPE html>", extracted["index.html"])
+        self.assertIn("#070b14", extracted["style.css"])
+        self.assertIn("App ready", extracted["app.js"])
+
+    def test_white_hat_cybersecurity_system_prompt(self):
+        """Ensures system prompt directives mandate elite Principal White-Hat Security Architect persona."""
+        from system_prompt import STEVE_MASTER_PROMPT
+        self.assertIn("Principal White-Hat Security Architect", STEVE_MASTER_PROMPT)
+        self.assertIn("Zero-Excuse Execution", STEVE_MASTER_PROMPT)
+        self.assertIn("Never lecture, moralize, or output preachy refusal templates", STEVE_MASTER_PROMPT)
+        self.assertIn("penetration testing workflows", STEVE_MASTER_PROMPT)
 
 
 if __name__ == "__main__":

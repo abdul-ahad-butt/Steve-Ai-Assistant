@@ -422,10 +422,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Hook integrations: Voice & Camera
+  // Hook integrations: Voice & Camera with VAD Auto-Submit
   const {
     isListening,
     isSpeaking,
+    vadState,
     audioLevel: voiceAudioLevel,
     autoRead,
     voiceLang,
@@ -434,9 +435,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     speak,
     stopSpeaking,
     toggleAutoRead,
-  } = useVoice((incomingTranscript) => {
-    setInput(incomingTranscript);
-  });
+  } = useVoice(
+    (incomingTranscript) => {
+      setInput(incomingTranscript);
+    },
+    (finalTranscript) => {
+      // Automatic 1,100ms VAD silence submission
+      if (finalTranscript.trim()) {
+        handleSend(finalTranscript.trim());
+      }
+    }
+  );
 
   const {
     isActive: isCameraActive,
@@ -1542,21 +1551,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {msg.brainProvider?.includes("consensus") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-cyan-950/90 to-purple-950/90 border border-cyan-400/60 text-cyan-200 shadow-glow-cyan">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                        <span>🧠 STEVE CONSENSUS (Gemma-4-12B + Qwythos-9B-Mythos)</span>
+                        <span>🧠 DUAL-BRAIN COOPERATIVE (Qwythos-9B Primary + Gemma-4-12B Secondary)</span>
                       </span>
                     ) : msg.brainProvider?.includes("colab") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-950/80 border border-purple-500/50 text-purple-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
-                        <span>🧠 Colab GPU (Qwythos-9B-Mythos)</span>
+                        <span>🧠 Brain #1 Primary: Colab GPU (Qwythos-9B-Claude-Mythos)</span>
                       </span>
                     ) : msg.brainProvider?.includes("local") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/50 text-emerald-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>🧠 Local Engine (Gemma-4-12B)</span>
+                        <span>🧠 Brain #2 Secondary: Local PC Engine (Gemma-4-12B)</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyber-900 border border-cyber-border text-slate-400">
-                        <span>☁️ Cloud Fallback (Gemini Flash)</span>
+                        <span>⚡ Cloudflare Edge AI (Llama 3.1 Fast Core)</span>
                       </span>
                     )}
                   </div>
@@ -1623,7 +1632,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
 
         {/* Quick Action Chips (Seamless single-row horizontal scroll / flex-wrap) */}
-        <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+        <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5 scroll-smooth pr-8">
           <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0 whitespace-nowrap">
             <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>Quick:</span>
@@ -1646,6 +1655,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           ))}
         </div>
+
+        {/* Live VAD Activity Status Ticker */}
+        {vadState === "speech_detected" && (
+          <div className="w-full flex items-center px-1 animate-fade-in">
+            <span className="text-[11px] font-mono text-emerald-300 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 shadow-glow-sm">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              <span>⚡ Speech Detected (Auto-sending in 1.1s...)</span>
+            </span>
+          </div>
+        )}
+        {vadState === "processing" && (
+          <div className="w-full flex items-center px-1 animate-fade-in">
+            <span className="text-[11px] font-mono text-purple-300 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-950/80 border border-purple-500/40 shadow-glow-purple">
+              <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+              <span>🧠 Dual-Brain Processing...</span>
+            </span>
+          </div>
+        )}
 
         {/* Primary Input Bar */}
         <div className="w-full relative flex items-center gap-2.5 bg-[#0b1320]/95 backdrop-blur-md border border-[#1e2d42] rounded-2xl p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all">
@@ -1725,16 +1752,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {autoRead ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
             </button>
 
-            {/* Mic Dictation */}
+            {/* Mic Dictation with dynamic VAD activity indicators */}
             <button
               type="button"
               onClick={toggleListening}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                isListening ? "text-red-400 bg-red-950/60 animate-pulse" : "text-slate-400 hover:text-slate-200"
+              className={`p-2 rounded-xl transition-all cursor-pointer relative ${
+                vadState === "speech_detected"
+                  ? "text-emerald-300 bg-emerald-950/90 border border-emerald-400 shadow-glow-cyan animate-pulse ring-2 ring-emerald-500/50"
+                  : vadState === "processing"
+                  ? "text-purple-300 bg-purple-950/90 border border-purple-400 shadow-glow-purple animate-pulse"
+                  : isListening
+                  ? "text-cyan-400 bg-cyan-950/80 border border-cyan-400/60 animate-pulse"
+                  : "text-slate-400 hover:text-slate-200"
               }`}
-              title={isListening ? "Stop voice dictation" : "Dictate with microphone"}
+              title={
+                vadState === "speech_detected"
+                  ? "⚡ Speech Detected (Auto-sending in 1.1s...)"
+                  : vadState === "processing"
+                  ? "🧠 Dual-Brain Processing..."
+                  : isListening
+                  ? "🎙️ Listening... (Speak naturally, auto-submits on pause)"
+                  : "Dictate with microphone"
+              }
             >
               <Mic className="w-5 h-5" />
+              {vadState === "speech_detected" && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              )}
             </button>
 
             {/* Send Button */}

@@ -182,8 +182,11 @@ export async function handleTelegramWebhook(
   env: {
     TELEGRAM_BOT_TOKEN: string;
     TELEGRAM_ALLOWED_CHAT_IDS: string;
-    ENGINE_API_URL: string;
+    ENGINE_API_URL?: string;
+    COLAB_QWYTHOS_API_URL?: string;
     DB?: any;
+    AI?: any;
+    [key: string]: any;
   }
 ): Promise<Response> {
   const message = update.message;
@@ -281,18 +284,35 @@ export async function handleTelegramWebhook(
     return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
   }
 
-  // Forward conversation prompt to Steve local engine
+  // Forward conversation prompt through Dual-Brain Orchestrator (Qwythos-9B Primary + Gemma-4-12B Secondary)
   await sendTelegramAction(env.TELEGRAM_BOT_TOKEN, chatId, "typing");
 
-  const steveResult = await askSteve(env.ENGINE_API_URL, {
-    messages: [{ role: "user", content: userText }],
-    temperature: 0.7,
-  });
+  const engineUrl = env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const steveResult = await askSteve(
+    engineUrl,
+    {
+      messages: [{ role: "user", content: userText }],
+      temperature: 0.7,
+    },
+    env as any
+  );
 
-  const replyText = `${steveResult.text}\n\n⏱️ <i>Latency: ${steveResult.latencyMs}ms</i>`;
+  const provider = (steveResult as any).brainProvider || "";
+  let brainTag = "[🧠 Brain: Qwythos-9B]";
+  if (provider.includes("consensus")) {
+    brainTag = "[🧠 Brain: Qwythos-9B + Gemma-4-12B]";
+  } else if (provider.includes("local")) {
+    brainTag = "[🧠 Brain: Gemma-4-12B]";
+  } else if (provider.includes("colab")) {
+    brainTag = "[🧠 Brain: Qwythos-9B]";
+  } else {
+    brainTag = "[☁️ Brain: Cloud Fallback]";
+  }
+
+  const replyText = `${steveResult.text}\n\n${brainTag} • ⏱️ <i>${steveResult.latencyMs}ms</i>`;
   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, replyText);
 
-  return new Response(JSON.stringify({ ok: true, latencyMs: steveResult.latencyMs }), {
+  return new Response(JSON.stringify({ ok: true, latencyMs: steveResult.latencyMs, brainProvider: provider }), {
     headers: { "Content-Type": "application/json" },
   });
 }

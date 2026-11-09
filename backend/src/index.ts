@@ -19,6 +19,7 @@ import {
   buildSteveSystemPrompt,
   generateSteveFastReply,
   detectTurnLanguage,
+  pingBrainHealth,
   KnowledgeItem,
   MemoryItemResult,
 } from "./chat";
@@ -817,14 +818,63 @@ app.post("/api/telegram/webhook", async (c) => {
   try {
     const update = (await c.req.json()) as TelegramUpdate;
     return await handleTelegramWebhook(update, {
+      ...c.env,
       TELEGRAM_BOT_TOKEN: c.env.TELEGRAM_BOT_TOKEN,
       TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
-      ENGINE_API_URL: c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+      ENGINE_API_URL: c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      DB: c.env.DB || (c.env as any).STEVE_DB,
+      AI: c.env.AI,
     });
   } catch (e: unknown) {
     const errorMsg = e instanceof Error ? e.message : String(e);
     return c.json({ error: "Invalid update payload", details: errorMsg }, 400);
   }
+});
+
+// GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober
+app.get("/api/brain/live-status", async (c) => {
+  const colabUrl = (c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com").trim();
+  const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").trim();
+
+  // Active parallel probe with 2000ms timeout
+  const [colabHealth, localHealth] = await Promise.all([
+    pingBrainHealth(colabUrl, 2000),
+    pingBrainHealth(engineUrl, 2000),
+  ]);
+
+  let activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK" = "CLOUD_FALLBACK";
+
+  if (colabHealth.online && localHealth.online) {
+    activeRoutingMode = "DUAL_BRAIN_COOPERATIVE";
+  } else if (colabHealth.online) {
+    activeRoutingMode = "PRIMARY_COLAB_ACTIVE";
+  } else if (localHealth.online) {
+    activeRoutingMode = "SECONDARY_LOCAL_ACTIVE";
+  } else {
+    activeRoutingMode = "CLOUD_FALLBACK";
+  }
+
+  return c.json({
+    primaryBrain: {
+      name: "Qwythos-9B-Claude-Mythos-5-1M",
+      url: colabUrl,
+      online: colabHealth.online,
+      latencyMs: colabHealth.latencyMs,
+      state: colabHealth.online ? "ONLINE" : "OFFLINE",
+      error: colabHealth.error,
+    },
+    secondaryBrain: {
+      name: "Gemma-4-12b-it 17GB Core",
+      url: engineUrl,
+      online: localHealth.online,
+      latencyMs: localHealth.latencyMs,
+      state: localHealth.online ? "ONLINE" : "OFFLINE",
+      error: localHealth.error,
+    },
+    activeRoutingMode,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // ----------------------------------------------------
@@ -1475,24 +1525,6 @@ app.get("/api/telegram/status", requireAuth, async (c) => {
   }
 });
 
-app.post("/api/telegram/webhook", async (c) => {
-  const secretHeader = c.req.header("X-Telegram-Bot-Api-Secret-Token");
-  if (c.env.TELEGRAM_SECRET_TOKEN && secretHeader !== c.env.TELEGRAM_SECRET_TOKEN) {
-    return c.json({ error: "Unauthorized webhook secret token" }, 401);
-  }
-  try {
-    const update = await c.req.json();
-    return await handleTelegramWebhook(update, {
-      TELEGRAM_BOT_TOKEN: c.env.TELEGRAM_BOT_TOKEN,
-      TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
-      ENGINE_API_URL: c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
-      DB: c.env.DB,
-    });
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    return c.json({ error: "Failed to handle webhook", details: errorMsg }, 500);
-  }
-});
 
 // ----------------------------------------------------
 // Tool Routes (Phase 2: Internet Access & SSRF Protected Fetch)
@@ -1773,6 +1805,156 @@ app.post("/api/memory/sync-from-lessons", requireAuth, async (c) => {
   } catch (err: any) {
     console.error("[SYNC-LESSONS] Sync error:", err);
     return c.json({ success: false, error: err?.message || String(err), synced: 0 });
+  }
+});
+
+// Purge Mentor Noise from Memory Core
+app.post("/api/memory/purge-mentor-noise", optionalAuth, async (c) => {
+  try {
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (!db) {
+      return c.json({ success: true, purgedCount: 0, note: "D1 database not connected" });
+    }
+    const memService = new MemoryService(db, c.env.KV_MEMORY);
+    const purgedCount = await memService.purgeMentorNoise();
+    return c.json({ success: true, purgedCount });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: "Failed to purge mentor noise", details: errorMsg }, 500);
+  }
+});
+
+app.post("/api/memory/purge-noise", optionalAuth, async (c) => {
+  try {
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (!db) {
+      return c.json({ success: true, purgedCount: 0, note: "D1 database not connected" });
+    }
+    const memService = new MemoryService(db, c.env.KV_MEMORY);
+    const purgedCount = await memService.purgeMentorNoise();
+    return c.json({ success: true, purgedCount });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: "Failed to purge noise", details: errorMsg }, 500);
+  }
+});
+
+// Autonomous Dynamic Multi-File App Generator powered by Qwythos-9B + Gemma-4-12B
+app.post("/api/builder/generate", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const userPrompt = String(body.prompt || "").trim();
+    const framework = String(body.framework || "pwa").trim();
+    const projectName = String(body.projectName || "custom_app").replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase() || "custom_app";
+
+    if (!userPrompt) {
+      return c.json({ error: "Prompt is required to generate an application" }, 400);
+    }
+
+    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+
+    const builderSystemPrompt = `You are Steve, the world-class Principal Software Architect and Full-Stack Engineering Polymath created by Abdul Ahad Butt.
+Your task is to build a COMPLETE, FULLY-WORKING, PRODUCTION-READY modern web application or PWA based on the user's specification.
+
+CRITICAL INSTRUCTIONS:
+1. Provide complete, functional code for every required file. NEVER output placeholders like "// implement here", "/* TODO */", or partial snippets.
+2. Structure your output with clear file blocks using exactly this format:
+\`\`\`filepath:index.html
+<!DOCTYPE html>
+...
+\`\`\`
+
+\`\`\`filepath:style.css
+...
+\`\`\`
+
+\`\`\`filepath:app.js
+...
+\`\`\`
+
+3. The primary entry point MUST be index.html with interactive HTML5, modern polished CSS in style.css, and robust vanilla JavaScript in app.js.
+4. For PWAs or mobile web apps, also provide \`\`\`filepath:manifest.json\`\`\` and service worker \`\`\`filepath:sw.js\`\`\`.
+5. Ensure the application is visually stunning (dark-mode cyber/modern aesthetic), fully functional, responsive on mobile & desktop, and has working UI controls with localStorage persistence so it runs immediately in live preview.`;
+
+    const builderUserPrompt = `Build a complete, standalone, production-ready ${framework.toUpperCase()} application for:
+"${userPrompt}"
+
+Include all files (index.html, style.css, app.js, and manifest.json if applicable) with complete, working code.`;
+
+    const chatResponse = await askSteve(
+      engineUrl,
+      {
+        messages: [{ role: "user", content: builderUserPrompt }],
+        systemOverride: builderSystemPrompt,
+        language: "auto",
+      },
+      c.env
+    );
+
+    const fullText = chatResponse.text || "";
+    const thoughtMatch = fullText.match(/<thought>([\s\S]*?)<\/thought>/i);
+    const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
+    const reply = fullText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+    // Extract files from ```filepath:<path>\n<code>``` or ```<filename>\n<code>```
+    const files: Record<string, string> = {};
+    const fileRegex = /```(?:filepath:)?([-a-zA-Z0-9_./]+\.[a-zA-Z0-9]+)\n([\s\S]*?)```/g;
+    let match;
+    while ((match = fileRegex.exec(reply)) !== null) {
+      const filename = match[1].trim();
+      const content = match[2].trim();
+      if (filename && content && !filename.includes("bash") && !filename.includes("json_schema")) {
+        files[filename] = content;
+      }
+    }
+
+    // Fallback: If no filepath matches found, check if plain code blocks exist or if reply contains html
+    if (!files["index.html"]) {
+      const htmlMatch = reply.match(/```html\n([\s\S]*?)```/i);
+      const cssMatch = reply.match(/```css\n([\s\S]*?)```/i);
+      const jsMatch = reply.match(/```(?:javascript|js)\n([\s\S]*?)```/i);
+      if (htmlMatch) files["index.html"] = htmlMatch[1].trim();
+      if (cssMatch) files["style.css"] = cssMatch[1].trim();
+      if (jsMatch) files["app.js"] = jsMatch[1].trim();
+    }
+
+    // If still no index.html, wrap the reply into a clean standalone app
+    if (!files["index.html"]) {
+      files["index.html"] = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${userPrompt.slice(0, 30)}</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="bg-dark">
+  <div id="app" class="container">
+    <h1>${userPrompt.slice(0, 40)}</h1>
+    <div id="content"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>`;
+      files["style.css"] = `:root { --bg: #070b14; --card: #0f172a; --cyan: #00f0ff; --text: #f8fafc; }
+body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; margin: 0; padding: 2rem; }
+.container { max-width: 800px; margin: 0 auto; background: var(--card); padding: 2rem; border-radius: 1rem; border: 1px solid rgba(0, 240, 255, 0.2); }
+h1 { color: var(--cyan); margin-top: 0; }`;
+      files["app.js"] = `document.getElementById('content').innerHTML = '<p>Generated from Dual-Brain specification: ${userPrompt.replace(/'/g, "\\'")}</p>';`;
+    }
+
+    return c.json({
+      success: true,
+      projectName,
+      files,
+      thought,
+      routing: chatResponse.model || "Dual-Brain Engine",
+      latencyMs: chatResponse.latencyMs || 0,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error("[BUILDER-GENERATE] Error:", errorMsg);
+    return c.json({ error: "Failed to generate application blueprint", details: errorMsg }, 500);
   }
 });
 
@@ -2466,8 +2648,8 @@ app.get("/api/brain/telemetry", requireAuth, async (c) => {
     let totalPercentSum = 0;
     const masteryMatrix = Object.entries(MASTER_CURRICULUM).map(([domain, topics]) => {
       const count = domainCounts[domain] || 0;
-      const totalTopics = topics.length;
-      const completionPercent = Math.min(100, Math.round((count / totalTopics) * 100));
+      const totalTopics = Math.max(topics.length, count);
+      const completionPercent = Math.min(100, Math.round((count / (totalTopics || 1)) * 100));
       totalPercentSum += completionPercent;
 
       let status = "Unmastered";
