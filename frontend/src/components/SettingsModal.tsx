@@ -1021,7 +1021,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {/* Teacher Models Grid */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                        <label className="flex items-center justify-between text-slate-300 mb-1">
                           <span>Google Gemini API Key:</span>
                           <span className="text-[10px] text-slate-500 font-sans">gemini-2.0-flash</span>
                         </label>
@@ -1035,7 +1035,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                        <label className="flex items-center justify-between text-slate-300 mb-1">
                           <span>Anthropic Claude API Key:</span>
                           <span className="text-[10px] text-slate-500 font-sans">claude-3-5-sonnet</span>
                         </label>
@@ -1049,7 +1049,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                        <label className="flex items-center justify-between text-slate-300 mb-1">
                           <span>OpenAI API Key:</span>
                           <span className="text-[10px] text-slate-500 font-sans">gpt-4o / 4o-mini</span>
                         </label>
@@ -1063,7 +1063,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-slate-300 mb-1 flex items-center justify-between">
+                        <label className="flex items-center justify-between text-slate-300 mb-1">
                           <span>DeepSeek API Key:</span>
                           <span className="text-[10px] text-slate-500 font-sans">deepseek-chat / reasoner</span>
                         </label>
