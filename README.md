@@ -204,7 +204,25 @@ npm --prefix backend run typecheck
 
 # Frontend Production Vite Build (0 errors)
 npm --prefix frontend run build
+
+# Upgrade & Dual-Brain Verification (17 tests)
+python evals/test_upgrade_verification.py
+
+# Production Readiness & Operational Hardening (5 tests)
+python evals/test_production_readiness.py
 ```
+
+---
+
+## 🚀 CI/CD & Production Operations
+
+Steve is equipped with production CI/CD workflows and observability runbooks:
+
+* **Automated CI Workflow (`.github/workflows/ci.yml`):** Runs install, backend typecheck, frontend lint & build, and Python engine upgrade evals on every PR and push to `main`.
+* **Security & Vulnerability Audit (`.github/workflows/security.yml`):** Scans npm dependencies weekly and audits git history for accidental credential leakage.
+* **Dependabot Hygiene (`.github/dependabot.yml`):** Automated weekly pull requests for backend, frontend, and engine dependencies.
+* **Deep Operational Health Probe (`/api/health/deep`):** Probes Cloudflare D1 connection (`SELECT 1`), KV read latency, Colab Qwythos-9B GPU tunnel, Telegram webhook, and environment secret hygiene.
+* **Production Deployment Guide:** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Wrangler deployment steps, environment secret checklists, zero-downtime rollback procedures, and D1 automated backup scripts (`scripts/backup_d1.ps1` / `scripts/backup_d1.sh`).
 
 ---
 

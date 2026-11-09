@@ -41,6 +41,7 @@ import {
   scaffoldMultiFileProject,
 } from "./tools";
 import { synthesizeNeuralAudio } from "./tts";
+import { scrubSecrets, timingSafeEqualStr, validateEnvironmentSecurity } from "./security";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -251,7 +252,7 @@ app.use("*", async (c, next) => {
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
   // Exclude health checks, tunnel config, and Telegram webhooks from rate limit blocks
-  if (path === "/api/health" || path === "/api/engine/health" || path === "/api/engine/config" || path === "/api/telegram/webhook") {
+  if (path.startsWith("/api/health") || path === "/api/engine/health" || path === "/api/engine/config" || path === "/api/telegram/webhook") {
     await next();
     return;
   }
@@ -341,6 +342,90 @@ app.get("/api/health", (c) => {
     d1_connected: Boolean(c.env.DB || (c.env as any).STEVE_DB),
     kv_connected: Boolean(c.env.KV_MEMORY),
     timestamp: new Date().toISOString(),
+  });
+});
+
+// Deep Operational Health Check Probe (D1, KV, Colab, Telegram, Workers AI)
+app.get("/api/health/deep", async (c) => {
+  const startTime = Date.now();
+  const checks: Record<string, any> = {};
+  let overallHealthy = true;
+
+  // 1. D1 Database Connection Probe
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (db) {
+    const d1Start = Date.now();
+    try {
+      await db.prepare("SELECT 1 as alive").first();
+      checks.d1 = { status: "healthy", latencyMs: Date.now() - d1Start, connected: true };
+    } catch (err: any) {
+      checks.d1 = { status: "unhealthy", latencyMs: Date.now() - d1Start, error: scrubSecrets(err?.message || "D1 probe error") };
+      overallHealthy = false;
+    }
+  } else {
+    checks.d1 = { status: "not_configured", connected: false };
+  }
+
+  // 2. KV Memory Namespace Probe
+  if (c.env.KV_MEMORY) {
+    const kvStart = Date.now();
+    try {
+      await c.env.KV_MEMORY.get("_health_probe");
+      checks.kv = { status: "healthy", latencyMs: Date.now() - kvStart, connected: true };
+    } catch (err: any) {
+      checks.kv = { status: "unhealthy", latencyMs: Date.now() - kvStart, error: scrubSecrets(err?.message || "KV probe error") };
+      overallHealthy = false;
+    }
+  } else {
+    checks.kv = { status: "not_configured", connected: false };
+  }
+
+  // 3. Colab Qwythos-9B Brain Probe
+  const colabUrl = (c.env.COLAB_QWYTHOS_API_URL || "").trim();
+  if (colabUrl && !colabUrl.includes("127.0.0.1") && !colabUrl.includes("localhost")) {
+    const colabStart = Date.now();
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const res = await fetch(`${colabUrl}/health`, { signal: controller.signal, headers: { "User-Agent": "Steve-Health-Probe/1.0" } });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        checks.colab = { status: "online", latencyMs: Date.now() - colabStart, url: colabUrl, details: data };
+      } else {
+        checks.colab = { status: "degraded", latencyMs: Date.now() - colabStart, httpStatus: res.status };
+      }
+    } catch {
+      checks.colab = { status: "offline", latencyMs: Date.now() - colabStart, note: "Circuit breaker ready" };
+    }
+  } else {
+    checks.colab = { status: "not_configured" };
+  }
+
+  // 4. Telegram Webhook Status
+  if (c.env.TELEGRAM_BOT_TOKEN) {
+    checks.telegram = {
+      status: "configured",
+      hasAllowedChatIds: Boolean(c.env.TELEGRAM_ALLOWED_CHAT_IDS),
+    };
+  } else {
+    checks.telegram = { status: "unconfigured" };
+  }
+
+  // 5. Workers AI Status
+  checks.workersAi = {
+    status: Boolean(c.env.AI) ? "available" : "unavailable",
+  };
+
+  // 6. Security Hygiene Audit
+  checks.securityAudit = validateEnvironmentSecurity(c.env);
+
+  const totalLatencyMs = Date.now() - startTime;
+  return c.json({
+    status: overallHealthy ? "healthy" : "degraded",
+    totalLatencyMs,
+    timestamp: new Date().toISOString(),
+    subsystems: checks,
   });
 });
 
@@ -550,8 +635,8 @@ app.post("/api/auth/login", async (c) => {
       return c.json({ error: "Server authentication configuration error: Missing production credentials" }, 500);
     }
 
-    // Verify username and PBKDF2 password
-    const userMatches = expectedUser ? username.trim().toLowerCase() === expectedUser.trim().toLowerCase() : false;
+    // Verify username and PBKDF2 password using constant-time comparison
+    const userMatches = expectedUser ? timingSafeEqualStr(username.trim().toLowerCase(), expectedUser.trim().toLowerCase()) : false;
     const passwordValid = passwordRecord ? await verifyPassword(password, passwordRecord) : false;
 
     if (!userMatches || !passwordValid) {

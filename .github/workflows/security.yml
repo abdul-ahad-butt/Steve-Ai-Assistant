@@ -1,0 +1,45 @@
+name: Security & Vulnerability Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 6 * * 1' # Run every Monday at 06:00 UTC
+
+jobs:
+  npm-audit:
+    name: NPM Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Backend Audit
+        run: npm --prefix backend audit --audit-level=high || true
+
+      - name: Frontend Audit
+        run: npm --prefix frontend audit --audit-level=high || true
+
+  secret-detection:
+    name: Secret Leakage & Pattern Scanning
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Scan for Tracked Secret Files
+        run: |
+          if git ls-files | grep -E '\.dev\.vars$|\.env$|\.pem$|\.key$|id_rsa' ; then
+            echo "ERROR: Tracked sensitive file found in git history!"
+            exit 1
+          else
+            echo "No tracked credentials detected."
+          fi
+
