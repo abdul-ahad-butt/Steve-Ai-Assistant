@@ -7,6 +7,7 @@ import { ChatView } from "./components/ChatView";
 import { TelegramSettings } from "./components/TelegramSettings";
 import { SettingsModal } from "./components/SettingsModal";
 import { BrainConfigModal } from "./components/BrainConfigModal";
+import { DriveVaultModal } from "./components/DriveVaultModal";
 import { MemoryTab } from "./components/MemoryTab";
 import { LessonsTab } from "./components/LessonsTab";
 import { ProjectBuilderTab } from "./components/ProjectBuilderTab";
@@ -19,15 +20,21 @@ export function App() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [brainConfigOpen, setBrainConfigOpen] = useState(false);
+  const [driveVaultOpen, setDriveVaultOpen] = useState(false);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
-  // Listen for open brain config modal event
+  // Listen for open brain config & drive vault modal events
   useEffect(() => {
     const handleOpenBrain = () => setBrainConfigOpen(true);
+    const handleOpenVault = () => setDriveVaultOpen(true);
     window.addEventListener("steve:open-brain-config", handleOpenBrain);
-    return () => window.removeEventListener("steve:open-brain-config", handleOpenBrain);
+    window.addEventListener("steve:open-drive-vault", handleOpenVault);
+    return () => {
+      window.removeEventListener("steve:open-brain-config", handleOpenBrain);
+      window.removeEventListener("steve:open-drive-vault", handleOpenVault);
+    };
   }, []);
 
   // Listen for auto study daemon state changes
@@ -120,6 +127,7 @@ export function App() {
         onToggleAutoStudy={toggleAutoStudyDaemon}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenBrainConfig={() => setBrainConfigOpen(true)}
+        onOpenDriveVault={() => setDriveVaultOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -157,6 +165,12 @@ export function App() {
       <BrainConfigModal
         isOpen={brainConfigOpen}
         onClose={() => setBrainConfigOpen(false)}
+      />
+
+      {/* 5TB Google Drive Storage Vault Modal */}
+      <DriveVaultModal
+        isOpen={driveVaultOpen}
+        onClose={() => setDriveVaultOpen(false)}
       />
     </div>
   );

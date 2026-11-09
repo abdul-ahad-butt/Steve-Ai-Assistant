@@ -166,3 +166,71 @@ CREATE TABLE IF NOT EXISTS training_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_training_sessions_created ON training_sessions(created_at DESC);
 
+-- 12. Persistent Chat Sessions Table (Tier 1 Instant Edge Restore)
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  active_project_id TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions(updated_at DESC);
+
+-- 13. Persistent Chat Messages Table
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  thought_process TEXT DEFAULT '',
+  brain_used TEXT DEFAULT '',
+  latency_ms INTEGER DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at ASC);
+
+-- 14. Saved Multi-File Projects Table (PWA, Cloudflare Pages/Workers, Firebase)
+CREATE TABLE IF NOT EXISTS saved_projects (
+  id TEXT PRIMARY KEY,
+  session_id TEXT DEFAULT '',
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  framework TEXT DEFAULT 'vanilla-pwa',
+  files_json TEXT NOT NULL,
+  drive_file_id TEXT DEFAULT '',
+  drive_sync_status TEXT DEFAULT 'pending',
+  deploy_status TEXT DEFAULT 'draft',
+  deploy_url TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_saved_projects_updated ON saved_projects(updated_at DESC);
+
+-- 15. Autonomous Learned Skills Table (Skill-First Dual-Brain Blueprints)
+CREATE TABLE IF NOT EXISTS learned_skills (
+  id TEXT PRIMARY KEY,
+  domain TEXT NOT NULL,
+  title TEXT NOT NULL,
+  skill_rules_md TEXT NOT NULL,
+  tools_json TEXT DEFAULT '[]',
+  drive_file_id TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_learned_skills_domain ON learned_skills(domain);
+
+-- 16. Dynamic Brain Endpoints Table
+CREATE TABLE IF NOT EXISTS brain_endpoints (
+  id TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 17. System Configuration & 5TB Google Drive Vault Settings Table
+CREATE TABLE IF NOT EXISTS system_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+

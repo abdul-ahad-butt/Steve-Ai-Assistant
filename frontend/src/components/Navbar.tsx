@@ -10,6 +10,7 @@ import {
   Code2,
 } from "lucide-react";
 import { ColabBrainPill, LocalBrainPill } from "./ColabBrainPill";
+import { DriveVaultPill } from "./DriveVaultPill";
 
 export type NavTab = "chat" | "memory" | "lessons" | "builder" | "telegram";
 
@@ -20,6 +21,7 @@ interface NavbarProps {
   onToggleAutoStudy: () => void;
   onOpenSettings: () => void;
   onOpenBrainConfig?: () => void;
+  onOpenDriveVault?: () => void;
   onLogout: () => void;
 }
 
@@ -30,6 +32,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleAutoStudy,
   onOpenSettings,
   onOpenBrainConfig,
+  onOpenDriveVault,
   onLogout,
 }) => {
   return (
@@ -139,6 +142,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               Auto-Study: <span className={autoStudyEnabled ? "text-purple-300 font-bold" : "text-slate-400"}>{autoStudyEnabled ? "ON" : "OFF"}</span>
             </span>
           </button>
+
+          {/* 5TB Google Drive Vault Status Pill */}
+          <DriveVaultPill onOpenModal={onOpenDriveVault} />
 
           {/* Live Gemma-4-12b-it 17GB Core Telemetry Pill */}
           <LocalBrainPill onOpenConfig={onOpenBrainConfig} />

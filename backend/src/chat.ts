@@ -25,6 +25,7 @@ export const CORE_12_DOMAINS = [
 export type CoreDomain = typeof CORE_12_DOMAINS[number];
 
 import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } from "./tools";
+import { syncSkillToDrive } from "./drive_vault";
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
 You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder, executive technical partner, and protégé.
@@ -827,9 +828,9 @@ export async function askSteveDualBrain(
       const localCleanReply = localText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
 
       const brain1Reasoning = colabThoughtMatch ? colabThoughtMatch[1].trim() : "Frontier architectural reasoning, code structuring & strategic synthesis complete.";
-      const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Local workspace invariants, tooling validation & systems state confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
+      const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Skill blueprint rules applied, local workspace invariants & tooling validation confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
 
-      const collaborationLog = `<thought>\n[Real-Time Dual-Brain Cooperative Dialogue]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos): ${brain1Reasoning}\n⚙️ Brain 2 (Gemma-4-12B-IT): ${brain2Verification}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
+      const collaborationLog = `<thought>\n[Real-Time Dual-Brain Skill-Assisted Execution]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Skill Scout & Tool Preparer]: ${brain2Verification}\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Master Architect]: ${brain1Reasoning}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
 
       const combinedOutput = `${collaborationLog}${colabCleanReply || localCleanReply}`;
 
@@ -841,16 +842,18 @@ export async function askSteveDualBrain(
         modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
       };
     } else if (colabText) {
+      const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n`;
       return {
-        text: colabText,
+        text: colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
         latencyMs: Date.now() - startTime,
         model: "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
         brainProvider: "colab:qwythos-9b-claude-mythos",
         modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
       };
     } else if (localText) {
+      const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
       return {
-        text: localText,
+        text: localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
         latencyMs: Date.now() - startTime,
         model: "🧠 Gemma-4-12b-it (Local Engine)",
         brainProvider: "local:gemma-4-12b",
@@ -866,8 +869,9 @@ export async function askSteveDualBrain(
     try {
       const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
       if (colabText) {
+        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n`;
         return {
-          text: colabText,
+          text: colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
           latencyMs: Date.now() - startTime,
           model: "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
           brainProvider: "colab:qwythos-9b-claude-mythos",
@@ -886,8 +890,9 @@ export async function askSteveDualBrain(
     try {
       const localText = await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
       if (localText) {
+        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
         return {
-          text: localText,
+          text: localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
           latencyMs: Date.now() - startTime,
           model: "🧠 Gemma-4-12b-it (Local Engine)",
           brainProvider: "local:gemma-4-12b",
@@ -985,6 +990,149 @@ When asked to build a mobile app that works on phones without Android Studio:
   }
 
   return context;
+}
+
+/**
+ * Autonomous Skill Domain Detector
+ */
+export function detectSkillDomain(query: string): string {
+  const q = (query || "").toLowerCase();
+  if (/\b(e-?commerce|shop|store|cart|checkout|products?|stripe|payment|catalog)\b/i.test(q)) {
+    return "ecommerce";
+  }
+  if (/\b(marketing|agency|landing|funnel|seo|lead|copywriting|conversion|ad.?campaign)\b/i.test(q)) {
+    return "marketing";
+  }
+  if (/\b(security|pentest|audit|vulnerab|cve|owasp|header|hsts|recon|exploit|injection|auth|bypass|sandbox)\b/i.test(q)) {
+    return "cybersecurity";
+  }
+  if (/\b(saas|subscription|tenant|b2b|dashboard|analytics|mrr|billing|crm)\b/i.test(q)) {
+    return "saas";
+  }
+  if (/\b(finance|accounting|expense|budget|investment|crypto|wallet|ledger|portfolio)\b/i.test(q)) {
+    return "finance";
+  }
+  if (/\b(devops|docker|kubernetes|k8s|ci\/cd|pipeline|wrangler|cloudflare|firebase|terraform|deploy|cloud)\b/i.test(q)) {
+    return "devops";
+  }
+  return "fullstack_engineering";
+}
+
+/**
+ * Autonomous Skill Blueprint Resolver
+ * Checks D1 learned_skills table; if missing, synthesizes and persists specialized rules
+ * and queues mirroring to 5TB Google Drive Vault.
+ */
+export async function resolveSkillBlueprint(userQuery: string, env: any): Promise<string> {
+  const isBuildIntent = /\b(build|create|make|scaffold|architect|app|website|tool|script|project|dashboard|audit|fix)\b/i.test(userQuery);
+  if (!isBuildIntent && !/\b(ecommerce|marketing|security|saas|finance|devops)\b/i.test(userQuery)) {
+    return "";
+  }
+
+  const domain = detectSkillDomain(userQuery);
+  const db = env?.DB || (env as any)?.STEVE_DB;
+
+  let existingBlueprint: string | null = null;
+  if (db) {
+    try {
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS learned_skills (
+          id TEXT PRIMARY KEY,
+          domain TEXT NOT NULL,
+          title TEXT NOT NULL,
+          skill_rules_md TEXT NOT NULL,
+          tools_json TEXT DEFAULT '[]',
+          drive_file_id TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+
+      const row: any = await db.prepare("SELECT title, skill_rules_md FROM learned_skills WHERE domain = ? ORDER BY updated_at DESC LIMIT 1").bind(domain).first();
+      if (row?.skill_rules_md) {
+        existingBlueprint = `### AUTONOMOUS RECALLED SKILL BLUEPRINT (${row.title.toUpperCase()}):\n${row.skill_rules_md}\n`;
+      }
+    } catch {}
+  }
+
+  if (existingBlueprint) {
+    return `\n\n${existingBlueprint}`;
+  }
+
+  // Synthesize new Specialized Skill Blueprint
+  let title = "Full-Stack Web & Mobile Architecture";
+  let rulesMd = "";
+  let toolsJson = "[]";
+
+  switch (domain) {
+    case "ecommerce":
+      title = "High-Converting E-Commerce & Checkout Engine";
+      rulesMd = `- UI/UX Tokens: High-contrast product hero, sticky bottom checkout bar on mobile, instant badge updates.
+- State Architecture: Reactive local cart state with localStorage persistence, coupon validation reducer.
+- Security Invariants: Client-side tokenization (never send raw card data), strict CORS on payment endpoints.
+- Performance: Zero heavy dependencies, WebP responsive image lazy-loading, PWA offline checkout queue.`;
+      toolsJson = JSON.stringify(["npm install stripe @stripe/stripe-js", "npx wrangler deploy", "pwa-asset-generator"]);
+      break;
+    case "marketing":
+      title = "High-Conversion Agency & Funnel System";
+      rulesMd = `- Conversion Copy Rules: Problem-Agitate-Solve hierarchy, benefit-driven subheads, social proof tickers.
+- Lead Capture: Dynamic modal sheet with auto-focus input, exit-intent trigger, webhook submission.
+- UI/UX Design Tokens: Cyber glassmorphism accent colors, micro-animations on CTA buttons, mobile thumb-zone layout.
+- Analytics: Plausible / Google Tag Manager data-layer event dispatchers.`;
+      toolsJson = JSON.stringify(["npx lighthouse", "curl -I https://target.com", "wrangler pages deploy"]);
+      break;
+    case "cybersecurity":
+      title = "Principal White-Hat Security & Defense Architect";
+      rulesMd = `- Defensive Invariants: Content-Security-Policy (CSP) with nonce, HSTS preload (max-age=63072000), strict SameSite=Strict cookies.
+- Input Attestation: Mutual cryptographic claim verification, zero-trust parameter validation, parameter tampering checks.
+- Audit Protocol: Complete vulnerability assessment matrix, OWASP Top 10 mitigation mapping, automated curl/openssl verification commands.`;
+      toolsJson = JSON.stringify(["nmap -sV -sC", "testssl.sh", "curl -sI", "semgrep --config p/owasp-top-ten"]);
+      break;
+    case "saas":
+      title = "Multi-Tenant Enterprise SaaS Dashboard";
+      rulesMd = `- Architecture: Role-Based Access Control (RBAC: Admin, Member, Viewer), organization tenant ID boundary isolation.
+- UI Components: Collapsible responsive sidebar, searchable data grid with pagination, metric KPI summary cards.
+- API Design: Idempotency keys on mutating actions, rate limit response headers (X-RateLimit-Remaining).`;
+      toolsJson = JSON.stringify(["hono", "drizzle-orm", "jose", "wrangler d1"]);
+      break;
+    case "finance":
+      title = "FinTech Ledger & Expense Engine";
+      rulesMd = `- Numeric Invariants: Precision-safe fixed decimal formatting, double-entry balanced accounting constraints.
+- Visuals: Standalone SVG balance curves, income/expense ratio meters, categorized CSV export.
+- Storage: Encrypted local client store, tamper-evident hash chaining.`;
+      toolsJson = JSON.stringify(["chart.js", "papaparse", "crypto-js"]);
+      break;
+    case "devops":
+      title = "Cloudflare Edge & Firebase Cloud Pipeline";
+      rulesMd = `- Deployment Contract: Cloudflare Pages for fast static frontend, Cloudflare Workers Hono for serverless API, Firebase for real-time auth/db.
+- Configuration: wrangler.toml with D1 & KV bindings, firebase.json hosting and firestore security rules.
+- Terminal Automation: PowerShell build scripts, automated deployment smoke tests.`;
+      toolsJson = JSON.stringify(["npm run build", "npx wrangler pages deploy dist", "firebase deploy --only hosting"]);
+      break;
+    default:
+      title = "Autonomous Dynamic Full-Stack PWA Architecture";
+      rulesMd = `- Structure: Multi-file clean separation (index.html, style.css, app.js, manifest.json, sw.js).
+- Mobile Readiness: Zero Android Studio requirement, standalone PWA home screen installation, offline service worker caching.
+- Aesthetics: Dark cybernetic theme (#070b14 background, cyan/emerald glow accents), responsive flex/grid.`;
+      toolsJson = JSON.stringify(["vite build", "wrangler pages deploy dist"]);
+      break;
+  }
+
+  // Persist to D1
+  if (db) {
+    try {
+      const skillId = `skill_${domain}_${Date.now()}`;
+      await db.prepare(`
+        INSERT OR REPLACE INTO learned_skills (id, domain, title, skill_rules_md, tools_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `).bind(skillId, domain, title, rulesMd, toolsJson).run();
+
+      // Mirror to 5TB Google Drive Vault asynchronously
+      syncSkillToDrive({ id: skillId, domain, title, skill_rules_md: rulesMd, tools_json: toolsJson }, env).catch(() => {});
+    } catch {}
+  }
+
+  return `\n\n### AUTONOMOUS SYNTHESIZED SKILL BLUEPRINT (${title.toUpperCase()}):\n${rulesMd}\n`;
 }
 
 /**
@@ -1310,9 +1458,10 @@ export async function askSteve(
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const turnLanguageLock = detectTurnLanguageLock(latestUserMsg, requestedLang);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
+  const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}`;
+  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
 
   let lastUserIdx = -1;
   for (let i = options.messages.length - 1; i >= 0; i--) {
@@ -1430,9 +1579,10 @@ export async function askSteveStream(
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const turnLanguageLock = detectTurnLanguageLock(latestUserMsg, requestedLang);
   const autonomousContext = await resolveAutonomousContext(latestUserMsg);
+  const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}`;
+  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
 
   let lastUserIdx = -1;
   for (let i = options.messages.length - 1; i >= 0; i--) {

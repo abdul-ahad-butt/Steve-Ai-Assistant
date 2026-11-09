@@ -531,7 +531,8 @@ export const api = {
     temperature = 0.7,
     maxTokens = 2048,
     image?: string,
-    language?: string
+    language?: string,
+    sessionId?: string
   ): Promise<ChatResponse> {
     // Route directly to Cloudflare Worker Edge Gemma / Llama / Gemini / Native Brain
     const keys = getActiveApiKeys();
@@ -568,6 +569,7 @@ export const api = {
         claudeApiKey: claudeKey,
         mentorKeys,
         language,
+        sessionId,
       }),
     });
   },
@@ -587,6 +589,7 @@ export const api = {
       onEvent?: (event: StreamEvent) => void;
       escalationConfig?: EscalationConfig;
       language?: string;
+      sessionId?: string;
     } = {}
   ): Promise<{ latencyMs: number; fullText: string }> {
     const startTime = Date.now();
@@ -639,6 +642,7 @@ export const api = {
           ...options.escalationConfig,
         },
         language: options.language,
+        sessionId: options.sessionId,
       }),
       signal: options.signal,
     });
@@ -1003,13 +1007,224 @@ export const api = {
     });
   },
 
-  async generateApp(prompt: string, framework = "pwa", projectName?: string): Promise<GenerateAppResponse> {
+  async generateApp(prompt: string, framework = "pwa", projectName?: string, sessionId?: string): Promise<GenerateAppResponse> {
     return this.request<GenerateAppResponse>("/api/builder/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, framework, projectName }),
+      body: JSON.stringify({ prompt, framework, projectName, sessionId }),
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 1. PERSISTENT CHAT SESSIONS & INSTANT RESTORE (CLOUDFLARE D1)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async getChatSessions(): Promise<{ sessions: ChatSessionItem[] }> {
+    return this.request<{ sessions: ChatSessionItem[] }>("/api/sessions", {
+      method: "GET",
+    });
+  },
+
+  async getChatSession(id: string): Promise<{ session: ChatSessionItem; messages: any[]; activeProject?: SavedProjectItem | null }> {
+    return this.request<{ session: ChatSessionItem; messages: any[]; activeProject?: SavedProjectItem | null }>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: "GET",
+    });
+  },
+
+  async createChatSession(params: { id?: string; title?: string; activeProjectId?: string }): Promise<{ success: boolean; session: ChatSessionItem }> {
+    return this.request<{ success: boolean; session: ChatSessionItem }>("/api/sessions", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async deleteChatSession(id: string): Promise<{ success: boolean; id: string }> {
+    return this.request<{ success: boolean; id: string }>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async saveChatMessage(sessionId: string, message: { role: string; content: string; thoughtProcess?: string; brainUsed?: string; latencyMs?: number }): Promise<{ success: boolean; id: string }> {
+    return this.request<{ success: boolean; id: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(message),
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 2. SAVED PROJECTS & LIVE APP STATE
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async getSavedProjects(): Promise<{ projects: SavedProjectItem[] }> {
+    return this.request<{ projects: SavedProjectItem[] }>("/api/projects", {
+      method: "GET",
+    });
+  },
+
+  async getSavedProject(id: string): Promise<{ project: SavedProjectItem }> {
+    return this.request<{ project: SavedProjectItem }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "GET",
+    });
+  },
+
+  async saveProject(project: { id?: string; sessionId?: string; name: string; slug?: string; framework?: string; files: Record<string, string>; deployStatus?: string; deployUrl?: string }): Promise<{ success: boolean; project: SavedProjectItem; driveSync?: any }> {
+    return this.request<{ success: boolean; project: SavedProjectItem; driveSync?: any }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(project),
+    });
+  },
+
+  async deleteProject(id: string): Promise<{ success: boolean; id: string }> {
+    return this.request<{ success: boolean; id: string }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 3. AUTONOMOUS LEARNED SKILLS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async getLearnedSkills(): Promise<{ skills: LearnedSkillItem[] }> {
+    return this.request<{ skills: LearnedSkillItem[] }>("/api/skills", {
+      method: "GET",
+    });
+  },
+
+  async saveLearnedSkill(skill: { id?: string; domain: string; title: string; rulesMd: string; toolsJson?: string }): Promise<{ success: boolean; skill: LearnedSkillItem }> {
+    return this.request<{ success: boolean; skill: LearnedSkillItem }>("/api/skills", {
+      method: "POST",
+      body: JSON.stringify(skill),
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 4. 5TB GOOGLE DRIVE CLOUD STORAGE VAULT
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async getDriveVaultStatus(): Promise<DriveVaultStatusResponse> {
+    return this.request<DriveVaultStatusResponse>("/api/drive/status", {
+      method: "GET",
+    });
+  },
+
+  async updateDriveConfig(webhookUrl: string): Promise<{ success: boolean; linked: boolean; latencyMs?: number; message?: string; error?: string }> {
+    return this.request<{ success: boolean; linked: boolean; latencyMs?: number; message?: string; error?: string }>("/api/drive/config", {
+      method: "POST",
+      body: JSON.stringify({ webhookUrl }),
+    });
+  },
+
+  async syncAllToDrive(): Promise<{ success: boolean; syncedProjects: number; syncedSkills: number; vaultFolder: string }> {
+    return this.request<{ success: boolean; syncedProjects: number; syncedSkills: number; vaultFolder: string }>("/api/drive/sync-all", {
+      method: "POST",
+    });
+  },
+
+  async getDriveTemplate(): Promise<string> {
+    const res = await fetch("/api/drive/template");
+    return res.text();
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 5. TERMINAL EXECUTION & INTERACTIVE CLOUD DEPLOYMENT
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async executeTerminalCommand(command: string, projectName?: string, confirmed = true): Promise<TerminalExecResponse> {
+    return this.request<TerminalExecResponse>("/api/terminal/execute", {
+      method: "POST",
+      body: JSON.stringify({ command, projectName, confirmed }),
+    });
+  },
+
+  async deployCloudflare(params: { projectId: string; apiToken?: string; accountId?: string; projectName?: string }): Promise<CloudflareDeployResponse> {
+    return this.request<CloudflareDeployResponse>("/api/deploy/cloudflare", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async injectFirebase(projectId: string, firebaseConfig: Record<string, string>): Promise<FirebaseInjectResponse> {
+    return this.request<FirebaseInjectResponse>("/api/deploy/firebase", {
+      method: "POST",
+      body: JSON.stringify({ projectId, firebaseConfig }),
     });
   },
 };
+
+export interface ChatSessionItem {
+  id: string;
+  title: string;
+  active_project_id?: string;
+  message_count?: number;
+  last_message?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedProjectItem {
+  id: string;
+  session_id?: string;
+  name: string;
+  slug: string;
+  framework: string;
+  files?: Record<string, string>;
+  files_json?: string;
+  drive_file_id?: string;
+  drive_sync_status?: string;
+  deploy_status?: string;
+  deploy_url?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LearnedSkillItem {
+  id: string;
+  domain: string;
+  title: string;
+  skill_rules_md: string;
+  tools_json?: string;
+  drive_file_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DriveVaultStatusResponse {
+  linked: boolean;
+  webhookConfigured: boolean;
+  webhookUrl?: string;
+  vaultFolder: string;
+  totalProjectsSynced: number;
+  totalSkillsSynced: number;
+  latencyMs?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface TerminalExecResponse {
+  success: boolean;
+  exit_code?: number;
+  stdout?: string;
+  stderr?: string;
+  cwd?: string;
+  duration_ms?: number;
+  error?: string;
+}
+
+export interface CloudflareDeployResponse {
+  success: boolean;
+  deployMode: string;
+  projectName: string;
+  instructions: string[];
+  deployUrl: string;
+  status: string;
+  error?: string;
+}
+
+export interface FirebaseInjectResponse {
+  success: boolean;
+  message: string;
+  files?: Record<string, string>;
+  error?: string;
+}
 
 export interface LiveBrainStatusResponse {
   primaryBrain: {

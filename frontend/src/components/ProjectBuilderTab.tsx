@@ -19,9 +19,13 @@ import {
   Sparkles,
   Zap,
   Loader2,
+  Save,
+  Rocket,
 } from "lucide-react";
 import { downloadZip } from "../lib/zip";
-import { api } from "../lib/api";
+import { api, type SavedProjectItem } from "../lib/api";
+import { DeploymentActionCard } from "./DeploymentActionCard";
+import { TerminalDrawer } from "./TerminalDrawer";
 
 // Pre-packaged Starter Templates
 const STARTER_TEMPLATES: Record<
@@ -335,6 +339,80 @@ export const ProjectBuilderTab: React.FC = () => {
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
 
+  // Cloudflare D1 & 5TB Google Drive persistence states
+  const [savedProjects, setSavedProjects] = useState<SavedProjectItem[]>([]);
+  const [currentProjectId, setCurrentProjectId] = useState<string>("");
+  const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [showDeploymentPanel, setShowDeploymentPanel] = useState<boolean>(false);
+  const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
+
+  // Auto-restore previous project from Cloudflare D1 on mount
+  useEffect(() => {
+    const loadSaved = async () => {
+      try {
+        const res = await api.getSavedProjects();
+        if (res.projects && res.projects.length > 0) {
+          setSavedProjects(res.projects);
+          const storedId = localStorage.getItem("steve_active_project_id");
+          const target = (storedId && res.projects.find((p) => p.id === storedId)) || res.projects[0];
+          if (target && target.files && Object.keys(target.files).length > 0) {
+            setCurrentProjectId(target.id);
+            setProjectName(target.name);
+            setFiles(target.files);
+            const firstFile = target.files["index.html"] ? "index.html" : Object.keys(target.files)[0];
+            setActiveFile(firstFile);
+            setEditorContent(target.files[firstFile] || "");
+            if (target.framework) setAppFramework(target.framework);
+          }
+        }
+      } catch {}
+    };
+    loadSaved();
+  }, []);
+
+  const handleSelectSavedProject = (projId: string) => {
+    const proj = savedProjects.find((p) => p.id === projId);
+    if (!proj || !proj.files) return;
+    const projFiles = proj.files;
+    setCurrentProjectId(proj.id);
+    localStorage.setItem("steve_active_project_id", proj.id);
+    setProjectName(proj.name);
+    setFiles(projFiles);
+    const firstFile = projFiles["index.html"] ? "index.html" : Object.keys(projFiles)[0];
+    if (firstFile) {
+      setActiveFile(firstFile);
+      setEditorContent(projFiles[firstFile] || "");
+    }
+    if (proj.framework) setAppFramework(proj.framework);
+  };
+
+  const handleSaveToCloudAndDrive = async () => {
+    setIsSavingProject(true);
+    setSaveSuccessMsg(null);
+    try {
+      const res = await api.saveProject({
+        id: currentProjectId || `proj_${Date.now()}`,
+        name: projectName,
+        files,
+        framework: appFramework,
+      });
+      if (res.success && res.project) {
+        setCurrentProjectId(res.project.id);
+        localStorage.setItem("steve_active_project_id", res.project.id);
+        setSaveSuccessMsg("Project persisted to Cloudflare D1 & mirrored to 5TB Drive Vault!");
+        setTimeout(() => setSaveSuccessMsg(null), 4000);
+        const updated = await api.getSavedProjects();
+        if (updated.projects) setSavedProjects(updated.projects);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`Failed to save project: ${msg}`);
+    } finally {
+      setIsSavingProject(false);
+    }
+  };
+
   const handleGenerateCustomApp = async () => {
     const trimmed = customPrompt.trim();
     if (!trimmed) return;
@@ -347,9 +425,25 @@ export const ProjectBuilderTab: React.FC = () => {
         const firstFile = res.files["index.html"] ? "index.html" : Object.keys(res.files)[0];
         setActiveFile(firstFile);
         setEditorContent(res.files[firstFile] || "");
-        setProjectName(res.projectName || "custom_app");
+        const pName = res.projectName || "custom_app";
+        setProjectName(pName);
         setGenerationStatus(`Architecture generated successfully by ${res.routing || "Dual-Brain Engine"} (${res.latencyMs || 0}ms).`);
         setTimeout(() => setGenerationStatus(null), 5000);
+
+        // Auto-save generated project to Cloudflare D1 & 5TB Google Drive Vault
+        api.saveProject({
+          name: pName,
+          files: res.files,
+          framework: appFramework,
+        }).then((saveRes) => {
+          if (saveRes.project) {
+            setCurrentProjectId(saveRes.project.id);
+            localStorage.setItem("steve_active_project_id", saveRes.project.id);
+            api.getSavedProjects().then((pRes) => {
+              if (pRes.projects) setSavedProjects(pRes.projects);
+            });
+          }
+        }).catch(() => {});
       } else {
         setGenerationStatus(res.error || "Generation complete");
       }
@@ -640,6 +734,22 @@ export const ProjectBuilderTab: React.FC = () => {
 
         {/* Template Quick Switcher & Actions */}
         <div className="flex items-center space-x-2.5">
+          {savedProjects.length > 0 && (
+            <select
+              value={currentProjectId}
+              onChange={(e) => handleSelectSavedProject(e.target.value)}
+              className="bg-[#0b1320] border border-cyan-500/40 text-xs text-cyan-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
+              title="Saved Projects from D1 & 5TB Google Drive"
+            >
+              <option value="">📁 Saved Cloud Projects ({savedProjects.length})...</option>
+              {savedProjects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({Object.keys(p.files || {}).length} files)
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             value={selectedTemplateKey}
             onChange={(e) => handleSelectTemplate(e.target.value)}
@@ -648,6 +758,48 @@ export const ProjectBuilderTab: React.FC = () => {
             <option value="pwa_expense_tracker">📱 Mobile Expense Tracker (PWA)</option>
             <option value="portfolio_website">🌐 Modern Portfolio Website</option>
           </select>
+
+          {/* Persist to D1 and 5TB Drive Vault */}
+          <button
+            type="button"
+            onClick={handleSaveToCloudAndDrive}
+            disabled={isSavingProject}
+            className="px-3 py-1.5 rounded-xl bg-purple-950/80 border border-purple-500/50 hover:bg-purple-900/80 text-purple-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
+            title="Persist to Cloudflare D1 & Mirror to 5TB Google Drive Vault"
+          >
+            {isSavingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            <span>{isSavingProject ? "Saving..." : "Save to Cloud & Drive"}</span>
+          </button>
+
+          {/* Toggle Deployment Card */}
+          <button
+            type="button"
+            onClick={() => setShowDeploymentPanel(!showDeploymentPanel)}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
+              showDeploymentPanel
+                ? "bg-cyan-500 text-slate-950 border-cyan-400 shadow-glow-cyan"
+                : "bg-[#0b1424] border-[#1e2e4a] text-cyan-300 hover:border-cyan-500/50"
+            }`}
+            title="Cloudflare Pages & Workers and Firebase Deployment Handshake"
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span>Deploy</span>
+          </button>
+
+          {/* Toggle Terminal Drawer */}
+          <button
+            type="button"
+            onClick={() => setShowTerminalDrawer(!showTerminalDrawer)}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
+              showTerminalDrawer
+                ? "bg-emerald-500 text-slate-950 border-emerald-400 shadow-glow-emerald"
+                : "bg-[#0b1424] border-[#1e2e4a] text-emerald-300 hover:border-emerald-500/50"
+            }`}
+            title="Open Live PowerShell & Tool Runner"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span>Terminal</span>
+          </button>
 
           {/* Download Zip Button */}
           <button
@@ -673,6 +825,43 @@ export const ProjectBuilderTab: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Save Success Banner */}
+      {saveSuccessMsg && (
+        <div className="px-4 py-2 bg-emerald-950/80 border-b border-emerald-500/40 text-xs font-mono text-emerald-200 flex items-center justify-between animate-fade-in shrink-0">
+          <span className="flex items-center space-x-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span>{saveSuccessMsg}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSaveSuccessMsg(null)}
+            className="text-slate-400 hover:text-white ml-2 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Expandable Deployment Card */}
+      {showDeploymentPanel && (
+        <div className="px-4 py-2 border-b border-cyber-border bg-[#050b16] shrink-0">
+          <DeploymentActionCard
+            projectId={currentProjectId || "active-builder"}
+            projectName={projectName}
+            files={files}
+            onFilesUpdated={(updated) => setFiles(updated)}
+            onDownloadZip={handleDownloadZip}
+          />
+        </div>
+      )}
+
+      {/* Expandable Terminal Drawer */}
+      {showTerminalDrawer && (
+        <div className="px-4 py-2 border-b border-cyber-border bg-[#050b16] shrink-0">
+          <TerminalDrawer projectName={projectName} />
+        </div>
+      )}
 
       {/* Live Dual-Brain App Generator Prompt Bar (Qwythos-9B Primary + Gemma-4-12B Secondary) */}
       <div className="bg-[#080e1b] border-b border-cyber-border/80 px-4 py-2.5 flex flex-wrap items-center gap-2.5 shrink-0">

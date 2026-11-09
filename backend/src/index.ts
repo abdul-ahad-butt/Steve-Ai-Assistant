@@ -43,6 +43,16 @@ import {
 } from "./tools";
 import { synthesizeNeuralAudio } from "./tts";
 import { scrubSecrets, timingSafeEqualStr, validateEnvironmentSecurity } from "./security";
+import {
+  resolveDriveWebhookUrl,
+  setActiveDriveWebhookUrl,
+  testDriveConnection,
+  syncProjectToDrive,
+  syncSkillToDrive,
+  syncChatSessionToDrive,
+  GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE,
+  DriveSyncResult,
+} from "./drive_vault";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -79,6 +89,8 @@ export interface Env {
   COLAB_QWYTHOS_API_URL?: string;
   DUAL_BRAIN_MODE?: string;
   BRAIN_SYNC_KEY?: string;
+  // Tier 2: 5TB Google Drive Storage Vault
+  GOOGLE_DRIVE_VAULT_WEBHOOK_URL?: string;
 }
 
 export interface AppVariables {
@@ -710,6 +722,613 @@ app.post("/api/brain/test-endpoint", optionalAuth, async (c) => {
   }
 });
 
+// ═════════════════════════════════════════════════════════════════════════════
+// CENTRAL D1 DATABASE SCHEMA INITIALIZER (TIER 1 PERSISTENT STORAGE)
+// ═════════════════════════════════════════════════════════════════════════════
+let isSchemaInitialized = false;
+
+export async function ensureDatabaseSchema(db: any) {
+  if (!db || isSchemaInitialized) return;
+  try {
+    await db.batch([
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          active_project_id TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS chat_messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          thought_process TEXT DEFAULT '',
+          brain_used TEXT DEFAULT '',
+          latency_ms INTEGER DEFAULT 0,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS saved_projects (
+          id TEXT PRIMARY KEY,
+          session_id TEXT DEFAULT '',
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          framework TEXT DEFAULT 'vanilla-pwa',
+          files_json TEXT NOT NULL,
+          drive_file_id TEXT DEFAULT '',
+          drive_sync_status TEXT DEFAULT 'pending',
+          deploy_status TEXT DEFAULT 'draft',
+          deploy_url TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS learned_skills (
+          id TEXT PRIMARY KEY,
+          domain TEXT NOT NULL,
+          title TEXT NOT NULL,
+          skill_rules_md TEXT NOT NULL,
+          tools_json TEXT DEFAULT '[]',
+          drive_file_id TEXT DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS brain_endpoints (
+          id TEXT PRIMARY KEY,
+          url TEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS system_config (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+    ]);
+    isSchemaInitialized = true;
+  } catch (err: any) {
+    console.warn("[D1-SCHEMA] Schema initialization note:", err.message);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. PERSISTENT CHAT SESSIONS & INSTANT EDGE RESTORE (TIER 1: CLOUDFLARE D1)
+// ═════════════════════════════════════════════════════════════════════════════
+
+// GET /api/sessions - List all saved chat sessions with counts & active project
+app.get("/api/sessions", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ sessions: [] });
+  await ensureDatabaseSchema(db);
+
+  try {
+    const res: any = await db.prepare(`
+      SELECT s.id, s.title, s.active_project_id, s.created_at, s.updated_at,
+             COUNT(m.id) as message_count,
+             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC LIMIT 1) as last_message
+      FROM chat_sessions s
+      LEFT JOIN chat_messages m ON s.id = m.session_id
+      GROUP BY s.id
+      ORDER BY s.updated_at DESC
+      LIMIT 100
+    `).all();
+
+    return c.json({ sessions: res?.results || [] });
+  } catch (err: any) {
+    return c.json({ error: "Failed to list sessions", details: err.message }, 500);
+  }
+});
+
+// GET /api/sessions/:id - Load full session history + linked project snapshot
+app.get("/api/sessions/:id", optionalAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const session: any = await db.prepare("SELECT * FROM chat_sessions WHERE id = ? LIMIT 1").bind(sessionId).first();
+    if (!session) return c.json({ error: "Session not found" }, 404);
+
+    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").bind(sessionId).all();
+
+    let project: any = null;
+    if (session.active_project_id) {
+      project = await db.prepare("SELECT * FROM saved_projects WHERE id = ? LIMIT 1").bind(session.active_project_id).first();
+      if (project && project.files_json) {
+        try { project.files = JSON.parse(project.files_json); } catch {}
+      }
+    }
+
+    return c.json({
+      session,
+      messages: msgs?.results || [],
+      activeProject: project,
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to load session", details: err.message }, 500);
+  }
+});
+
+// POST /api/sessions - Create or update a session
+app.post("/api/sessions", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const id = String(body.id || `session_${Date.now()}`).trim();
+    const title = String(body.title || "New Chat Session").trim();
+    const activeProjectId = String(body.activeProjectId || body.active_project_id || "").trim();
+
+    await db.prepare(`
+      INSERT OR REPLACE INTO chat_sessions (id, title, active_project_id, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(id, title, activeProjectId).run();
+
+    return c.json({ success: true, session: { id, title, activeProjectId } });
+  } catch (err: any) {
+    return c.json({ error: "Failed to save session", details: err.message }, 500);
+  }
+});
+
+// DELETE /api/sessions/:id - Delete session and associated messages
+app.delete("/api/sessions/:id", optionalAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (db) {
+    try {
+      await db.prepare("DELETE FROM chat_messages WHERE session_id = ?").bind(sessionId).run();
+      await db.prepare("DELETE FROM chat_sessions WHERE id = ?").bind(sessionId).run();
+    } catch {}
+  }
+  return c.json({ success: true, id: sessionId });
+});
+
+// POST /api/sessions/:id/messages - Save message directly
+app.post("/api/sessions/:id/messages", optionalAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const id = String(body.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const role = String(body.role || "user");
+    const content = String(body.content || "");
+    const thoughtProcess = String(body.thoughtProcess || body.thought_process || "");
+    const brainUsed = String(body.brainUsed || body.brain_used || "");
+    const latencyMs = Number(body.latencyMs || body.latency_ms || 0);
+
+    // Ensure session exists
+    await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, content.slice(0, 45) || "Active Chat").run();
+
+    await db.prepare(`
+      INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(id, sessionId, role, content, thoughtProcess, brainUsed, latencyMs).run();
+
+    await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sessionId).run();
+
+    return c.json({ success: true, id });
+  } catch (err: any) {
+    return c.json({ error: "Failed to persist message", details: err.message }, 500);
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. SAVED MULTI-FILE PROJECTS (EDGE D1 + 5TB GOOGLE DRIVE VAULT MIRROR)
+// ═════════════════════════════════════════════════════════════════════════════
+
+// GET /api/projects - List saved projects
+app.get("/api/projects", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ projects: [] });
+  await ensureDatabaseSchema(db);
+
+  try {
+    const res: any = await db.prepare(`
+      SELECT id, session_id, name, slug, framework, drive_file_id, drive_sync_status, deploy_status, deploy_url, created_at, updated_at
+      FROM saved_projects
+      ORDER BY updated_at DESC
+      LIMIT 100
+    `).all();
+
+    return c.json({ projects: res?.results || [] });
+  } catch (err: any) {
+    return c.json({ error: "Failed to list projects", details: err.message }, 500);
+  }
+});
+
+// GET /api/projects/:id - Load single project with files
+app.get("/api/projects/:id", optionalAuth, async (c) => {
+  const projectId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const proj: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1").bind(projectId, projectId).first();
+    if (!proj) return c.json({ error: "Project not found" }, 404);
+
+    let files: Record<string, string> = {};
+    if (proj.files_json) {
+      try { files = JSON.parse(proj.files_json); } catch {}
+    }
+
+    return c.json({
+      project: {
+        ...proj,
+        files,
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to load project", details: err.message }, 500);
+  }
+});
+
+// POST /api/projects - Save/update project and auto-mirror to 5TB Google Drive Vault
+app.post("/api/projects", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const name = String(body.name || "Untitled App").trim();
+    const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9_-]/g, "_")).slice(0, 50);
+    const id = String(body.id || `proj_${slug}_${Date.now()}`);
+    const sessionId = String(body.sessionId || body.session_id || "").trim();
+    const framework = String(body.framework || "pwa").trim();
+    const files = body.files && typeof body.files === "object" ? body.files : {};
+    const filesJson = JSON.stringify(files);
+    const deployStatus = String(body.deployStatus || body.deploy_status || "draft");
+    const deployUrl = String(body.deployUrl || body.deploy_url || "");
+
+    await db.prepare(`
+      INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, deploy_url, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(id, sessionId, name, slug, framework, filesJson, deployStatus, deployUrl).run();
+
+    // If session provided, link project as active
+    if (sessionId) {
+      await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(id, sessionId).run();
+    }
+
+    // Trigger async mirror to 5TB Google Drive Vault
+    let driveResult: DriveSyncResult = { success: false, error: "Drive not linked" };
+    try {
+      driveResult = await syncProjectToDrive({ id, name, slug, framework, files }, c.env);
+      if (driveResult.success && driveResult.driveFileId) {
+        await db.prepare("UPDATE saved_projects SET drive_file_id = ?, drive_sync_status = 'synced' WHERE id = ?").bind(driveResult.driveFileId, id).run();
+      }
+    } catch {}
+
+    return c.json({
+      success: true,
+      project: { id, sessionId, name, slug, framework, deployStatus, deployUrl },
+      driveSync: driveResult,
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to save project", details: err.message }, 500);
+  }
+});
+
+// DELETE /api/projects/:id - Delete project
+app.delete("/api/projects/:id", optionalAuth, async (c) => {
+  const projectId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (db) {
+    try {
+      await db.prepare("DELETE FROM saved_projects WHERE id = ?").bind(projectId).run();
+    } catch {}
+  }
+  return c.json({ success: true, id: projectId });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. AUTONOMOUS LEARNED SKILLS (SKILL-FIRST BLUEPRINTS)
+// ═════════════════════════════════════════════════════════════════════════════
+
+app.get("/api/skills", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ skills: [] });
+  await ensureDatabaseSchema(db);
+
+  try {
+    const res: any = await db.prepare("SELECT * FROM learned_skills ORDER BY updated_at DESC LIMIT 50").all();
+    return c.json({ skills: res?.results || [] });
+  } catch (err: any) {
+    return c.json({ error: "Failed to list skills", details: err.message }, 500);
+  }
+});
+
+app.post("/api/skills", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const domain = String(body.domain || "general").trim().toLowerCase();
+    const title = String(body.title || `${domain.toUpperCase()} Architecture`).trim();
+    const id = String(body.id || `skill_${domain}_${Date.now()}`);
+    const rulesMd = String(body.rulesMd || body.skill_rules_md || "");
+    const toolsJson = String(body.toolsJson || body.tools_json || "[]");
+
+    await db.prepare(`
+      INSERT OR REPLACE INTO learned_skills (id, domain, title, skill_rules_md, tools_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(id, domain, title, rulesMd, toolsJson).run();
+
+    // Mirror to 5TB Drive Vault
+    syncSkillToDrive({ id, domain, title, skill_rules_md: rulesMd, tools_json: toolsJson }, c.env).catch(() => {});
+
+    return c.json({ success: true, skill: { id, domain, title } });
+  } catch (err: any) {
+    return c.json({ error: "Failed to save skill", details: err.message }, 500);
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4. 5TB GOOGLE DRIVE VAULT BRIDGE ENDPOINTS
+// ═════════════════════════════════════════════════════════════════════════════
+
+// GET /api/drive/status - Check Drive Vault linkage & latency
+app.get("/api/drive/status", optionalAuth, async (c) => {
+  const webhookUrl = await resolveDriveWebhookUrl(c.env);
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+
+  let totalProjectsSynced = 0;
+  let totalSkillsSynced = 0;
+  if (db) {
+    try {
+      const pCount: any = await db.prepare("SELECT COUNT(*) as cnt FROM saved_projects WHERE drive_sync_status = 'synced'").first();
+      totalProjectsSynced = pCount?.cnt || 0;
+      const sCount: any = await db.prepare("SELECT COUNT(*) as cnt FROM learned_skills WHERE drive_file_id != ''").first();
+      totalSkillsSynced = sCount?.cnt || 0;
+    } catch {}
+  }
+
+  if (!webhookUrl) {
+    return c.json({
+      linked: false,
+      webhookConfigured: false,
+      vaultFolder: "Steve_AI_5TB_Vault",
+      totalProjectsSynced,
+      totalSkillsSynced,
+      message: "Google Drive Vault Webhook URL is not configured. Configure in Settings.",
+    });
+  }
+
+  const probe = await testDriveConnection(webhookUrl);
+  return c.json({
+    linked: probe.connected,
+    webhookConfigured: true,
+    webhookUrl,
+    vaultFolder: probe.folder || "Steve_AI_5TB_Vault",
+    latencyMs: probe.latencyMs,
+    totalProjectsSynced,
+    totalSkillsSynced,
+    error: probe.error,
+  });
+});
+
+// POST /api/drive/config - Configure Google Drive Webhook URL
+app.post("/api/drive/config", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const rawUrl = String(body.webhookUrl || body.url || "").trim();
+    if (!rawUrl) {
+      return c.json({ error: "webhookUrl is required" }, 400);
+    }
+
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (db) {
+      await db.prepare("CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
+      await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)").bind(rawUrl).run();
+    }
+    if (c.env.KV_MEMORY) {
+      try { await c.env.KV_MEMORY.put("GOOGLE_DRIVE_VAULT_WEBHOOK_URL", rawUrl); } catch {}
+    }
+
+    setActiveDriveWebhookUrl(rawUrl);
+    c.env.GOOGLE_DRIVE_VAULT_WEBHOOK_URL = rawUrl;
+
+    const probe = await testDriveConnection(rawUrl);
+    return c.json({
+      success: true,
+      linked: probe.connected,
+      latencyMs: probe.latencyMs,
+      message: probe.connected ? "5TB Google Drive Vault connected successfully!" : "Saved URL, but test ping timed out.",
+      error: probe.error,
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to configure Drive webhook", details: err.message }, 500);
+  }
+});
+
+// POST /api/drive/sync-all - Bulk mirror all projects & skills to Drive Vault
+app.post("/api/drive/sync-all", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+
+  try {
+    const projects: any = await db.prepare("SELECT * FROM saved_projects ORDER BY updated_at DESC LIMIT 20").all();
+    const skills: any = await db.prepare("SELECT * FROM learned_skills ORDER BY updated_at DESC LIMIT 20").all();
+
+    let syncedProjects = 0;
+    let syncedSkills = 0;
+
+    for (const p of projects?.results || []) {
+      try {
+        const files = p.files_json ? JSON.parse(p.files_json) : {};
+        const res = await syncProjectToDrive({ id: p.id, name: p.name, slug: p.slug, framework: p.framework, files }, c.env);
+        if (res.success) {
+          syncedProjects++;
+          await db.prepare("UPDATE saved_projects SET drive_sync_status = 'synced', drive_file_id = ? WHERE id = ?").bind(res.driveFileId, p.id).run();
+        }
+      } catch {}
+    }
+
+    for (const s of skills?.results || []) {
+      try {
+        const res = await syncSkillToDrive({ id: s.id, domain: s.domain, title: s.title, skill_rules_md: s.skill_rules_md, tools_json: s.tools_json }, c.env);
+        if (res.success) {
+          syncedSkills++;
+          await db.prepare("UPDATE learned_skills SET drive_file_id = ? WHERE id = ?").bind(res.driveFileId, s.id).run();
+        }
+      } catch {}
+    }
+
+    return c.json({
+      success: true,
+      syncedProjects,
+      syncedSkills,
+      vaultFolder: "Steve_AI_5TB_Vault",
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to execute bulk sync", details: err.message }, 500);
+  }
+});
+
+// GET /api/drive/template - Download Google Apps Script code for 5TB Google Drive setup
+app.get("/api/drive/template", optionalAuth, (c) => {
+  return c.text(GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE, 200, {
+    "Content-Type": "text/plain; charset=utf-8",
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 5. TERMINAL EXECUTION & INTERACTIVE CLOUD DEPLOYMENT HANDSHAKE
+// ═════════════════════════════════════════════════════════════════════════════
+
+// POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
+app.post("/api/terminal/execute", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const command = String(body.command || "").trim();
+    const projectName = String(body.projectName || "").trim();
+    const confirmed = Boolean(body.confirmed ?? true);
+
+    if (!command) {
+      return c.json({ error: "Command is required" }, 400);
+    }
+
+    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+
+    // Proxy to local engine
+    const res = await fetch(`${engineUrl}/api/local/exec-shell`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
+      body: JSON.stringify({ command, project_name: projectName, confirmed }),
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+    return c.json(data, res.status as any);
+  } catch (err: any) {
+    return c.json({
+      error: "Failed to proxy command to local Brain 2 engine",
+      details: err.message,
+      instructions: "Ensure engine/app.py is running on http://127.0.0.1:8000 or tunnel is connected.",
+    }, 503);
+  }
+});
+
+// POST /api/deploy/cloudflare - Interactive Cloudflare Pages/Workers Deployment Bridge
+app.post("/api/deploy/cloudflare", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const projectId = String(body.projectId || "").trim();
+    const apiToken = String(body.apiToken || body.CLOUDFLARE_API_TOKEN || "").trim();
+    const accountId = String(body.accountId || body.CLOUDFLARE_ACCOUNT_ID || "").trim();
+    const projectName = String(body.projectName || "steve-app").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (db && projectId) {
+      await db.prepare("UPDATE saved_projects SET deploy_status = 'deploying' WHERE id = ?").bind(projectId).run();
+    }
+
+    // Return deployment command instructions & direct payload
+    return c.json({
+      success: true,
+      deployMode: apiToken && accountId ? "direct-api" : "cli-instructions",
+      projectName,
+      instructions: [
+        `npx wrangler pages deploy dist --project-name ${projectName}`,
+        `npx wrangler deploy`,
+      ],
+      deployUrl: `https://${projectName}.pages.dev`,
+      status: "ready_to_deploy",
+    });
+  } catch (err: any) {
+    return c.json({ error: "Deployment handshake failed", details: err.message }, 500);
+  }
+});
+
+// POST /api/deploy/firebase - Inject Firebase Credentials into Project
+app.post("/api/deploy/firebase", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const projectId = String(body.projectId || "").trim();
+    const firebaseConfig = body.firebaseConfig || {};
+
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (!db || !projectId) {
+      return c.json({ error: "Database or Project ID missing" }, 400);
+    }
+
+    const proj: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? LIMIT 1").bind(projectId).first();
+    if (!proj) return c.json({ error: "Project not found" }, 404);
+
+    let files: Record<string, string> = {};
+    if (proj.files_json) {
+      try { files = JSON.parse(proj.files_json); } catch {}
+    }
+
+    // Inject firebase config into app.js
+    const configSnippet = `\n// Firebase App Configuration (Injected by Steve)\nconst firebaseConfig = ${JSON.stringify(firebaseConfig, null, 2)};\n`;
+    if (files["app.js"]) {
+      files["app.js"] = configSnippet + files["app.js"];
+    } else {
+      files["firebase-config.js"] = configSnippet;
+    }
+
+    // Add firebase.json if missing
+    if (!files["firebase.json"]) {
+      files["firebase.json"] = JSON.stringify({
+        hosting: {
+          public: ".",
+          ignore: ["firebase.json", "**/.*", "**/node_modules/**"],
+          rewrites: [{ source: "**", destination: "/index.html" }]
+        }
+      }, null, 2);
+    }
+
+    await db.prepare("UPDATE saved_projects SET files_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(JSON.stringify(files), projectId).run();
+
+    return c.json({
+      success: true,
+      message: "Firebase credentials and hosting configuration injected into project files!",
+      files,
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to inject Firebase configuration", details: err.message }, 500);
+  }
+});
+
 app.get("/api/test/ratelimit", (c) => {
   return c.json({ success: true, message: "Rate limit test ping OK" });
 });
@@ -1206,6 +1825,23 @@ app.post("/api/chat", optionalAuth, async (c) => {
       (c as any).executionCtx.waitUntil(bgMemoryTask);
     } else {
       bgMemoryTask.catch(() => {});
+    }
+
+    // Tier 1: Auto-persist conversation to D1 chat_messages if sessionId provided
+    if (db && body.sessionId) {
+      const sId = String(body.sessionId);
+      const thoughtMatch = result.text.match(/<thought>([\s\S]*?)<\/thought>/i);
+      const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
+      const persistTask = (async () => {
+        try {
+          await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, latestMsg.slice(0, 50) || "Active Chat Session").run();
+          await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
+          await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)").bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
+          await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
+        } catch {}
+      })();
+      if ((c as any).executionCtx?.waitUntil) (c as any).executionCtx.waitUntil(persistTask);
+      else persistTask.catch(() => {});
     }
 
     const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
@@ -2043,13 +2679,41 @@ h1 { color: var(--cyan); margin-top: 0; }`;
       files["app.js"] = `document.getElementById('content').innerHTML = '<p>Generated from Dual-Brain specification: ${userPrompt.replace(/'/g, "\\'")}</p>';`;
     }
 
+    // Auto-persist generated project to D1 saved_projects & mirror to 5TB Drive Vault
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    const projectId = `proj_${projectName}_${Date.now()}`;
+    let driveSyncResult: any = { success: false };
+
+    if (db) {
+      try {
+        await ensureDatabaseSchema(db);
+        await db.prepare(`
+          INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
+        `).bind(projectId, String(body.sessionId || ""), projectName, projectName, framework, JSON.stringify(files)).run();
+
+        if (body.sessionId) {
+          await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(projectId, String(body.sessionId)).run();
+        }
+
+        driveSyncResult = await syncProjectToDrive({ id: projectId, name: projectName, slug: projectName, framework, files }, c.env).catch(() => ({ success: false }));
+        if (driveSyncResult.success && driveSyncResult.driveFileId) {
+          await db.prepare("UPDATE saved_projects SET drive_file_id = ?, drive_sync_status = 'synced' WHERE id = ?").bind(driveSyncResult.driveFileId, projectId).run();
+        }
+      } catch (dbErr: any) {
+        console.warn("[BUILDER-GENERATE] D1 save note:", dbErr?.message);
+      }
+    }
+
     return c.json({
       success: true,
+      projectId,
       projectName,
       files,
       thought,
       routing: chatResponse.model || "Dual-Brain Engine",
       latencyMs: chatResponse.latencyMs || 0,
+      driveSync: driveSyncResult,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);

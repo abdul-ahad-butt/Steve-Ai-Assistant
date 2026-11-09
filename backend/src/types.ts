@@ -23,6 +23,8 @@ export interface SteveChatOptions {
   deepseekKey?: string;
   escalationConfig?: EscalationConfig;
   language?: string;
+  sessionId?: string;
+  activeProjectId?: string;
 }
 
 export interface ChatResponse {

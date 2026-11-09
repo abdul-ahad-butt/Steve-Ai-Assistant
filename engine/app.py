@@ -1119,6 +1119,55 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
         logger.error(f"[SHELL-EXEC] Failed: {e}")
         return JSONResponse(status_code=500, content={"error": f"Failed to execute command: {str(e)}"})
 
+
+# -------------------------------------------------------------
+# AUTONOMOUS TOOL FACTORY (Self-Built Tools in workspace/tools/)
+# -------------------------------------------------------------
+class ToolCreationRequest(BaseModel):
+    tool_name: str
+    category: str = "cybersecurity"  # cybersecurity | marketing | devops
+    script_filename: str = "tool.py"
+    content: str
+    requirements: Optional[List[str]] = None
+
+
+@app.post("/api/tools/create")
+async def api_create_tool(req: ToolCreationRequest):
+    """
+    Creates reusable Python/Node/PowerShell tools inside workspace/tools/<tool_name>/
+    """
+    clean_name = "".join(c for c in req.tool_name if c.isalnum() or c in ("-", "_")).strip().lower()
+    if not clean_name:
+        return JSONResponse(status_code=400, content={"error": "Invalid tool_name"})
+
+    workspace_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "workspace"))
+    tool_dir = os.path.join(workspace_root, "tools", clean_name)
+    os.makedirs(tool_dir, exist_ok=True)
+
+    clean_filename = os.path.basename(req.script_filename.strip())
+    script_path = os.path.join(tool_dir, clean_filename)
+
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(req.content)
+
+    manifest_path = os.path.join(tool_dir, "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "name": clean_name,
+            "category": req.category,
+            "entrypoint": clean_filename,
+            "requirements": req.requirements or [],
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S")
+        }, f, indent=2)
+
+    return {
+        "success": True,
+        "tool_name": clean_name,
+        "path": script_path,
+        "category": req.category,
+        "entrypoint": clean_filename
+    }
+
 STEVE_CANONICAL_VOICE_ID = os.getenv("STEVE_CANONICAL_VOICE_ID", "hi-IN-MadhurNeural")
 
 @app.post("/api/voice/synthesize")

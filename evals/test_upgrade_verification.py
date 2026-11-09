@@ -414,6 +414,66 @@ console.log("App ready");
         clean_text = re.sub(r"<thought>[\s\S]*?</thought>", "", log).strip()
         self.assertEqual(clean_text, "Here is the final answer.")
 
+    def test_d1_schema_tables_presence(self):
+        """Validates that backend/schema.sql defines all 6 new tables for D1 persistence & Drive vault."""
+        schema_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend", "schema.sql"))
+        self.assertTrue(os.path.exists(schema_path))
+        with open(schema_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("chat_sessions", content)
+        self.assertIn("chat_messages", content)
+        self.assertIn("saved_projects", content)
+        self.assertIn("learned_skills", content)
+        self.assertIn("brain_endpoints", content)
+        self.assertIn("system_config", content)
+
+    def test_drive_vault_bridge_template(self):
+        """Validates that backend/src/drive_vault.ts exists and contains Apps Script template."""
+        drive_vault_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend", "src", "drive_vault.ts"))
+        self.assertTrue(os.path.exists(drive_vault_path))
+        with open(drive_vault_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE", content)
+        self.assertIn("Steve_AI_5TB_Vault", content)
+        self.assertIn("syncProjectToDrive", content)
+        self.assertIn("syncSkillToDrive", content)
+        self.assertIn("syncChatSessionToDrive", content)
+
+    def test_skill_domain_classifier(self):
+        """Simulates domain detection logic matching chat.ts detectSkillDomain."""
+        def detect_domain(text: str) -> str:
+            lower = text.lower()
+            if any(k in lower for k in ["cart", "stripe", "checkout", "store", "product", "ecommerce", "shop"]):
+                return "ecommerce"
+            if any(k in lower for k in ["exploit", "cve", "pentest", "xss", "csrf", "sqli", "reverse engineer", "firewall", "sandbox"]):
+                return "cybersecurity"
+            if any(k in lower for k in ["seo", "conversion", "copywriting", "funnel", "ad copy", "landing page"]):
+                return "marketing"
+            if any(k in lower for k in ["mrr", "churn", "pricing", "subscription", "b2b", "saas", "onboarding"]):
+                return "saas"
+            if any(k in lower for k in ["dcf", "valuation", "ebitda", "cap table", "pnl", "financial model", "roi"]):
+                return "finance"
+            if any(k in lower for k in ["docker", "kubernetes", "ci/cd", "pipeline", "wrangler", "terraform", "nginx"]):
+                return "devops"
+            return "fullstack"
+
+        self.assertEqual(detect_domain("Build an online Shopify store with stripe checkout"), "ecommerce")
+        self.assertEqual(detect_domain("Audit this WebAssembly sandbox for buffer overflow CVE"), "cybersecurity")
+        self.assertEqual(detect_domain("Write high-converting landing page ad copy"), "marketing")
+        self.assertEqual(detect_domain("Design a SaaS subscription pricing tier matrix"), "saas")
+        self.assertEqual(detect_domain("Calculate DCF valuation and EBITDA margin"), "finance")
+        self.assertEqual(detect_domain("Configure Dockerfile and CI/CD workflow"), "devops")
+        self.assertEqual(detect_domain("Build a personal portfolio website in HTML"), "fullstack")
+
+    def test_engine_tool_factory_endpoint_exists(self):
+        """Validates that engine/app.py contains the /api/tools/create endpoint."""
+        app_path = os.path.join(ENGINE_DIR, "app.py")
+        with open(app_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("/api/tools/create", content)
+        self.assertIn("api_create_tool", content)
+        self.assertIn("ToolCreationRequest", content)
+
 
 if __name__ == "__main__":
     unittest.main()

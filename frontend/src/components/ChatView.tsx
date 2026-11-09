@@ -25,8 +25,10 @@ import {
   VolumeX,
   Mic,
   BookOpen,
+  MessageSquare,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { downloadZip } from "../lib/zip";
 import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
@@ -35,6 +37,9 @@ import { VoiceRoomModal } from "./VoiceRoomModal";
 import { VisionFeed } from "./VisionFeed";
 import { useVoice, VOICE_LANGUAGES } from "../hooks/useVoice";
 import { useCamera } from "../hooks/useCamera";
+import { ChatHistoryDrawer } from "./ChatHistoryDrawer";
+import { DeploymentActionCard } from "./DeploymentActionCard";
+import type { ChatSessionItem, SavedProjectItem } from "../lib/api";
 
 interface ChatViewProps {
   systemPromptOverride: string;
@@ -305,6 +310,106 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }));
 
   const [isVoiceRoomOpen, setIsVoiceRoomOpen] = useState(false);
+  const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
+    return localStorage.getItem("steve_active_session_id") || `session_${Date.now()}`;
+  });
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [activeProject, setActiveProject] = useState<SavedProjectItem | null>(null);
+
+  // Auto-restore previous chat session and project from Cloudflare D1 on page reload
+  useEffect(() => {
+    const initSession = async () => {
+      try {
+        const stored = localStorage.getItem("steve_active_session_id");
+        const res = await api.getChatSessions();
+        const existing = res.sessions || [];
+
+        const targetId = stored && existing.some((s) => s.id === stored)
+          ? stored
+          : existing[0]?.id;
+
+        if (targetId) {
+          setCurrentSessionId(targetId);
+          localStorage.setItem("steve_active_session_id", targetId);
+          const data = await api.getChatSession(targetId);
+          if (data?.messages && data.messages.length > 0) {
+            const formatted: DisplayMessage[] = data.messages.map((m: any) => ({
+              id: m.id || `msg-${Date.now()}`,
+              role: m.role,
+              content: m.content,
+              thought: m.thought_process,
+              finalContent: m.content,
+              latencyMs: m.latency_ms,
+              brainProvider: m.brain_used,
+              timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            }));
+            setMessages(formatted);
+          }
+          if (data?.activeProject) {
+            setActiveProject(data.activeProject);
+          }
+        }
+      } catch {}
+    };
+    initSession();
+  }, []);
+
+  const handleSelectSession = async (session: ChatSessionItem) => {
+    setCurrentSessionId(session.id);
+    localStorage.setItem("steve_active_session_id", session.id);
+    try {
+      const data = await api.getChatSession(session.id);
+      if (data?.messages && data.messages.length > 0) {
+        const formatted: DisplayMessage[] = data.messages.map((m: any) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          thought: m.thought_process,
+          finalContent: m.content,
+          latencyMs: m.latency_ms,
+          brainProvider: m.brain_used,
+          timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        }));
+        setMessages(formatted);
+      } else {
+        setMessages([
+          {
+            id: `initial-steve-${Date.now()}`,
+            role: "assistant",
+            content: "Hey there! Ready to continue our work. What would you like to build or discuss?",
+            finalContent: "Hey there! Ready to continue our work. What would you like to build or discuss?",
+            emotion: "happy",
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          }
+        ]);
+      }
+      if (data?.activeProject) {
+        setActiveProject(data.activeProject);
+      } else {
+        setActiveProject(null);
+      }
+    } catch {}
+  };
+
+  const handleNewChat = () => {
+    const newId = `session_${Date.now()}`;
+    setCurrentSessionId(newId);
+    localStorage.setItem("steve_active_session_id", newId);
+    setActiveProject(null);
+    setMessages([
+      {
+        id: `initial-steve-${Date.now()}`,
+        role: "assistant",
+        content: "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. What new project or challenge are we tackling today?",
+        finalContent: "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. What new project or challenge are we tackling today?",
+        emotion: "happy",
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      }
+    ]);
+    api.createChatSession({ id: newId, title: "New Conversation" }).then(() => {
+      window.dispatchEvent(new CustomEvent("steve:sessions-updated"));
+    }).catch(() => {});
+  };
 
   const handleVoiceMessageLogged = (userText: string, assistantReply: string) => {
     const timestamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -574,6 +679,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           );
         },
         {
+          sessionId: currentSessionId,
           systemOverride: systemPromptOverride,
           temperature,
           image: imageToSend,
@@ -703,6 +809,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (autoRead && (finalParsed.final || fullContent)) {
         speak(finalParsed.final || fullContent, emotionToUse);
       }
+
+      // Notify history drawer of new turns
+      window.dispatchEvent(new CustomEvent("steve:sessions-updated"));
     } catch (err: unknown) {
       if ((err as Error)?.name === "AbortError") {
         setMessages((prev) =>
@@ -923,17 +1032,41 @@ export const ChatView: React.FC<ChatViewProps> = ({
   ];
 
   return (
-    <div className="flex flex-col h-full bg-cyber-950 relative">
-      {/* Subheader Toolbar & Avatar Widget */}
-      <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <SteveAvatar
-              status={avatarStatus}
-              size="sm"
-              emotion={currentEmotion}
-              audioLevel={voiceAudioLevel}
-            />
+    <div className="flex flex-row h-full w-full overflow-hidden bg-cyber-950 relative">
+      {/* Collapsible Session & Project History Drawer */}
+      <ChatHistoryDrawer
+        isOpen={isDrawerOpen}
+        onClose={() => setIsDrawerOpen(false)}
+        currentSessionId={currentSessionId}
+        onSelectSession={handleSelectSession}
+        onNewChat={handleNewChat}
+      />
+
+      <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden relative">
+        {/* Subheader Toolbar & Avatar Widget */}
+        <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
+          <div className="max-w-6xl mx-auto flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(!isDrawerOpen)}
+                className={`p-1.5 px-2.5 rounded-lg border text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                  isDrawerOpen
+                    ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
+                    : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+                }`}
+                title="Chat & Project Sessions (Cloudflare D1)"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">Sessions</span>
+              </button>
+
+              <SteveAvatar
+                status={avatarStatus}
+                size="sm"
+                emotion={currentEmotion}
+                audioLevel={voiceAudioLevel}
+              />
             <div>
               <div className="flex items-center space-x-2">
                 <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
@@ -1131,6 +1264,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Active Project Card if associated with this session */}
+          {activeProject && (
+            <div className="mb-4">
+              <DeploymentActionCard
+                projectId={activeProject.id}
+                projectName={activeProject.name}
+                files={activeProject.files || {}}
+                onFilesUpdated={(newFiles) => setActiveProject({ ...activeProject, files: newFiles })}
+                onDownloadZip={() => downloadZip(activeProject.files || {}, `${activeProject.name}.zip`)}
+              />
+            </div>
+          )}
 
           {messages.map((msg) => {
           const isSteve = msg.role === "assistant";
@@ -1822,6 +1968,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onMessageLogged={handleVoiceMessageLogged}
         systemPrompt={systemPromptOverride}
       />
+      </div>
     </div>
   );
 };
