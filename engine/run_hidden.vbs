@@ -15,3 +15,4 @@ strDaemon = strScriptDir & "\wake_gemma_brain2.py"
 
 ' Run hidden (0 = hide window, False = don't wait for completion)
 objShell.Run """" & strPythonW & """ """ & strDaemon & """", 0, False
+

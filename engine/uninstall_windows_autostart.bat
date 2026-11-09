@@ -16,3 +16,4 @@ if exist "%TARGET_VBS%" (
 echo.
 echo Press any key to exit.
 pause >nul
+
