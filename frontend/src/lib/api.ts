@@ -401,8 +401,8 @@ export const api = {
     }
   },
 
-  async getEngineConfig(): Promise<{ tunnelUrl: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }> {
-    return this.request<{ tunnelUrl: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }>("/api/engine/config", {
+  async getEngineConfig(): Promise<{ tunnelUrl: string; engineUrl?: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }> {
+    return this.request<{ tunnelUrl: string; engineUrl?: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }>("/api/engine/config", {
       method: "GET",
     });
   },
@@ -421,9 +421,60 @@ export const api = {
     });
   },
 
+  async updateBrainEndpoints(params: { colabApiUrl?: string; engineApiUrl?: string }): Promise<any> {
+    const payload: Record<string, string> = {};
+    if (params.colabApiUrl) payload.colabApiUrl = params.colabApiUrl;
+    if (params.engineApiUrl) payload.engineUrl = params.engineApiUrl;
+
+    const res = await this.request<any>("/api/engine/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    if (typeof window !== "undefined") {
+      if (params.colabApiUrl) localStorage.setItem("steve_colab_url", params.colabApiUrl);
+      if (params.engineApiUrl) localStorage.setItem("steve_engine_url", params.engineApiUrl);
+      window.dispatchEvent(new CustomEvent("steve:brain-endpoints-updated", { detail: params }));
+      window.dispatchEvent(new CustomEvent("steve:colab-url-changed", { detail: { colabApiUrl: params.colabApiUrl } }));
+    }
+
+    return res;
+  },
+
+  async testBrainEndpoint(url: string): Promise<{ success: boolean; online: boolean; latencyMs?: number; error?: string }> {
+    try {
+      return await this.request<{ success: boolean; online: boolean; latencyMs?: number; error?: string }>("/api/brain/test-endpoint", {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, online: false, error: msg };
+    }
+  },
+
+  async checkLocalhostDirect(): Promise<{ online: boolean; latencyMs?: number; model?: string }> {
+    try {
+      const start = Date.now();
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 1800);
+      const res = await fetch("http://127.0.0.1:8000/health", {
+        method: "GET",
+        signal: ctrl.signal,
+        mode: "cors",
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        return { online: true, latencyMs: Date.now() - start, model: data?.model || "Gemma-4-12b-it (Local Core)" };
+      }
+    } catch {}
+    return { online: false };
+  },
+
   async isLocal17GbEngineOnline(): Promise<boolean> {
-    // Route 100% of checks through Cloudflare Worker to avoid browser net::ERR_CONNECTION_REFUSED
-    return false;
+    const localCheck = await this.checkLocalhostDirect();
+    return localCheck.online;
   },
 
   async transcribeVoice(

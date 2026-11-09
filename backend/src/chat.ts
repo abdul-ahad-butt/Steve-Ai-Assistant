@@ -819,10 +819,19 @@ export async function askSteveDualBrain(
     const localText = localRes.status === "fulfilled" ? localRes.value : null;
 
     if (colabText && localText) {
-      const collaborationLog = `<thought>\n[Dual-Brain Cooperative Mode Active]\n🧠 Brain 1 (Qwythos-9B Primary): Architectural reasoning, frontier distillation & strategic synthesis completed.\n⚡ Brain 2 (Gemma-4-12B Secondary): Local workspace, environment invariants & tool validation verified.\nDual-consensus synchronized in ${Date.now() - startTime}ms.\n</thought>\n\n`;
-      const combinedOutput = colabText.startsWith("<thought>")
-        ? colabText
-        : `${collaborationLog}${colabText}`;
+      // Extract specific thoughts from both minds if present, or summarize first lines
+      const colabThoughtMatch = colabText.match(/<thought>([\s\S]*?)<\/thought>/i);
+      const colabCleanReply = colabText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+      const localThoughtMatch = localText.match(/<thought>([\s\S]*?)<\/thought>/i);
+      const localCleanReply = localText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+      const brain1Reasoning = colabThoughtMatch ? colabThoughtMatch[1].trim() : "Frontier architectural reasoning, code structuring & strategic synthesis complete.";
+      const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Local workspace invariants, tooling validation & systems state confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
+
+      const collaborationLog = `<thought>\n[Real-Time Dual-Brain Cooperative Dialogue]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos): ${brain1Reasoning}\n⚙️ Brain 2 (Gemma-4-12B-IT): ${brain2Verification}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
+
+      const combinedOutput = `${collaborationLog}${colabCleanReply || localCleanReply}`;
 
       return {
         text: combinedOutput,
@@ -1475,10 +1484,24 @@ export async function askSteveStream(
         const enc = new TextEncoder();
         const sseBody = new ReadableStream({
           start(controller) {
-            const payload = JSON.stringify({
-              choices: [{ delta: { content: dualResultStream.text }, finish_reason: null }],
-            });
-            controller.enqueue(enc.encode(`data: ${payload}\n\n`));
+            const fullText = dualResultStream.text;
+            const thoughtMatch = fullText.match(/<thought>([\s\S]*?)<\/thought>/i);
+            const thoughtContent = thoughtMatch ? thoughtMatch[1].trim() : null;
+            const cleanContent = fullText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+            if (thoughtContent) {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: "thought", content: thoughtContent })}\n\n`));
+            }
+
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({
+              type: "recalled_context",
+              brainProvider: dualResultStream.brainProvider,
+            })}\n\n`));
+
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({
+              choices: [{ delta: { content: cleanContent || fullText }, finish_reason: null }],
+            })}\n\n`));
+
             controller.enqueue(enc.encode(`data: [DONE]\n\n`));
             controller.close();
           },

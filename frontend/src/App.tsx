@@ -6,6 +6,7 @@ import { Login } from "./components/Login";
 import { ChatView } from "./components/ChatView";
 import { TelegramSettings } from "./components/TelegramSettings";
 import { SettingsModal } from "./components/SettingsModal";
+import { BrainConfigModal } from "./components/BrainConfigModal";
 import { MemoryTab } from "./components/MemoryTab";
 import { LessonsTab } from "./components/LessonsTab";
 import { ProjectBuilderTab } from "./components/ProjectBuilderTab";
@@ -17,9 +18,17 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [brainConfigOpen, setBrainConfigOpen] = useState(false);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
+
+  // Listen for open brain config modal event
+  useEffect(() => {
+    const handleOpenBrain = () => setBrainConfigOpen(true);
+    window.addEventListener("steve:open-brain-config", handleOpenBrain);
+    return () => window.removeEventListener("steve:open-brain-config", handleOpenBrain);
+  }, []);
 
   // Listen for auto study daemon state changes
   useEffect(() => {
@@ -110,6 +119,7 @@ export function App() {
         autoStudyEnabled={autoStudyEnabled}
         onToggleAutoStudy={toggleAutoStudyDaemon}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenBrainConfig={() => setBrainConfigOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -141,6 +151,12 @@ export function App() {
         onLogout={handleLogout}
         systemPrompt={systemPrompt}
         onSaveSystemPrompt={setSystemPrompt}
+      />
+
+      {/* Brain Endpoint Manager Modal */}
+      <BrainConfigModal
+        isOpen={brainConfigOpen}
+        onClose={() => setBrainConfigOpen(false)}
       />
     </div>
   );

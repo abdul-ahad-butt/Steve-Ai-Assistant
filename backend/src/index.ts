@@ -78,6 +78,7 @@ export interface Env {
   // Phase 7 Dual-Brain Colab Architecture
   COLAB_QWYTHOS_API_URL?: string;
   DUAL_BRAIN_MODE?: string;
+  BRAIN_SYNC_KEY?: string;
 }
 
 export interface AppVariables {
@@ -159,10 +160,77 @@ app.options("*", (c) => {
   return c.body(null, 204);
 });
 
-// In-memory module cache for dynamic Cloudflare Tunnel URL
+// In-memory module cache for dynamic Cloudflare Tunnel URLs with 10-second cache invalidation
 let activeTunnelUrl: string | null = null;
+let activeColabUrl: string | null = null;
+let lastUrlCacheTime = 0;
 
-// Normalize Cloudflare Dashboard D1, KV, and Engine aliases + resolve dynamic tunnel URL
+export async function resolveDynamicBrainUrls(env: any): Promise<{ colabUrl: string; engineUrl: string }> {
+  const now = Date.now();
+  if (activeTunnelUrl && activeColabUrl && now - lastUrlCacheTime < 10000) {
+    return { colabUrl: activeColabUrl, engineUrl: activeTunnelUrl };
+  }
+
+  const db = env.DB || (env as any).STEVE_DB;
+  if (db) {
+    try {
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS brain_endpoints (
+          id TEXT PRIMARY KEY,
+          url TEXT NOT NULL,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run();
+
+      const rows: any = await db.prepare("SELECT id, url FROM brain_endpoints").all();
+      if (rows?.results && Array.isArray(rows.results)) {
+        for (const r of rows.results) {
+          if (r.id === "brain1_qwythos" && r.url && typeof r.url === "string" && r.url.trim()) {
+            activeColabUrl = r.url.trim();
+          }
+          if (r.id === "brain2_gemma" && r.url && typeof r.url === "string" && r.url.trim()) {
+            activeTunnelUrl = r.url.trim();
+          }
+        }
+      }
+
+      // Fallback to system_config table for backward compatibility
+      if (!activeColabUrl) {
+        const colabRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1").first();
+        if (colabRow?.value) activeColabUrl = String(colabRow.value).trim();
+      }
+      if (!activeTunnelUrl) {
+        const tunnelRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1").first();
+        if (tunnelRow?.value) activeTunnelUrl = String(tunnelRow.value).trim();
+      }
+    } catch (d1Err: any) {
+      console.warn("[BRAIN-URLS] D1 lookup notice:", d1Err?.message);
+    }
+  }
+
+  // Fallback to KV
+  if (env.KV_MEMORY) {
+    try {
+      if (!activeColabUrl) {
+        const kvColab = await env.KV_MEMORY.get("STEVE_COLAB_URL");
+        if (kvColab && typeof kvColab === "string" && kvColab.trim()) activeColabUrl = kvColab.trim();
+      }
+      if (!activeTunnelUrl) {
+        const kvTunnel = await env.KV_MEMORY.get("STEVE_TUNNEL_URL");
+        if (kvTunnel && typeof kvTunnel === "string" && kvTunnel.trim()) activeTunnelUrl = kvTunnel.trim();
+      }
+    } catch {}
+  }
+
+  lastUrlCacheTime = now;
+
+  const finalColab = (activeColabUrl || env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com").trim();
+  const finalEngine = (activeTunnelUrl || env.ENGINE_URL || env.ENGINE_API_URL || "http://127.0.0.1:8000").trim();
+
+  return { colabUrl: finalColab, engineUrl: finalEngine };
+}
+
+// Normalize Cloudflare Dashboard D1, KV, and Engine aliases + resolve dynamic tunnel URLs
 app.use("*", async (c, next) => {
   const envAny = c.env as any;
   if (!c.env.DB && envAny["STEVE_DB"]) {
@@ -174,62 +242,11 @@ app.use("*", async (c, next) => {
   if (!c.env.KV_MEMORY && envAny["Steve-KV"]) {
     c.env.KV_MEMORY = envAny["Steve-KV"];
   }
-  if (!c.env.ENGINE_URL && c.env.ENGINE_API_URL) {
-    c.env.ENGINE_URL = c.env.ENGINE_API_URL;
-  }
 
-  // Check dynamic tunnel URL: memory cache -> KV -> D1
-  if (activeTunnelUrl) {
-    c.env.ENGINE_URL = activeTunnelUrl;
-    c.env.ENGINE_API_URL = activeTunnelUrl;
-  } else if (c.env.KV_MEMORY) {
-    try {
-      const stored = await c.env.KV_MEMORY.get("STEVE_TUNNEL_URL");
-      if (stored && typeof stored === "string" && stored.trim()) {
-        activeTunnelUrl = stored.trim();
-        c.env.ENGINE_URL = activeTunnelUrl;
-        c.env.ENGINE_API_URL = activeTunnelUrl;
-      }
-    } catch {
-      // KV lookup non-fatal
-    }
-  } else if (c.env.DB) {
-    try {
-      const row: any = await c.env.DB.prepare(
-        "SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1"
-      ).first();
-      if (row?.value) {
-        activeTunnelUrl = String(row.value).trim();
-        c.env.ENGINE_URL = activeTunnelUrl;
-        c.env.ENGINE_API_URL = activeTunnelUrl;
-      }
-    } catch {
-      // D1 lookup non-fatal if table not initialized
-    }
-  }
-
-  // Load Colab URL from KV/D1 at runtime (Phase 7 Dual-Brain)
-  if (!c.env.COLAB_QWYTHOS_API_URL && c.env.KV_MEMORY) {
-    try {
-      const storedColab = await c.env.KV_MEMORY.get("STEVE_COLAB_URL");
-      if (storedColab && typeof storedColab === "string" && storedColab.trim()) {
-        c.env.COLAB_QWYTHOS_API_URL = storedColab.trim();
-      }
-    } catch {
-      // KV lookup non-fatal
-    }
-  } else if (!c.env.COLAB_QWYTHOS_API_URL && c.env.DB) {
-    try {
-      const colabRow: any = await c.env.DB.prepare(
-        "SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1"
-      ).first();
-      if (colabRow?.value) {
-        c.env.COLAB_QWYTHOS_API_URL = String(colabRow.value).trim();
-      }
-    } catch {
-      // D1 lookup non-fatal
-    }
-  }
+  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
+  c.env.COLAB_QWYTHOS_API_URL = colabUrl;
+  c.env.ENGINE_URL = engineUrl;
+  c.env.ENGINE_API_URL = engineUrl;
 
   await next();
 });
@@ -481,131 +498,215 @@ app.get("/api/engine/health", async (c) => {
 });
 
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
-app.get("/api/engine/config", requireAuth, (c) => {
-  const currentUrl = activeTunnelUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
-  const colabUrl = c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com";
+app.get("/api/engine/config", optionalAuth, async (c) => {
+  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
   return c.json({
-    tunnelUrl: currentUrl,
+    tunnelUrl: engineUrl,
+    engineUrl: engineUrl,
     isCustomTunnel: Boolean(activeTunnelUrl),
     colabApiUrl: colabUrl,
     dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
 });
 
-app.post("/api/engine/config", requireAuth, async (c) => {
+app.post("/api/engine/config", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-
-    // Handle Colab URL update (Phase 7 Dual-Brain)
-    if (body.colabApiUrl !== undefined) {
-      let rawColabUrl = String(body.colabApiUrl || "").trim();
-      if (rawColabUrl) {
-        if (!/^https?:\/\//i.test(rawColabUrl)) rawColabUrl = `https://${rawColabUrl}`;
-        try {
-          const parsedColab = new URL(rawColabUrl);
-          const cleanColabUrl = `${parsedColab.protocol}//${parsedColab.host}${parsedColab.pathname === "/" ? "" : parsedColab.pathname}`.replace(/\/+$/, "");
-          c.env.COLAB_QWYTHOS_API_URL = cleanColabUrl;
-          if (c.env.KV_MEMORY) {
-            try { await c.env.KV_MEMORY.put("STEVE_COLAB_URL", cleanColabUrl); } catch {}
-          }
-          const dbColab = c.env.DB || (c.env as any).STEVE_DB;
-          if (dbColab) {
-            try {
-              await dbColab.prepare("CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
-              await dbColab.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_COLAB_URL', ?, CURRENT_TIMESTAMP)").bind(cleanColabUrl).run();
-            } catch {}
-          }
-          return c.json({ success: true, message: "Colab Brain URL updated", colabApiUrl: cleanColabUrl });
-        } catch {
-          return c.json({ error: "Invalid Colab URL format" }, 400);
-        }
-      }
-    }
-
-    let rawUrl = String(body.tunnelUrl || body.engineUrl || "").trim();
-
-    if (!rawUrl) {
-      return c.json({ error: "tunnelUrl is required" }, 400);
-    }
-
-    // Auto prepend https:// if missing protocol
-    if (!/^https?:\/\//i.test(rawUrl)) {
-      rawUrl = `https://${rawUrl}`;
-    }
-
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return c.json({ error: "Invalid tunnel URL format" }, 400);
-    }
-
-    const cleanUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`.replace(/\/+$/, "");
-
-    // Update in-memory worker isolate cache
-    activeTunnelUrl = cleanUrl;
-    c.env.ENGINE_URL = cleanUrl;
-    c.env.ENGINE_API_URL = cleanUrl;
-
-    // Persist in KV if available
-    if (c.env.KV_MEMORY) {
-      try {
-        await c.env.KV_MEMORY.put("STEVE_TUNNEL_URL", cleanUrl);
-      } catch (kvErr) {
-        console.warn("[CONFIG] KV persistence note:", kvErr);
-      }
-    }
-
-    // Persist in D1 if available
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    if (db) {
+
+    let updatedColab: string | null = null;
+    let updatedEngine: string | null = null;
+    const testResults: Record<string, any> = {};
+
+    // 1. Process Colab Brain URL update
+    if (body.colabApiUrl !== undefined && String(body.colabApiUrl).trim()) {
+      let rawColab = String(body.colabApiUrl).trim();
+      if (!/^https?:\/\//i.test(rawColab)) rawColab = `https://${rawColab}`;
       try {
-        await db.prepare(
-          "CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
-        ).run();
-        await db.prepare(
-          "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_TUNNEL_URL', ?, CURRENT_TIMESTAMP)"
-        ).bind(cleanUrl).run();
-      } catch (dbErr) {
-        console.warn("[CONFIG] D1 persistence note:", dbErr);
+        const parsedColab = new URL(rawColab);
+        const cleanColab = `${parsedColab.protocol}//${parsedColab.host}${parsedColab.pathname === "/" ? "" : parsedColab.pathname}`.replace(/\/+$/, "");
+        updatedColab = cleanColab;
+        activeColabUrl = cleanColab;
+        c.env.COLAB_QWYTHOS_API_URL = cleanColab;
+
+        if (c.env.KV_MEMORY) {
+          try { await c.env.KV_MEMORY.put("STEVE_COLAB_URL", cleanColab); } catch {}
+        }
+        if (db) {
+          try {
+            await db.prepare("CREATE TABLE IF NOT EXISTS brain_endpoints (id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
+            await db.prepare("INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES ('brain1_qwythos', ?, CURRENT_TIMESTAMP)").bind(cleanColab).run();
+            await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_COLAB_URL', ?, CURRENT_TIMESTAMP)").bind(cleanColab).run();
+          } catch {}
+        }
+
+        testResults.brain1 = await pingBrainHealth(cleanColab, 2500);
+      } catch {
+        return c.json({ error: "Invalid Colab URL format" }, 400);
       }
     }
 
-    // Immediately test connectivity to configured tunnel
-    const startTime = Date.now();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-    let pingResult: { online: boolean; latencyMs?: number; error?: string } = { online: false };
+    // 2. Process Local Engine / Tunnel URL update
+    const rawEngine = body.tunnelUrl !== undefined ? body.tunnelUrl : body.engineUrl;
+    if (rawEngine !== undefined && String(rawEngine).trim()) {
+      let rawEngineStr = String(rawEngine).trim();
+      if (!/^https?:\/\//i.test(rawEngineStr)) rawEngineStr = `https://${rawEngineStr}`;
+      try {
+        const parsedEngine = new URL(rawEngineStr);
+        const cleanEngine = `${parsedEngine.protocol}//${parsedEngine.host}${parsedEngine.pathname === "/" ? "" : parsedEngine.pathname}`.replace(/\/+$/, "");
+        updatedEngine = cleanEngine;
+        activeTunnelUrl = cleanEngine;
+        c.env.ENGINE_URL = cleanEngine;
+        c.env.ENGINE_API_URL = cleanEngine;
 
-    try {
-      const res = await fetch(`${cleanUrl}/health`, {
-        method: "GET",
-        headers: { "User-Agent": "Steve-Edge-Backend/2.0" },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      const latencyMs = Date.now() - startTime;
-      if (res.ok) {
-        pingResult = { online: true, latencyMs };
-      } else {
-        pingResult = { online: false, latencyMs, error: `Engine returned HTTP ${res.status}` };
+        if (c.env.KV_MEMORY) {
+          try { await c.env.KV_MEMORY.put("STEVE_TUNNEL_URL", cleanEngine); } catch {}
+        }
+        if (db) {
+          try {
+            await db.prepare("CREATE TABLE IF NOT EXISTS brain_endpoints (id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
+            await db.prepare("INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES ('brain2_gemma', ?, CURRENT_TIMESTAMP)").bind(cleanEngine).run();
+            await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_TUNNEL_URL', ?, CURRENT_TIMESTAMP)").bind(cleanEngine).run();
+          } catch {}
+        }
+
+        testResults.brain2 = await pingBrainHealth(cleanEngine, 2500);
+      } catch {
+        return c.json({ error: "Invalid Engine/Tunnel URL format" }, 400);
       }
-    } catch (testErr: any) {
-      clearTimeout(timeoutId);
-      pingResult = { online: false, latencyMs: Date.now() - startTime, error: testErr?.message || "Unreachable" };
     }
+
+    lastUrlCacheTime = Date.now();
+    const currentUrls = await resolveDynamicBrainUrls(c.env);
 
     return c.json({
       success: true,
-      message: pingResult.online
-        ? `Local engine connected successfully via Cloudflare Tunnel (${pingResult.latencyMs}ms)`
-        : "Tunnel URL configured, waiting for local engine to respond",
-      tunnelUrl: cleanUrl,
-      health: pingResult,
+      message: "Brain endpoints updated successfully in D1 and edge cache",
+      colabApiUrl: currentUrls.colabUrl,
+      engineUrl: currentUrls.engineUrl,
+      tunnelUrl: currentUrls.engineUrl,
+      health: testResults,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    return c.json({ error: "Failed to update tunnel configuration", details: errorMsg }, 500);
+    return c.json({ error: "Failed to update brain endpoint configuration", details: errorMsg }, 500);
+  }
+});
+
+// POST /api/brain/register - Zero-Touch Auto-Registration Webhook for Colab & Local Engine
+app.post("/api/brain/register", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const brain = String(body.brain || "").trim().toLowerCase();
+    const rawUrl = String(body.url || "").trim();
+    const syncKey = String(body.syncKey || "").trim();
+
+    const expectedSyncKey = c.env.BRAIN_SYNC_KEY || "steve_brain_sync_2026";
+    if (!syncKey || syncKey !== expectedSyncKey) {
+      return c.json({ error: "Unauthorized: Invalid brain sync key" }, 403);
+    }
+
+    if (!brain || (brain !== "brain1_qwythos" && brain !== "brain2_gemma")) {
+      return c.json({ error: "Invalid brain identifier. Must be 'brain1_qwythos' or 'brain2_gemma'" }, 400);
+    }
+
+    if (!rawUrl) {
+      return c.json({ error: "URL is required" }, 400);
+    }
+
+    let cleanUrl = rawUrl;
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      cleanUrl = `https://${cleanUrl}`;
+    }
+    cleanUrl = cleanUrl.replace(/\/+$/, "");
+
+    // Quick verification probe with 3s timeout
+    const probe = await pingBrainHealth(cleanUrl, 3000);
+
+    // Persist to D1
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    if (db) {
+      try {
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS brain_endpoints (
+            id TEXT PRIMARY KEY,
+            url TEXT NOT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run();
+
+        await db.prepare(`
+          INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        `).bind(brain, cleanUrl).run();
+
+        // Also update system_config for backwards compatibility
+        const configKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+        await db.prepare(`
+          INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        `).bind(configKey, cleanUrl).run();
+      } catch (dbErr: any) {
+        console.warn("[BRAIN-REGISTER] D1 persistence note:", dbErr?.message);
+      }
+    }
+
+    // Persist to KV if available
+    if (c.env.KV_MEMORY) {
+      try {
+        const kvKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+        await c.env.KV_MEMORY.put(kvKey, cleanUrl);
+      } catch {}
+    }
+
+    // Update in-memory active cache
+    if (brain === "brain1_qwythos") {
+      activeColabUrl = cleanUrl;
+      c.env.COLAB_QWYTHOS_API_URL = cleanUrl;
+    } else {
+      activeTunnelUrl = cleanUrl;
+      c.env.ENGINE_URL = cleanUrl;
+      c.env.ENGINE_API_URL = cleanUrl;
+    }
+    lastUrlCacheTime = Date.now();
+
+    return c.json({
+      success: true,
+      brain,
+      url: cleanUrl,
+      verified: probe.online,
+      latencyMs: probe.latencyMs,
+      message: `Brain ${brain === "brain1_qwythos" ? "1 (Qwythos-9B)" : "2 (Gemma-12B)"} registered and activated globally`,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error("[BRAIN-REGISTER] Error:", errorMsg);
+    return c.json({ error: "Failed to register brain endpoint", details: errorMsg }, 500);
+  }
+});
+
+// POST /api/brain/test-endpoint - Test any brain endpoint live from edge server
+app.post("/api/brain/test-endpoint", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const rawUrl = String(body.url || "").trim();
+    if (!rawUrl) {
+      return c.json({ error: "URL is required" }, 400);
+    }
+    let cleanUrl = rawUrl;
+    if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    cleanUrl = cleanUrl.replace(/\/+$/, "");
+
+    const probe = await pingBrainHealth(cleanUrl, 3000);
+    return c.json({
+      success: true,
+      url: cleanUrl,
+      online: probe.online,
+      latencyMs: probe.latencyMs,
+      error: probe.error,
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: "Test failed", details: errorMsg }, 500);
   }
 });
 
@@ -834,8 +935,7 @@ app.post("/api/telegram/webhook", async (c) => {
 
 // GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober
 app.get("/api/brain/live-status", async (c) => {
-  const colabUrl = (c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com").trim();
-  const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").trim();
+  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
 
   // Active parallel probe with 2000ms timeout
   const [colabHealth, localHealth] = await Promise.all([

@@ -377,6 +377,43 @@ console.log("App ready");
         self.assertIn("Never lecture, moralize, or output preachy refusal templates", STEVE_MASTER_PROMPT)
         self.assertIn("penetration testing workflows", STEVE_MASTER_PROMPT)
 
+    def test_wake_gemma_daemon_presence(self):
+        """Validates that the Windows autostart daemon, launcher, and scripts exist."""
+        wake_script = os.path.join(ENGINE_DIR, "wake_gemma_brain2.py")
+        run_vbs = os.path.join(ENGINE_DIR, "run_hidden.vbs")
+        install_bat = os.path.join(ENGINE_DIR, "install_windows_autostart.bat")
+        uninstall_bat = os.path.join(ENGINE_DIR, "uninstall_windows_autostart.bat")
+
+        self.assertTrue(os.path.exists(wake_script), "wake_gemma_brain2.py must exist")
+        self.assertTrue(os.path.exists(run_vbs), "run_hidden.vbs must exist")
+        self.assertTrue(os.path.exists(install_bat), "install_windows_autostart.bat must exist")
+        self.assertTrue(os.path.exists(uninstall_bat), "uninstall_windows_autostart.bat must exist")
+
+        with open(wake_script, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("steve_brain_sync_2026", content)
+        self.assertIn("brain2_gemma", content)
+        self.assertIn("http://127.0.0.1:8000/health", content)
+
+    def test_dual_brain_inter_brain_dialogue_format(self):
+        """Validates inter-brain dialogue packaging inside <thought> block."""
+        brain1_rationale = "Frontier architectural reasoning, code structuring & strategic synthesis complete."
+        brain2_verification = "Local workspace invariants, tooling validation & systems state confirmed."
+        log = (
+            f"<thought>\n[Real-Time Dual-Brain Cooperative Dialogue]\n"
+            f"🧠 Brain 1 (Qwythos-9B-Claude-Mythos): {brain1_rationale}\n"
+            f"⚙️ Brain 2 (Gemma-4-12B-IT): {brain2_verification}\n"
+            f"⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response.\n"
+            f"</thought>\n\nHere is the final answer."
+        )
+
+        thought_match = re.search(r"<thought>([\s\S]*?)</thought>", log)
+        self.assertIsNotNone(thought_match)
+        self.assertIn("Brain 1 (Qwythos-9B-Claude-Mythos)", thought_match.group(1))
+        self.assertIn("Brain 2 (Gemma-4-12B-IT)", thought_match.group(1))
+        clean_text = re.sub(r"<thought>[\s\S]*?</thought>", "", log).strip()
+        self.assertEqual(clean_text, "Here is the final answer.")
+
 
 if __name__ == "__main__":
     unittest.main()

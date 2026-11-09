@@ -19,6 +19,7 @@ interface NavbarProps {
   autoStudyEnabled: boolean;
   onToggleAutoStudy: () => void;
   onOpenSettings: () => void;
+  onOpenBrainConfig?: () => void;
   onLogout: () => void;
 }
 
@@ -28,6 +29,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   autoStudyEnabled,
   onToggleAutoStudy,
   onOpenSettings,
+  onOpenBrainConfig,
   onLogout,
 }) => {
   return (
@@ -139,10 +141,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Live Gemma-4-12b-it 17GB Core Telemetry Pill */}
-          <LocalBrainPill />
+          <LocalBrainPill onOpenConfig={onOpenBrainConfig} />
 
           {/* Colab Brain Tunnel Dynamic Pill */}
-          <ColabBrainPill />
+          <ColabBrainPill onOpenConfig={onOpenBrainConfig} />
 
           {/* Settings Trigger */}
           <button
