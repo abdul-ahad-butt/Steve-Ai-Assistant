@@ -19,13 +19,14 @@ ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(ENGINE_DIR, "wake_gemma.log")
 INFO_FILE = os.path.join(ENGINE_DIR, "tunnel_info.json")
 
+log_handlers = [logging.FileHandler(LOG_FILE, encoding="utf-8")]
+if sys.stdout is not None:
+    log_handlers.append(logging.StreamHandler(sys.stdout))
+
 logging.basicConfig(
     level=logging.INFO,
     format="[%(asctime)s] [%(levelname)s] [WAKE-GEMMA-BRAIN2] %(message)s",
-    handlers=[
-        logging.FileHandler(LOG_FILE, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
-    ],
+    handlers=log_handlers,
 )
 logger = logging.getLogger("wake_gemma")
 

@@ -1666,7 +1666,7 @@ async function buildEnhancedSteveDirective(
 app.post("/api/chat", optionalAuth, async (c) => {
   try {
     const body = await c.req.json();
-    const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig } = body;
+    const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig, brain2DirectResponse } = body;
     const attachedImage = image || imageBase64;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
@@ -1807,6 +1807,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
         openaiKey,
         escalationConfig: effectiveEscalationConfig,
         language: requestedLang,
+        brain2DirectResponse,
       },
       effectiveEnv
     );
@@ -1879,7 +1880,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
 app.post("/api/chat/stream", optionalAuth, async (c) => {
   try {
     const body = await c.req.json();
-    const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig } = body;
+    const { messages, systemOverride, temperature, maxTokens, image, imageBase64, escalationConfig, brain2DirectResponse } = body;
     const attachedImage = image || imageBase64;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
@@ -2026,6 +2027,7 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
         openaiKey,
         escalationConfig: effectiveEscalationConfig,
         language: requestedLang,
+        brain2DirectResponse,
       },
       effectiveEnv
     );

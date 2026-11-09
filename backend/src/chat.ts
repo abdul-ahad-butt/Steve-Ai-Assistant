@@ -805,60 +805,74 @@ export async function askSteveDualBrain(
   ]);
 
   const colabOnline = colabHealth.online;
-  const localOnline = localHealth.online;
+  const localOnline = localHealth.online || Boolean(options.brain2DirectResponse);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // MODE 1: DUAL-BRAIN COOPERATIVE MODE (BOTH BRAINS ONLINE)
+  // Step 1: Brain 2 (Gemma-12B) refines technical context/skills & secondary analysis
+  // Step 2: Brain 1 (Qwythos-9B-Claude-Mythos) synthesizes both minds' work
   // ═══════════════════════════════════════════════════════════════════════════
   if (colabOnline && localOnline) {
-    const [colabRes, localRes] = await Promise.allSettled([
-      queryColabQwythos(cleanColabUrl, messages, options, systemPrompt),
-      queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt),
-    ]);
+    // Step 1: Brain 2 secondary refinement
+    let brain2Text: string | null = options.brain2DirectResponse?.trim() || null;
+    if (!brain2Text && localHealth.online) {
+      try {
+        brain2Text = await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
+      } catch (err: any) {
+        console.warn("[DUAL-BRAIN] Brain 2 secondary step notice:", err?.message);
+      }
+    }
 
-    const colabText = colabRes.status === "fulfilled" ? colabRes.value : null;
-    const localText = localRes.status === "fulfilled" ? localRes.value : null;
+    // Step 2: Brain 1 master synthesis
+    if (brain2Text) {
+      const synthPrompt = `${systemPrompt}\n\n[SECONDARY BRAIN 2 (Gemma-4-12B) TECHNICAL ANALYSIS & REFINED CONTEXT]:\n${brain2Text}\n\n[SYNTHESIS INSTRUCTION]: As Brain 1 (Qwythos-9B-Claude-Mythos Master Mind), integrate Brain 2's technical analysis and provide the final, authoritative, executive-grade Steve response.`;
+      try {
+        const colabText = await queryColabQwythos(cleanColabUrl, messages, options, synthPrompt);
+        if (colabText) {
+          const colabThoughtMatch = colabText.match(/<thought>([\s\S]*?)<\/thought>/i);
+          const colabCleanReply = colabText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
 
-    if (colabText && localText) {
-      // Extract specific thoughts from both minds if present, or summarize first lines
-      const colabThoughtMatch = colabText.match(/<thought>([\s\S]*?)<\/thought>/i);
-      const colabCleanReply = colabText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+          const localThoughtMatch = brain2Text.match(/<thought>([\s\S]*?)<\/thought>/i);
+          const localCleanReply = brain2Text.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
 
-      const localThoughtMatch = localText.match(/<thought>([\s\S]*?)<\/thought>/i);
-      const localCleanReply = localText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+          const brain1Reasoning = colabThoughtMatch ? colabThoughtMatch[1].trim() : "Frontier architectural reasoning, code structuring & strategic synthesis complete.";
+          const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Skill blueprint rules applied, local workspace invariants & tooling validation confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
 
-      const brain1Reasoning = colabThoughtMatch ? colabThoughtMatch[1].trim() : "Frontier architectural reasoning, code structuring & strategic synthesis complete.";
-      const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Skill blueprint rules applied, local workspace invariants & tooling validation confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
+          const collaborationLog = `<thought>\n[Dual-Brain Cooperative Execution: Brain 2 Secondary Refinement -> Brain 1 Primary Synthesis]\n⚙️ Brain 2 (Gemma-4-12B) [Technical Context & Skill Refinement]: ${brain2Verification}\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Master Architect & Synthesis]: ${brain1Reasoning}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
 
-      const collaborationLog = `<thought>\n[Real-Time Dual-Brain Skill-Assisted Execution]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Skill Scout & Tool Preparer]: ${brain2Verification}\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Master Architect]: ${brain1Reasoning}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
-
-      const combinedOutput = `${collaborationLog}${colabCleanReply || localCleanReply}`;
-
-      return {
-        text: combinedOutput,
-        latencyMs: Date.now() - startTime,
-        model: "🧠 STEVE DUAL-BRAIN (Qwythos-9B Primary + Gemma-4-12B Secondary)",
-        brainProvider: "dual-consensus:qwythos9b+gemma4",
-        modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
-      };
-    } else if (colabText) {
-      const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n`;
-      return {
-        text: colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
-        latencyMs: Date.now() - startTime,
-        model: "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
-        brainProvider: "colab:qwythos-9b-claude-mythos",
-        modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
-      };
-    } else if (localText) {
-      const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
-      return {
-        text: localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
-        latencyMs: Date.now() - startTime,
-        model: "🧠 Gemma-4-12b-it (Local Engine)",
-        brainProvider: "local:gemma-4-12b",
-        modelsUsed: ["Gemma-4-12b-it"],
-      };
+          return {
+            text: `${collaborationLog}${colabCleanReply || localCleanReply}`,
+            latencyMs: Date.now() - startTime,
+            model: "🧠 Dual-Brain: Qwythos-9B + Gemma-12B",
+            brainProvider: "dual-consensus:qwythos9b+gemma4",
+            modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
+          };
+        }
+      } catch (colabErr: any) {
+        console.warn("[DUAL-BRAIN] Brain 1 synthesis notice, falling back to Brain 2:", colabErr?.message);
+        // If Brain 1 fails, fall back to Brain 2 directly
+        return {
+          text: brain2Text.includes("<thought>") ? brain2Text : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n${brain2Text}`,
+          latencyMs: Date.now() - startTime,
+          model: "🧠 Brain 2: Gemma-4-12B",
+          brainProvider: "local:gemma-4-12b",
+          modelsUsed: ["Gemma-4-12b-it"],
+        };
+      }
+    } else {
+      // Brain 2 wasn't available, run Brain 1 directly
+      try {
+        const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
+        if (colabText) {
+          return {
+            text: colabText.includes("<thought>") ? colabText : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n${colabText}`,
+            latencyMs: Date.now() - startTime,
+            model: "🧠 Brain 1: Qwythos-9B-Mythos",
+            brainProvider: "colab:qwythos-9b-claude-mythos",
+            modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
+          };
+        }
+      } catch {}
     }
   }
 
@@ -873,7 +887,7 @@ export async function askSteveDualBrain(
         return {
           text: colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
           latencyMs: Date.now() - startTime,
-          model: "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
+          model: "🧠 Brain 1: Qwythos-9B-Mythos",
           brainProvider: "colab:qwythos-9b-claude-mythos",
           modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
         };
@@ -888,13 +902,13 @@ export async function askSteveDualBrain(
   // ═══════════════════════════════════════════════════════════════════════════
   if (localOnline) {
     try {
-      const localText = await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
+      const localText = options.brain2DirectResponse?.trim() || await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
       if (localText) {
-        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B-IT) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
+        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
         return {
           text: localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
           latencyMs: Date.now() - startTime,
-          model: "🧠 Gemma-4-12b-it (Local Engine)",
+          model: "🧠 Brain 2: Gemma-4-12B",
           brainProvider: "local:gemma-4-12b",
           modelsUsed: ["Gemma-4-12b-it"],
         };
@@ -1496,7 +1510,7 @@ export async function askSteve(
   // ═══════════════════════════════════════════════════════════════════════════
   const colabUrl = (env?.COLAB_QWYTHOS_API_URL || "").trim();
   const localEngineUrl = (engineUrl || "").replace(/\/+$/, "");
-  const localOnline = isEngineReachable(localEngineUrl);
+  const localOnline = isEngineReachable(localEngineUrl) || Boolean(options.brain2DirectResponse);
   const colabOnline = isColabReachable(colabUrl);
 
   if (localOnline || colabOnline) {
@@ -1618,7 +1632,7 @@ export async function askSteveStream(
     options.messages.filter((m) => m.role === "user").pop()?.content || ""
   );
 
-  if (isEngineReachable(localEngineUrlStream) || isColabReachable(colabUrlStream)) {
+  if (isEngineReachable(localEngineUrlStream) || isColabReachable(colabUrlStream) || Boolean(options.brain2DirectResponse)) {
     try {
       const dualResultStream = await askSteveDualBrain(
         localEngineUrlStream,

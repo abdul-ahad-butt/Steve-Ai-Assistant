@@ -26,6 +26,7 @@ import {
   Mic,
   BookOpen,
   MessageSquare,
+  Shield,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { downloadZip } from "../lib/zip";
@@ -261,21 +262,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   systemPromptOverride,
   onUpdateSystemPrompt,
 }) => {
-  const [messages, setMessages] = useState<DisplayMessage[]>([
-    {
-      id: "initial-steve",
-      role: "assistant",
-      content:
-        "<thought>\nPlatform initialized. Emotional Intelligence & 12-Domain Omniscient Curriculum online.\nStanding by for full stack development, problem-solving, cloud, business strategy, or office productivity.\n</thought>\n\nHey there! I'm Steve, your loyal personal assistant and polymath engineer. Whether you need help debugging code, building financial models in Excel, troubleshooting Linux systems, crafting a SaaS pitch, or just chatting through ideas after a long day—I've got your back. What would you like to tackle today?",
-      thought:
-        "Platform initialized. Emotional Intelligence & 12-Domain Omniscient Curriculum online.\nStanding by for full stack development, problem-solving, cloud, business strategy, or office productivity.",
-      finalContent:
-        "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. Whether you need help debugging code, building financial models in Excel, troubleshooting Linux systems, crafting a SaaS pitch, or just chatting through ideas after a long day—I've got your back. What would you like to tackle today?",
-      emotion: "happy",
-      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      latencyMs: 8,
-    },
-  ]);
+  const [messages, setMessages] = useState<DisplayMessage[]>([]);
+  const [brain1Online, setBrain1Online] = useState(false);
+  const [brain2Online, setBrain2Online] = useState(false);
 
   const [currentEmotion, setCurrentEmotion] = useState<SteveEmotion>("happy");
   const [input, setInput] = useState("");
@@ -287,9 +276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
   const [showSettings, setShowSettings] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({
-    "initial-steve": false,
-  });
+  const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [expandedLessons, setExpandedLessons] = useState<Record<string, boolean>>({});
   const [approvalStates, setApprovalStates] = useState<
@@ -354,6 +341,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
     initSession();
   }, []);
 
+  // Auto-detect Dual Brains (Brain 1 Colab & Brain 2 Local Gemma) on mount
+  useEffect(() => {
+    const checkBrains = async () => {
+      try {
+        const status = await api.getLiveBrainStatus();
+        setBrain1Online(Boolean(status?.primaryBrain?.online));
+        if (status?.secondaryBrain?.online) {
+          setBrain2Online(true);
+        } else {
+          const local = await api.checkLocalhostDirect();
+          setBrain2Online(local.online);
+        }
+      } catch {
+        try {
+          const local = await api.checkLocalhostDirect();
+          setBrain2Online(local.online);
+        } catch {}
+      }
+    };
+
+    checkBrains();
+    const interval = setInterval(checkBrains, 8000);
+    window.addEventListener("steve:brain-endpoints-updated", checkBrains);
+    window.addEventListener("steve:colab-url-changed", checkBrains);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("steve:brain-endpoints-updated", checkBrains);
+      window.removeEventListener("steve:colab-url-changed", checkBrains);
+    };
+  }, []);
+
   const handleSelectSession = async (session: ChatSessionItem) => {
     setCurrentSessionId(session.id);
     localStorage.setItem("steve_active_session_id", session.id);
@@ -372,16 +390,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }));
         setMessages(formatted);
       } else {
-        setMessages([
-          {
-            id: `initial-steve-${Date.now()}`,
-            role: "assistant",
-            content: "Hey there! Ready to continue our work. What would you like to build or discuss?",
-            finalContent: "Hey there! Ready to continue our work. What would you like to build or discuss?",
-            emotion: "happy",
-            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          }
-        ]);
+        setMessages([]);
       }
       if (data?.activeProject) {
         setActiveProject(data.activeProject);
@@ -396,16 +405,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setCurrentSessionId(newId);
     localStorage.setItem("steve_active_session_id", newId);
     setActiveProject(null);
-    setMessages([
-      {
-        id: `initial-steve-${Date.now()}`,
-        role: "assistant",
-        content: "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. What new project or challenge are we tackling today?",
-        finalContent: "Hey there! I'm Steve, your loyal personal assistant and polymath engineer. What new project or challenge are we tackling today?",
-        emotion: "happy",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      }
-    ]);
+    setMessages([]);
     api.createChatSession({ id: newId, title: "New Conversation" }).then(() => {
       window.dispatchEvent(new CustomEvent("steve:sessions-updated"));
     }).catch(() => {});
@@ -1278,6 +1278,87 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {/* Empty State Hero */}
+          {messages.length === 0 && !loading && (
+            <div className="flex flex-col items-center justify-center py-16 sm:py-24 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500/20 via-purple-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan mb-6">
+                <Shield className="w-7 h-7 text-cyan-400" />
+              </div>
+
+              <h1 className="text-4xl sm:text-5xl font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-indigo-200 to-emerald-300 mb-3 font-mono">
+                STEVE
+              </h1>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono mb-2">
+                <span className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyber-900 border border-cyber-border">
+                  <span className={`w-1.5 h-1.5 rounded-full ${brain1Online ? "bg-purple-400 shadow-glow-purple" : "bg-rose-500"}`} />
+                  <span className={brain1Online ? "text-purple-300" : "text-slate-500"}>
+                    Brain 1: Qwythos-9B {brain1Online ? "✓" : "(offline)"}
+                  </span>
+                </span>
+                <span className="text-slate-600 hidden sm:inline">•</span>
+                <span className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyber-900 border border-cyber-border">
+                  <span className={`w-1.5 h-1.5 rounded-full ${brain2Online ? "bg-emerald-400 shadow-glow-cyan" : "bg-rose-500"}`} />
+                  <span className={brain2Online ? "text-emerald-300" : "text-slate-500"}>
+                    Brain 2: Gemma-12B {brain2Online ? "✓" : "(offline)"}
+                  </span>
+                </span>
+              </div>
+
+              <p className="text-xs font-mono text-slate-500 mb-8 text-center">
+                Autonomous Engineering Agent · Dual-Brain Architecture Ready
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+                {[
+                  {
+                    label: "Debug Full-Stack Code",
+                    desc: "Analyze errors, traces, and edge cases",
+                    icon: "🐛",
+                    prompt: "Help me debug this code:",
+                  },
+                  {
+                    label: "Architect & Build App",
+                    desc: "Full-stack code, schema, & deployment",
+                    icon: "⚡",
+                    prompt: "Build me a ",
+                  },
+                  {
+                    label: "Zero-Trust Security Audit",
+                    desc: "Find vulnerabilities, leaks, & flaws",
+                    icon: "🛡️",
+                    prompt: "Run a security audit on ",
+                  },
+                  {
+                    label: "Advanced Excel & Modeling",
+                    desc: "Financial logic & dynamic formulas",
+                    icon: "📊",
+                    prompt: "Write an advanced Excel formula for ",
+                  },
+                ].map((card) => (
+                  <button
+                    key={card.label}
+                    type="button"
+                    onClick={() => setInput(card.prompt)}
+                    className="flex items-start space-x-3 p-3.5 rounded-xl bg-cyber-900/70 border border-cyber-border hover:border-cyan-500/50 hover:bg-cyber-800/80 transition-all text-left cursor-pointer group"
+                  >
+                    <span className="text-2xl shrink-0 p-1.5 rounded-lg bg-cyber-950 border border-cyber-border group-hover:scale-105 transition-transform">
+                      {card.icon}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-xs text-slate-200 group-hover:text-cyan-300 transition-colors">
+                        {card.label}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {card.desc}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {messages.map((msg) => {
           const isSteve = msg.role === "assistant";
           const isThoughtExpanded = expandedThoughts[msg.id] ?? false;
@@ -1692,26 +1773,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
 
                 {/* Dual-Brain Inference Telemetry Badge */}
-                {isSteve && !msg.isStreaming && (
+                {isSteve && !msg.isStreaming && msg.brainProvider && (
                   <div className="mt-2 flex items-center space-x-2">
                     {msg.brainProvider?.includes("consensus") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-cyan-950/90 to-purple-950/90 border border-cyan-400/60 text-cyan-200 shadow-glow-cyan">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                        <span>🧠 DUAL-BRAIN COOPERATIVE (Qwythos-9B Primary + Gemma-4-12B Secondary)</span>
+                        <span>🧠 Dual-Brain: Qwythos-9B + Gemma-12B</span>
                       </span>
                     ) : msg.brainProvider?.includes("colab") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-950/80 border border-purple-500/50 text-purple-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
-                        <span>🧠 Brain #1 Primary: Colab GPU (Qwythos-9B-Claude-Mythos)</span>
+                        <span>🧠 Brain 1: Qwythos-9B</span>
                       </span>
                     ) : msg.brainProvider?.includes("local") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/50 text-emerald-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>🧠 Brain #2 Secondary: Local PC Engine (Gemma-4-12B)</span>
+                        <span>🧠 Brain 2: Gemma-4-12B</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyber-900 border border-cyber-border text-slate-400">
-                        <span>⚡ Cloudflare Edge AI (Llama 3.1 Fast Core)</span>
+                        <span>⚡ Cloudflare Edge AI</span>
                       </span>
                     )}
                   </div>

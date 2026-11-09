@@ -477,6 +477,59 @@ export const api = {
     return localCheck.online;
   },
 
+  /**
+   * Direct Browser-to-Localhost Inference Bridge for Brain 2 (Gemma-4-12B).
+   * Bypasses Cloudflare Worker entirely when the user is on their laptop.
+   * Chrome Private Network Access headers must be set by engine/app.py.
+   */
+  async queryBrain2Direct(
+    messages: ChatMessage[],
+    systemPrompt?: string,
+    temperature = 0.7,
+    maxTokens = 2048
+  ): Promise<{ reply: string; latencyMs: number; model: string } | null> {
+    try {
+      const start = Date.now();
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 30000);
+
+      const oaiMessages = [
+        ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
+        ...messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content })),
+      ];
+
+      const res = await fetch("http://127.0.0.1:8000/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: oaiMessages,
+          temperature,
+          max_tokens: maxTokens,
+        }),
+        signal: ctrl.signal,
+        mode: "cors",
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        const reply =
+          data.choices?.[0]?.message?.content ||
+          data.reply ||
+          data.response ||
+          "";
+        if (reply && reply.trim()) {
+          return {
+            reply: reply.trim(),
+            latencyMs: Date.now() - start,
+            model: "Gemma-4-12b-it (Local Direct)",
+          };
+        }
+      }
+    } catch {}
+    return null;
+  },
+
   async transcribeVoice(
     audioBase64: string,
     mimeType = "audio/webm",
@@ -534,6 +587,16 @@ export const api = {
     language?: string,
     sessionId?: string
   ): Promise<ChatResponse> {
+    // Check if Brain 2 is online locally (Direct Browser-to-Localhost Bridge)
+    let brain2DirectResponse: string | undefined = undefined;
+    try {
+      const localDirect = await this.checkLocalhostDirect();
+      if (localDirect.online) {
+        const res = await this.queryBrain2Direct(messages, systemOverride, temperature, maxTokens);
+        if (res?.reply) brain2DirectResponse = res.reply;
+      }
+    } catch {}
+
     // Route directly to Cloudflare Worker Edge Gemma / Llama / Gemini / Native Brain
     const keys = getActiveApiKeys();
     const geminiKey = keys.gemini;
@@ -570,6 +633,7 @@ export const api = {
         mentorKeys,
         language,
         sessionId,
+        brain2DirectResponse,
       }),
     });
   },
@@ -590,9 +654,30 @@ export const api = {
       escalationConfig?: EscalationConfig;
       language?: string;
       sessionId?: string;
+      brain2DirectResponse?: string;
     } = {}
   ): Promise<{ latencyMs: number; fullText: string }> {
     const startTime = Date.now();
+    window.dispatchEvent(new CustomEvent("steve:stream-start"));
+
+    // Direct Browser-to-Localhost Bridge:
+    // If Brain 2 is online on laptop (127.0.0.1:8000), let the browser query Brain 2 direct
+    // in parallel/ahead of cloud synthesis so Cloudflare Worker edge can synthesize both minds!
+    let brain2DirectResponse = options.brain2DirectResponse;
+    if (!brain2DirectResponse) {
+      try {
+        const localCheck = await this.checkLocalhostDirect();
+        if (localCheck.online) {
+          const direct = await Promise.race([
+            this.queryBrain2Direct(messages, options.systemOverride, options.temperature, options.maxTokens),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+          ]);
+          if (direct?.reply) {
+            brain2DirectResponse = direct.reply;
+          }
+        }
+      } catch {}
+    }
 
     const token = this.getToken();
 
@@ -619,33 +704,35 @@ export const api = {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const response = await fetchWithRetry("/api/chat/stream", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        messages,
-        systemOverride: options.systemOverride,
-        temperature: options.temperature ?? 0.7,
-        maxTokens: options.maxTokens ?? 2048,
-        image: options.image,
-        geminiKey,
-        claudeKey,
-        openaiKey,
-        deepseekKey,
-        geminiApiKey: geminiKey,
-        claudeApiKey: claudeKey,
-        mentorKeys,
-        escalationConfig: {
-          allowEscalation: Boolean(claudeKey || openaiKey),
-          anthropicApiKey: claudeKey,
-          openaiApiKey: openaiKey,
-          ...options.escalationConfig,
-        },
-        language: options.language,
-        sessionId: options.sessionId,
-      }),
-      signal: options.signal,
-    });
+    try {
+      const response = await fetchWithRetry("/api/chat/stream", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          messages,
+          systemOverride: options.systemOverride,
+          temperature: options.temperature ?? 0.7,
+          maxTokens: options.maxTokens ?? 2048,
+          image: options.image,
+          geminiKey,
+          claudeKey,
+          openaiKey,
+          deepseekKey,
+          geminiApiKey: geminiKey,
+          claudeApiKey: claudeKey,
+          mentorKeys,
+          escalationConfig: {
+            allowEscalation: Boolean(claudeKey || openaiKey),
+            anthropicApiKey: claudeKey,
+            openaiApiKey: openaiKey,
+            ...options.escalationConfig,
+          },
+          language: options.language,
+          sessionId: options.sessionId,
+          brain2DirectResponse,
+        }),
+        signal: options.signal,
+      });
 
     if (response.status === 401) {
       this.clearToken();
@@ -717,10 +804,14 @@ export const api = {
       }
     } finally {
       reader.releaseLock();
+      window.dispatchEvent(new CustomEvent("steve:stream-end"));
     }
 
     const latencyMs = Date.now() - startTime;
     return { latencyMs, fullText };
+  } finally {
+    window.dispatchEvent(new CustomEvent("steve:stream-end"));
+  }
   },
 
   async setupTelegram(

@@ -5,14 +5,14 @@ Set objFSO = CreateObject("Scripting.FileSystemObject")
 Set objShell = CreateObject("WScript.Shell")
 
 strScriptDir = objFSO.GetParentFolderName(WScript.ScriptFullName)
-strPythonW = strScriptDir & "\.venv\Scripts\pythonw.exe"
+strPython = strScriptDir & "\.venv\Scripts\python.exe"
 
-If Not objFSO.FileExists(strPythonW) Then
-    strPythonW = "pythonw.exe"
+If Not objFSO.FileExists(strPython) Then
+    strPython = "python.exe"
 End If
 
 strDaemon = strScriptDir & "\wake_gemma_brain2.py"
 
 ' Run hidden (0 = hide window, False = don't wait for completion)
-objShell.Run """" & strPythonW & """ """ & strDaemon & """", 0, False
+objShell.Run """" & strPython & """ """ & strDaemon & """", 0, False
 

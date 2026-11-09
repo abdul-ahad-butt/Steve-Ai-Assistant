@@ -4,12 +4,7 @@ import { api } from "./lib/api";
 import type { User } from "./lib/api";
 import { Login } from "./components/Login";
 import { ChatView } from "./components/ChatView";
-import { TelegramSettings } from "./components/TelegramSettings";
 import { SettingsModal } from "./components/SettingsModal";
-import { BrainConfigModal } from "./components/BrainConfigModal";
-import { DriveVaultModal } from "./components/DriveVaultModal";
-import { MemoryTab } from "./components/MemoryTab";
-import { LessonsTab } from "./components/LessonsTab";
 import { ProjectBuilderTab } from "./components/ProjectBuilderTab";
 import { Navbar, type NavTab } from "./components/Navbar";
 
@@ -19,16 +14,21 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [brainConfigOpen, setBrainConfigOpen] = useState(false);
-  const [driveVaultOpen, setDriveVaultOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<string>("brain");
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
-  // Listen for open brain config & drive vault modal events
+  // Listen for open brain config & drive vault modal events — now route to Settings drawer tabs
   useEffect(() => {
-    const handleOpenBrain = () => setBrainConfigOpen(true);
-    const handleOpenVault = () => setDriveVaultOpen(true);
+    const handleOpenBrain = () => {
+      setSettingsInitialTab("brain");
+      setSettingsOpen(true);
+    };
+    const handleOpenVault = () => {
+      setSettingsInitialTab("vault");
+      setSettingsOpen(true);
+    };
     window.addEventListener("steve:open-brain-config", handleOpenBrain);
     window.addEventListener("steve:open-drive-vault", handleOpenVault);
     return () => {
@@ -99,6 +99,11 @@ export function App() {
     setSettingsOpen(false);
   };
 
+  const openSettingsToTab = (tab: string) => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-cyber-950 flex flex-col items-center justify-center space-y-4">
@@ -107,7 +112,7 @@ export function App() {
         </div>
         <div className="flex items-center space-x-2 text-xs font-mono text-slate-400">
           <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-          <span>CONNECTING TO STEVE CLOUDFLARE EDGE...</span>
+          <span>INITIALIZING STEVE...</span>
         </div>
       </div>
     );
@@ -119,39 +124,27 @@ export function App() {
 
   return (
     <div className="w-full min-h-screen flex flex-col bg-cyber-950 text-slate-100">
-      {/* Top Navbar */}
+      {/* Top Navbar — Clean Executive Layout */}
       <Navbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        autoStudyEnabled={autoStudyEnabled}
-        onToggleAutoStudy={toggleAutoStudyDaemon}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenBrainConfig={() => setBrainConfigOpen(true)}
-        onOpenDriveVault={() => setDriveVaultOpen(true)}
-        onLogout={handleLogout}
+        onOpenSettings={() => openSettingsToTab("brain")}
+        onOpenBrainConfig={() => openSettingsToTab("brain")}
       />
 
-      {/* Main Workspace Body */}
+      {/* Main Workspace Body — Only Chat or Builder */}
       <main className="flex-1 w-full flex flex-col overflow-hidden">
         {activeTab === "chat" ? (
           <ChatView
             systemPromptOverride={systemPrompt}
             onUpdateSystemPrompt={setSystemPrompt}
           />
-        ) : activeTab === "memory" ? (
-          <MemoryTab />
-        ) : activeTab === "lessons" ? (
-          <LessonsTab />
-        ) : activeTab === "builder" ? (
-          <ProjectBuilderTab />
         ) : (
-          <div className="flex-1 overflow-y-auto">
-            <TelegramSettings />
-          </div>
+          <ProjectBuilderTab />
         )}
       </main>
 
-      {/* Settings Modal */}
+      {/* Unified Settings Drawer (replaces separate BrainConfigModal + DriveVaultModal + old SettingsModal) */}
       <SettingsModal
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -159,18 +152,9 @@ export function App() {
         onLogout={handleLogout}
         systemPrompt={systemPrompt}
         onSaveSystemPrompt={setSystemPrompt}
-      />
-
-      {/* Brain Endpoint Manager Modal */}
-      <BrainConfigModal
-        isOpen={brainConfigOpen}
-        onClose={() => setBrainConfigOpen(false)}
-      />
-
-      {/* 5TB Google Drive Storage Vault Modal */}
-      <DriveVaultModal
-        isOpen={driveVaultOpen}
-        onClose={() => setDriveVaultOpen(false)}
+        autoStudyEnabled={autoStudyEnabled}
+        onToggleAutoStudy={toggleAutoStudyDaemon}
+        initialTab={settingsInitialTab}
       />
     </div>
   );

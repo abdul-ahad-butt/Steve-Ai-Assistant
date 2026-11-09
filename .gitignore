@@ -25,6 +25,10 @@ env/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite3
+cloudflared.exe
+engine/cloudflared.exe
+tunnel_info.json
+engine/tunnel_info.json
 
 # Local secrets & dev vars (preserve examples)
 .dev.vars

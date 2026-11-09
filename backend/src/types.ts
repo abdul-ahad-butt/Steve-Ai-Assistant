@@ -25,6 +25,7 @@ export interface SteveChatOptions {
   language?: string;
   sessionId?: string;
   activeProjectId?: string;
+  brain2DirectResponse?: string;
 }
 
 export interface ChatResponse {
