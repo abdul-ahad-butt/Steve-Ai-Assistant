@@ -25,8 +25,7 @@ import {
   VolumeX,
   Mic,
   BookOpen,
-  MessageSquare,
-  Shield,
+  Clock,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { downloadZip } from "../lib/zip";
@@ -302,6 +301,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [activeProject, setActiveProject] = useState<SavedProjectItem | null>(null);
+
+  // Listen for history drawer toggle event from top navbar
+  useEffect(() => {
+    const handleToggle = () => setIsDrawerOpen((prev) => !prev);
+    window.addEventListener("steve:toggle-history-drawer", handleToggle);
+    return () => window.removeEventListener("steve:toggle-history-drawer", handleToggle);
+  }, []);
 
   // Auto-restore previous chat session and project from Cloudflare D1 on page reload
   useEffect(() => {
@@ -1043,10 +1049,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
 
       <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden relative">
-        {/* Subheader Toolbar & Avatar Widget */}
-        <div className="glass-panel px-4 sm:px-6 py-2.5 border-b border-cyber-border flex-shrink-0">
-          <div className="max-w-6xl mx-auto flex items-center justify-between">
-            <div className="flex items-center space-x-3">
+        {/* Sleek Minimalist Executive Utility Bar */}
+        <div className="px-3 sm:px-6 py-2 border-b border-cyber-border/70 bg-cyber-950/70 backdrop-blur-md flex-shrink-0">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
+            {/* Left: Sessions Drawer & Live Intelligence Status */}
+            <div className="flex items-center space-x-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setIsDrawerOpen(!isDrawerOpen)}
@@ -1055,79 +1062,93 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
                     : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
                 }`}
-                title="Chat & Project Sessions (Cloudflare D1)"
+                title="Toggle Saved Chats & Projects"
               >
-                <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="hidden sm:inline">Sessions</span>
+                <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">History</span>
               </button>
 
-              <SteveAvatar
-                status={avatarStatus}
-                size="sm"
-                emotion={currentEmotion}
-                audioLevel={voiceAudioLevel}
-              />
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-sm font-semibold text-white">Steve Intelligence Core</h2>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 border border-purple-500/40 text-purple-300">
-                  CoT Reasoning Active
+              <div className="flex items-center space-x-2 text-xs font-mono text-slate-400 truncate">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="text-slate-200 font-semibold truncate text-[11px] sm:text-xs">
+                  Steve Core
                 </span>
-                <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${getMoodBadge(currentEmotion).color}`}>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border hidden sm:inline ${getMoodBadge(currentEmotion).color}`}>
                   {getMoodBadge(currentEmotion).emoji} {getMoodBadge(currentEmotion).label}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">12-Domain Polymath & Emotional Intelligence (EQ) • Gemma-4-12b-it</p>
             </div>
-          </div>
 
-          <div className="flex items-center space-x-2">
-            {/* Stop generation button during active stream */}
-            {loading && (
+            {/* Right: Quick Action Controls */}
+            <div className="flex items-center space-x-1.5 shrink-0">
+              {loading && (
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  className="px-2.5 py-1 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1 transition-colors cursor-pointer animate-pulse"
+                >
+                  <StopCircle className="w-3.5 h-3.5 text-rose-400" />
+                  <span className="hidden sm:inline">Halt</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={handleStopGeneration}
-                className="p-1.5 px-2.5 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer"
+                onClick={() => setIsVoiceRoomOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer shadow-sm"
+                title="Talk with Steve (Voice Call)"
               >
-                <StopCircle className="w-3.5 h-3.5 text-rose-400" />
-                <span>Halt Stream</span>
+                <Phone className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden md:inline">Voice Call</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowSettings(!showSettings)}
-              className={`p-2 rounded-lg border text-xs font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                showSettings
-                  ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                  : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
-              }`}
-              title="Model Tuning & System Directive"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Settings</span>
-            </button>
+              <button
+                type="button"
+                onClick={toggleAutoRead}
+                className={`p-1.5 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                  autoRead
+                    ? "bg-cyan-500/10 border-cyan-500/50 text-cyan-300"
+                    : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+                }`}
+                title={autoRead ? "Mute Voice Auto-Read" : "Enable Voice Auto-Read"}
+              >
+                {autoRead ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportChat}
-              className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-white transition-colors cursor-pointer"
-              title="Export Session as Markdown"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(!showSettings)}
+                className={`p-1.5 rounded-lg border text-xs font-medium flex items-center space-x-1 transition-colors cursor-pointer ${
+                  showSettings
+                    ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
+                    : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
+                }`}
+                title="Model Tuning (Temperature)"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline text-[11px]">Tuning</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleClearHistory}
-              className="p-2 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
-              title="Clear Chat History"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                onClick={handleExportChat}
+                className="p-1.5 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-white transition-colors cursor-pointer"
+                title="Export Session as Markdown"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClearHistory}
+                className="p-1.5 rounded-lg bg-cyber-900 border border-cyber-border text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+                title="Clear Chat History"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
-      </div>
 
       {/* Settings Drawer */}
       {showSettings && (
@@ -1196,75 +1217,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 flex flex-col justify-between min-h-0">
         {/* Messages Scroll Area */}
         <div className="flex-1 w-full overflow-y-auto space-y-6 py-6 pr-1 scanlines">
-          {/* Interactive Live Humanoid Avatar Hero Card */}
-          <div className="mb-2 rounded-2xl glass-panel border border-cyan-500/40 bg-gradient-to-r from-cyber-900/90 via-cyber-950/95 to-slate-950/90 p-4 sm:p-5 shadow-2xl relative overflow-hidden transition-all">
-            <div className="absolute top-0 right-0 w-64 h-32 bg-cyan-500/10 blur-3xl pointer-events-none rounded-full" />
-            <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 relative z-10">
-              <div className="flex flex-col sm:flex-row items-center space-y-3 sm:space-y-0 sm:space-x-5 text-center sm:text-left">
-                <div className="relative">
-                  <SteveAvatar status={avatarStatus} size="md" emotion={currentEmotion} showMoodPill={true} />
-                  {isSpeaking && (
-                    <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-cyan-400 border-2 border-cyber-950 animate-ping" />
-                  )}
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
-                    <h3 className="text-base font-bold text-white tracking-wide">Steve Core Autonomous Agent</h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-500/40 flex items-center space-x-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>ONLINE // D1 PERSISTENT</span>
-                    </span>
-                    {isSpeaking && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-950/80 text-cyan-300 border border-cyan-500/50 flex items-center space-x-1 animate-pulse">
-                        <Volume2 className="w-3 h-3 text-cyan-400" />
-                        <span>VOCALIZING</span>
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-300 max-w-xl">
-                    Emotionally intelligent personal assistant & 12-domain polymath expert. Full Stack, Cloud, DevOps, AI, Cybersecurity, Troubleshooting, Office Productivity, and Executive Strategy with D1 persistent recall.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-2.5 text-[11px] font-mono text-slate-400">
-                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-cyan-300">
-                      🧠 D1 Memory Recall: Active
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-purple-300">
-                      ⚡ 12-Domain Polymath Core
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-cyber-900 border border-cyber-border text-emerald-300">
-                      🤝 EQ Engine: Adaptive
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Quick Audio & Vision Action Controls */}
-              <div className="flex items-center space-x-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsVoiceRoomOpen(true)}
-                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium text-xs font-mono shadow-glow-cyan flex items-center space-x-1.5 transition-all cursor-pointer"
-                  title="Open Voice Room Modal"
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span>Talk with Steve</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleAutoRead}
-                  className={`p-2 rounded-xl border text-xs font-mono transition-colors cursor-pointer ${
-                    autoRead
-                      ? "bg-cyan-500/10 border-cyan-500/50 text-cyan-300"
-                      : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
-                  }`}
-                  title={autoRead ? "Mute Voice Auto-Read" : "Enable Voice Auto-Read"}
-                >
-                  {autoRead ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
           {/* Active Project Card if associated with this session */}
           {activeProject && (
             <div className="mb-4">
@@ -1278,17 +1230,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Empty State Hero */}
+          {/* Empty State 3D Humanoid Avatar Hero */}
           {messages.length === 0 && !loading && (
-            <div className="flex flex-col items-center justify-center py-16 sm:py-24 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500/20 via-purple-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan mb-6">
-                <Shield className="w-7 h-7 text-cyan-400" />
+            <div className="flex flex-col items-center justify-center py-6 sm:py-10 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center">
+              {/* Interactive 3D Neural Canvas Avatar */}
+              <div className="mb-4 relative flex flex-col items-center">
+                <SteveAvatar
+                  status={avatarStatus}
+                  size="md"
+                  emotion={currentEmotion}
+                  showMoodPill={true}
+                  audioLevel={voiceAudioLevel}
+                />
               </div>
 
-              <h1 className="text-4xl sm:text-5xl font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-indigo-200 to-emerald-300 mb-3 font-mono">
+              <h1 className="text-3xl sm:text-4xl font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-indigo-200 to-emerald-300 mb-2 font-mono">
                 STEVE
               </h1>
 
+              {/* Active Brain Status Badges */}
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono mb-2">
                 <span className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyber-900 border border-cyber-border">
                   <span className={`w-1.5 h-1.5 rounded-full ${brain1Online ? "bg-purple-400 shadow-glow-purple" : "bg-rose-500"}`} />
@@ -1305,9 +1265,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               </div>
 
-              <p className="text-xs font-mono text-slate-500 mb-8 text-center">
-                Autonomous Engineering Agent · Dual-Brain Architecture Ready
+              <p className="text-xs font-mono text-slate-400 mb-6 max-w-md">
+                Autonomous Engineering Agent · 12-Domain Polymath Core & D1 Persistent Memory
               </p>
+
+              <div className="flex items-center justify-center gap-2 mb-6">
+                <button
+                  type="button"
+                  onClick={() => setIsVoiceRoomOpen(true)}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium text-xs font-mono shadow-glow-cyan flex items-center space-x-2 transition-all cursor-pointer"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Talk with Steve (Voice Room)</span>
+                </button>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
                 {[

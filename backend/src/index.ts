@@ -50,6 +50,8 @@ import {
   syncProjectToDrive,
   syncSkillToDrive,
   syncChatSessionToDrive,
+  syncVaultItemToDrive,
+  DEFAULT_DRIVE_VAULT_URL,
   GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE,
   DriveSyncResult,
 } from "./drive_vault";
@@ -795,6 +797,13 @@ export async function ensureDatabaseSchema(db: any) {
         )
       `),
     ]);
+
+    // Hard-bind and seed default 5TB Google Drive Vault Webhook URL if missing
+    await db.prepare(`
+      INSERT OR IGNORE INTO system_config (key, value, updated_at)
+      VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)
+    `).bind(DEFAULT_DRIVE_VAULT_URL).run().catch(() => {});
+
     isSchemaInitialized = true;
   } catch (err: any) {
     console.warn("[D1-SCHEMA] Schema initialization note:", err.message);
@@ -1168,9 +1177,11 @@ app.post("/api/drive/sync-all", optionalAuth, async (c) => {
   try {
     const projects: any = await db.prepare("SELECT * FROM saved_projects ORDER BY updated_at DESC LIMIT 20").all();
     const skills: any = await db.prepare("SELECT * FROM learned_skills ORDER BY updated_at DESC LIMIT 20").all();
+    const sessions: any = await db.prepare("SELECT * FROM chat_sessions ORDER BY updated_at DESC LIMIT 20").all().catch(() => ({ results: [] }));
 
     let syncedProjects = 0;
     let syncedSkills = 0;
+    let syncedChats = 0;
 
     for (const p of projects?.results || []) {
       try {
@@ -1193,10 +1204,19 @@ app.post("/api/drive/sync-all", optionalAuth, async (c) => {
       } catch {}
     }
 
+    for (const cs of sessions?.results || []) {
+      try {
+        const msgs: any = await db.prepare("SELECT role, content, thought_process, created_at FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").bind(cs.id).all().catch(() => ({ results: [] }));
+        const res = await syncChatSessionToDrive({ id: cs.id, title: cs.title, messages: msgs?.results || [] }, c.env);
+        if (res.success) syncedChats++;
+      } catch {}
+    }
+
     return c.json({
       success: true,
       syncedProjects,
       syncedSkills,
+      syncedChats,
       vaultFolder: "Steve_AI_5TB_Vault",
     });
   } catch (err: any) {
@@ -1828,17 +1848,34 @@ app.post("/api/chat", optionalAuth, async (c) => {
       bgMemoryTask.catch(() => {});
     }
 
-    // Tier 1: Auto-persist conversation to D1 chat_messages if sessionId provided
-    if (db && body.sessionId) {
+    // Tier 1: Auto-persist conversation to D1 chat_messages & mirror to 5TB Google Drive Vault
+    if (body.sessionId) {
       const sId = String(body.sessionId);
       const thoughtMatch = result.text.match(/<thought>([\s\S]*?)<\/thought>/i);
       const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
       const persistTask = (async () => {
         try {
-          await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, latestMsg.slice(0, 50) || "Active Chat Session").run();
-          await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
-          await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)").bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
-          await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
+          if (db) {
+            await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, latestMsg.slice(0, 50) || "Active Chat Session").run();
+            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
+            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)").bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
+            await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
+          }
+
+          // Auto-sync chat turn to 5TB Google Drive Vault
+          await syncVaultItemToDrive({
+            category: "Chats",
+            fileName: `chat_turn_${sId}_${Date.now()}.json`,
+            data: {
+              sessionId: sId,
+              userMessage: latestMsg,
+              assistantReply: cleanReply,
+              thoughtProcess: thought,
+              brainUsed: brainProvider,
+              latencyMs: result.latencyMs,
+              timestamp: new Date().toISOString(),
+            },
+          }, c.env).catch(() => {});
         } catch {}
       })();
       if ((c as any).executionCtx?.waitUntil) (c as any).executionCtx.waitUntil(persistTask);

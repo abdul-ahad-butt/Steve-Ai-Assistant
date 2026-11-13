@@ -1192,9 +1192,13 @@ export const api = {
   // ═══════════════════════════════════════════════════════════════════════════
 
   async getDriveVaultStatus(): Promise<DriveVaultStatusResponse> {
-    return this.request<DriveVaultStatusResponse>("/api/drive/status", {
+    const res = await this.request<DriveVaultStatusResponse>("/api/drive/status", {
       method: "GET",
     });
+    if (!res.webhookUrl) {
+      res.webhookUrl = DEFAULT_DRIVE_VAULT_URL;
+    }
+    return res;
   },
 
   async updateDriveConfig(webhookUrl: string): Promise<{ success: boolean; linked: boolean; latencyMs?: number; message?: string; error?: string }> {
@@ -1277,6 +1281,8 @@ export interface LearnedSkillItem {
   created_at: string;
   updated_at: string;
 }
+
+export const DEFAULT_DRIVE_VAULT_URL = "https://script.google.com/macros/s/AKfycbyGE7DYYaylfz8AFmNHw2tbOsVx4EiH6qwKuflApX4coioUxhWTXvYztchlf5s2tUB8/exec";
 
 export interface DriveVaultStatusResponse {
   linked: boolean;

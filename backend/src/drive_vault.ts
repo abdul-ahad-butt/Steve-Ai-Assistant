@@ -26,6 +26,9 @@ export interface DriveVaultStatus {
   latencyMs?: number;
 }
 
+// Live 5TB Google Drive Apps Script Web App URL default
+export const DEFAULT_DRIVE_VAULT_URL = "https://script.google.com/macros/s/AKfycbyGE7DYYaylfz8AFmNHw2tbOsVx4EiH6qwKuflApX4coioUxhWTXvYztchlf5s2tUB8/exec";
+
 // In-memory cache for dynamic Google Drive Webhook URL
 let activeDriveWebhookUrl: string | null = null;
 let lastDriveConfigCheck = 0;
@@ -46,7 +49,7 @@ export async function resolveDriveWebhookUrl(env: any): Promise<string> {
       if (row?.value && typeof row.value === "string" && row.value.trim()) {
         activeDriveWebhookUrl = row.value.trim();
         lastDriveConfigCheck = now;
-        return activeDriveWebhookUrl || "";
+        return activeDriveWebhookUrl || DEFAULT_DRIVE_VAULT_URL;
       }
     } catch {}
   }
@@ -58,7 +61,7 @@ export async function resolveDriveWebhookUrl(env: any): Promise<string> {
       if (kvVal && typeof kvVal === "string" && kvVal.trim()) {
         activeDriveWebhookUrl = kvVal.trim();
         lastDriveConfigCheck = now;
-        return activeDriveWebhookUrl || "";
+        return activeDriveWebhookUrl || DEFAULT_DRIVE_VAULT_URL;
       }
     } catch {}
   }
@@ -67,9 +70,14 @@ export async function resolveDriveWebhookUrl(env: any): Promise<string> {
   const fromEnv = (env.GOOGLE_DRIVE_VAULT_WEBHOOK_URL || "").trim();
   if (fromEnv) {
     activeDriveWebhookUrl = fromEnv;
+    lastDriveConfigCheck = now;
+    return activeDriveWebhookUrl || DEFAULT_DRIVE_VAULT_URL;
   }
+
+  // 4. Default to live 5TB Drive Apps Script Web App URL
+  activeDriveWebhookUrl = DEFAULT_DRIVE_VAULT_URL;
   lastDriveConfigCheck = now;
-  return activeDriveWebhookUrl || "";
+  return DEFAULT_DRIVE_VAULT_URL;
 }
 
 export function setActiveDriveWebhookUrl(url: string) {
@@ -131,6 +139,62 @@ export async function testDriveConnection(webhookUrl: string): Promise<{
 }
 
 /**
+ * Generic sync helper for any category to 5TB Google Drive Vault.
+ * Uses standard { category: "Projects" | "Chats" | "Skills" | "Tools", fileName, data }
+ */
+export async function syncVaultItemToDrive(
+  item: {
+    category: "Projects" | "Chats" | "Skills" | "Tools";
+    fileName: string;
+    data: any;
+    action?: string;
+  },
+  env: any
+): Promise<DriveSyncResult> {
+  const webhookUrl = await resolveDriveWebhookUrl(env);
+  if (!webhookUrl) {
+    return { success: false, error: "Google Drive Vault Webhook is not configured" };
+  }
+
+  const startTime = Date.now();
+  try {
+    const ctrl = new AbortController();
+    const timeout = setTimeout(() => ctrl.abort(), 12000);
+
+    const payload = {
+      action: item.action || `save_${item.category.toLowerCase()}`,
+      category: item.category,
+      folder: item.category,
+      fileName: item.fileName,
+      data: item.data,
+      timestamp: new Date().toISOString(),
+    };
+
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DriveVault/3.0" },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timeout);
+
+    if (res.ok) {
+      const data: any = await res.json().catch(() => ({ status: "ok" }));
+      return {
+        success: true,
+        driveFileId: data.fileId || `drive_${item.category.toLowerCase()}_${Date.now()}`,
+        driveViewUrl: data.viewUrl || "",
+        folder: `Steve_AI_5TB_Vault/${item.category}`,
+        latencyMs: Date.now() - startTime,
+      };
+    }
+    return { success: false, error: `Drive webhook returned ${res.status}` };
+  } catch (err: any) {
+    return { success: false, error: err.message || "Failed syncing item to Drive Vault" };
+  }
+}
+
+/**
  * Syncs a full project (files, code, framework) into 5TB Google Drive Vault /Projects.
  */
 export async function syncProjectToDrive(
@@ -153,9 +217,23 @@ export async function syncProjectToDrive(
     const ctrl = new AbortController();
     const timeout = setTimeout(() => ctrl.abort(), 15000);
 
+    const fileName = `${project.slug || "project"}_${project.id || Date.now()}.json`;
+    const dataObj = {
+      projectId: project.id,
+      slug: project.slug,
+      name: project.name,
+      framework: project.framework,
+      files: project.files,
+      timestamp: new Date().toISOString(),
+    };
+
     const payload = {
       action: "save_project",
+      category: "Projects",
       folder: "Projects",
+      fileName,
+      data: dataObj,
+      // Root-level fields for backwards compatibility with earlier Apps Script revisions
       projectId: project.id,
       slug: project.slug,
       name: project.name,
@@ -211,9 +289,23 @@ export async function syncSkillToDrive(
     const ctrl = new AbortController();
     const timeout = setTimeout(() => ctrl.abort(), 12000);
 
+    const fileName = `skill_${skill.domain || "general"}_${skill.id || Date.now()}.json`;
+    const dataObj = {
+      skillId: skill.id,
+      domain: skill.domain,
+      title: skill.title,
+      rulesMd: skill.skill_rules_md,
+      toolsJson: skill.tools_json || "[]",
+      timestamp: new Date().toISOString(),
+    };
+
     const payload = {
       action: "save_skill",
+      category: "Skills",
       folder: "Skills",
+      fileName,
+      data: dataObj,
+      // Backwards compatibility
       skillId: skill.id,
       domain: skill.domain,
       title: skill.title,
@@ -267,9 +359,21 @@ export async function syncChatSessionToDrive(
     const ctrl = new AbortController();
     const timeout = setTimeout(() => ctrl.abort(), 12000);
 
+    const fileName = `chat_${session.id || Date.now()}.json`;
+    const dataObj = {
+      sessionId: session.id,
+      title: session.title,
+      messages: session.messages,
+      timestamp: new Date().toISOString(),
+    };
+
     const payload = {
       action: "save_chat",
+      category: "Chats",
       folder: "Chats",
+      fileName,
+      data: dataObj,
+      // Backwards compatibility
       sessionId: session.id,
       title: session.title,
       messages: session.messages,
@@ -326,26 +430,26 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
     
-    var subfolderName = data.folder || "Projects";
+    var subfolderName = data.category || data.folder || "Projects";
     var subfolders = vault.getFoldersByName(subfolderName);
     var subfolder = subfolders.hasNext() ? subfolders.next() : vault.createFolder(subfolderName);
     
-    var fileName = "";
+    var fileName = data.fileName || "";
     var content = "";
     
-    if (action === "save_project") {
-      fileName = (data.slug || "project") + "_" + (data.projectId || Date.now()) + ".json";
-      content = JSON.stringify(data, null, 2);
-    } else if (action === "save_skill") {
-      fileName = "skill_" + (data.domain || "general") + ".json";
-      content = JSON.stringify(data, null, 2);
-    } else if (action === "save_chat") {
-      fileName = "chat_" + (data.sessionId || Date.now()) + ".json";
-      content = JSON.stringify(data, null, 2);
-    } else {
-      fileName = "data_" + Date.now() + ".json";
-      content = JSON.stringify(data, null, 2);
+    if (!fileName) {
+      if (action === "save_project") {
+        fileName = (data.slug || "project") + "_" + (data.projectId || Date.now()) + ".json";
+      } else if (action === "save_skill") {
+        fileName = "skill_" + (data.domain || "general") + ".json";
+      } else if (action === "save_chat") {
+        fileName = "chat_" + (data.sessionId || Date.now()) + ".json";
+      } else {
+        fileName = "data_" + Date.now() + ".json";
+      }
     }
+    
+    content = JSON.stringify(data.data !== undefined ? data.data : data, null, 2);
     
     // Overwrite or create
     var existingFiles = subfolder.getFilesByName(fileName);

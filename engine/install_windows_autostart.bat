@@ -19,9 +19,11 @@ echo [1/3] Registering auto-start trigger into Windows Startup directory:
 echo       %TARGET_VBS%
 echo.
 
-echo ' Auto-generated startup trampoline for Steve Brain 2> "%TARGET_VBS%"
-echo Set objShell = CreateObject^("WScript.Shell"^)^>> "%TARGET_VBS%"
-echo objShell.Run "wscript.exe """ ^& "%SOURCE_VBS%" ^& """", 0, False>> "%TARGET_VBS%"
+(
+    echo Set WshShell = CreateObject^("WScript.Shell"^)
+    echo WshShell.CurrentDirectory = "%SCRIPT_DIR%"
+    echo WshShell.Run Chr^(34^) ^& "%SCRIPT_DIR%\.venv\Scripts\pythonw.exe" ^& Chr^(34^) ^& " " ^& Chr^(34^) ^& "%SCRIPT_DIR%\wake_gemma_brain2.py" ^& Chr^(34^), 0, False
+) > "%TARGET_VBS%"
 
 if %ERRORLEVEL% NEQ 0 goto :write_error
 
