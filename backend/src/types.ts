@@ -32,6 +32,7 @@ export interface ChatResponse {
   reply: string;
   latencyMs: number;
   model: string;
+  toolExecutions?: any[];
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;

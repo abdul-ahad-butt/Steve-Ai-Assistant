@@ -86,7 +86,7 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
             ? "bg-purple-950/70 border-purple-500/40 hover:border-purple-400 text-purple-200 hover:shadow-glow-purple"
             : "bg-slate-900/70 border-slate-700/50 hover:border-slate-600 text-slate-400"
         }`}
-        title={`Brain 1: Qwythos-9B-Claude-Mythos (${brain1Online ? `Online · ${brain1Latency ?? 0}ms` : "Offline"}). Click to configure endpoints.`}
+        title={`Brain 1 (B1): empero-ai/Qwythos-9B-Claude-Mythos (${brain1Online ? `Online · ${brain1Latency ?? 0}ms` : "Offline"}). Click to configure endpoints.`}
       >
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -99,7 +99,8 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
         />
         <Brain className={`w-3 h-3 shrink-0 ${brain1Online ? "text-purple-400" : "text-slate-500"}`} />
         <span className="whitespace-nowrap font-medium">
-          Brain 1:{" "}
+          <span className="hidden xl:inline">Brain 1: </span>
+          <span className="xl:hidden font-bold">B1: </span>
           <span className={brain1Online ? "text-purple-300 font-semibold" : "text-rose-400"}>
             {isThinking && brain1Online ? "Thinking..." : brain1Online ? "Qwythos-9B" : "Offline"}
           </span>
@@ -115,7 +116,7 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
             ? "bg-emerald-950/70 border-emerald-500/40 hover:border-emerald-400 text-emerald-200 hover:shadow-glow-cyan"
             : "bg-slate-900/70 border-slate-700/50 hover:border-slate-600 text-slate-400"
         }`}
-        title={`Brain 2: Gemma-4-12B Local Core (${brain2Online ? `Online · ${brain2Latency ?? 0}ms` : "Offline"}). Click to configure endpoints.`}
+        title={`Brain 2 (B2): Gemma-4-12B Local PC Core (${brain2Online ? `Online · ${brain2Latency ?? 0}ms` : "Offline"}). Click to configure endpoints.`}
       >
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -128,7 +129,8 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
         />
         <Cpu className={`w-3 h-3 shrink-0 ${brain2Online ? "text-emerald-400" : "text-slate-500"}`} />
         <span className="whitespace-nowrap font-medium">
-          Brain 2:{" "}
+          <span className="hidden xl:inline">Brain 2: </span>
+          <span className="xl:hidden font-bold">B2: </span>
           <span className={brain2Online ? "text-emerald-300 font-semibold" : "text-rose-400"}>
             {isThinking && brain2Online ? "Synced..." : brain2Online ? "Gemma-12B" : "Offline"}
           </span>

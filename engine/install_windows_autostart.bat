@@ -19,11 +19,7 @@ echo [1/3] Registering auto-start trigger into Windows Startup directory:
 echo       %TARGET_VBS%
 echo.
 
-(
-    echo Set WshShell = CreateObject^("WScript.Shell"^)
-    echo WshShell.CurrentDirectory = "%SCRIPT_DIR%"
-    echo WshShell.Run Chr^(34^) ^& "%SCRIPT_DIR%\.venv\Scripts\pythonw.exe" ^& Chr^(34^) ^& " " ^& Chr^(34^) ^& "%SCRIPT_DIR%\wake_gemma_brain2.py" ^& Chr^(34^), 0, False
-) > "%TARGET_VBS%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$vbs = 'Set WshShell = CreateObject(\"WScript.Shell\")' + [Environment]::NewLine + 'WshShell.CurrentDirectory = \"' + $env:SCRIPT_DIR + '\"' + [Environment]::NewLine + 'WshShell.Run Chr(34) & \"' + $env:SCRIPT_DIR + '\.venv\Scripts\pythonw.exe\" & Chr(34) & \" \" & Chr(34) & \"' + $env:SCRIPT_DIR + '\wake_gemma_brain2.py\" & Chr(34), 0, False'; [System.IO.File]::WriteAllText($env:TARGET_VBS, $vbs, [System.Text.Encoding]::ASCII)"
 
 if %ERRORLEVEL% NEQ 0 goto :write_error
 

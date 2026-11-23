@@ -233,4 +233,36 @@ CREATE TABLE IF NOT EXISTS system_config (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 18. Universal Steve Skills Registry Table
+CREATE TABLE IF NOT EXISTS steve_skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT UNIQUE NOT NULL,
+  category TEXT DEFAULT 'engineering',
+  description TEXT NOT NULL,
+  prompt_payload TEXT NOT NULL,
+  is_enabled INTEGER DEFAULT 1,
+  is_builtin INTEGER DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_steve_skills_slug ON steve_skills(slug);
+
+-- 19. Autonomous Steve Custom Tools Table
+CREATE TABLE IF NOT EXISTS steve_custom_tools (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT UNIQUE NOT NULL,
+  description TEXT NOT NULL,
+  endpointUrl TEXT NOT NULL,
+  method TEXT DEFAULT 'POST',
+  headersJson TEXT DEFAULT '{}',
+  schemaJson TEXT DEFAULT '{}',
+  isEnabled INTEGER DEFAULT 1,
+  createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_steve_custom_tools_slug ON steve_custom_tools(slug);
+
+
 

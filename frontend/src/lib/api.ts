@@ -54,6 +54,53 @@ export type StreamEvent =
 
 export type SteveEmotion = "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
 
+export interface ToolExecutionItem {
+  id?: string;
+  callId?: string;
+  tool: string;
+  args: Record<string, any>;
+  status: "success" | "error";
+  output: any;
+  formattedSummary: string;
+  latencyMs: number;
+  executedAt: string;
+  brainUsed?: string;
+}
+
+export interface SteveSkillItem {
+  id: string;
+  name: string;
+  slug: string;
+  category: "engineering" | "security" | "mobile_3d" | "automation" | "business" | "custom";
+  description: string;
+  promptPayload: string;
+  isEnabled: boolean;
+  isBuiltin: boolean;
+  tags: string[];
+}
+
+export interface SteveCustomToolItem {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  endpointUrl: string;
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  headersJson?: string;
+  schemaJson?: string;
+  isEnabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SteveBuiltinToolItem {
+  name: string;
+  slug: string;
+  description: string;
+  category: string;
+  isBuiltin: boolean;
+}
+
 export interface ChatResponse {
   reply: string;
   spokenReply?: string;
@@ -67,6 +114,7 @@ export interface ChatResponse {
   model: string;
   brainProvider?: string;
   modelsUsed?: string[];
+  toolExecutions?: ToolExecutionItem[];
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;
@@ -873,6 +921,69 @@ export const api = {
   async syncMemoriesFromLessons(): Promise<{ success: boolean; synced: number }> {
     return this.request<{ success: boolean; synced: number }>("/api/memory/sync-from-lessons", {
       method: "POST",
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Master Skills Registry
+  // ═══════════════════════════════════════════════════════════════════════════
+  async getSkills(): Promise<{ skills: SteveSkillItem[] }> {
+    return this.request<{ skills: SteveSkillItem[] }>("/api/skills", { method: "GET" });
+  },
+
+  async createSkill(data: Partial<SteveSkillItem>): Promise<{ success: boolean; skill: SteveSkillItem }> {
+    return this.request<{ success: boolean; skill: SteveSkillItem }>("/api/skills", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateSkill(id: string, data: Partial<SteveSkillItem>): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async deleteSkill(id: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/skills/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Autonomous Tools & Webhooks
+  // ═══════════════════════════════════════════════════════════════════════════
+  async getCustomTools(): Promise<{ builtinTools: SteveBuiltinToolItem[]; customTools: SteveCustomToolItem[] }> {
+    return this.request<{ builtinTools: SteveBuiltinToolItem[]; customTools: SteveCustomToolItem[] }>("/api/custom-tools", {
+      method: "GET",
+    });
+  },
+
+  async createCustomTool(data: Partial<SteveCustomToolItem>): Promise<{ success: boolean; tool: SteveCustomToolItem }> {
+    return this.request<{ success: boolean; tool: SteveCustomToolItem }>("/api/custom-tools", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateCustomTool(id: string, data: Partial<SteveCustomToolItem>): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/custom-tools/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async deleteCustomTool(id: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/custom-tools/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async executeTool(tool: string, args: Record<string, any> = {}): Promise<ToolExecutionItem> {
+    return this.request<ToolExecutionItem>("/api/tools/execute", {
+      method: "POST",
+      body: JSON.stringify({ tool, args }),
     });
   },
 

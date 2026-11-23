@@ -21,20 +21,12 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
   className = "",
   isSpeaking: explicitIsSpeaking,
   viewMode: controlledViewMode,
-  onToggleViewMode,
-  showViewToggle = true,
+  onToggleViewMode: _onToggleViewMode,
+  showViewToggle: _showViewToggle = true,
 }) => {
   // Local view mode state with external control fallback
-  const [internalViewMode, setInternalViewMode] = useState<"portrait" | "full">("portrait");
+  const [internalViewMode] = useState<"portrait" | "full">("portrait");
   const currentViewMode = controlledViewMode ?? internalViewMode;
-
-  const handleSetViewMode = useCallback(
-    (mode: "portrait" | "full") => {
-      setInternalViewMode(mode);
-      onToggleViewMode?.(mode);
-    },
-    [onToggleViewMode]
-  );
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const idleVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -219,40 +211,6 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           />
         </div>
       </div>
-
-      {/* ── 3. SLEEK GLASSMORPHIC VIEW SWITCHER TOGGLE (BOTTOM EDGE) ─ */}
-      {showViewToggle && (
-        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center p-0.5 rounded-full bg-[#060913]/80 border border-cyan-500/30 backdrop-blur-md shadow-[0_4px_20px_rgba(0,0,0,0.6)]">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSetViewMode("portrait");
-            }}
-            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono tracking-wide font-medium transition-all duration-300 cursor-pointer flex items-center space-x-1 ${
-              currentViewMode === "portrait"
-                ? "bg-gradient-to-r from-cyan-500/30 to-emerald-500/30 text-cyan-200 border border-cyan-400/50 shadow-sm"
-                : "text-slate-400 hover:text-slate-200 border border-transparent"
-            }`}
-          >
-            <span>Portrait</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSetViewMode("full");
-            }}
-            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono tracking-wide font-medium transition-all duration-300 cursor-pointer flex items-center space-x-1 ${
-              currentViewMode === "full"
-                ? "bg-gradient-to-r from-cyan-500/30 to-emerald-500/30 text-emerald-200 border border-emerald-400/50 shadow-sm"
-                : "text-slate-400 hover:text-slate-200 border border-transparent"
-            }`}
-          >
-            <span>Full Body</span>
-          </button>
-        </div>
-      )}
 
       {/* ── 4. SUBTLE AMBIENT SCANLINE VIGNETTE OVERLAY ────────────── */}
       <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-[#060913]/90 via-transparent to-transparent opacity-40 z-10" />

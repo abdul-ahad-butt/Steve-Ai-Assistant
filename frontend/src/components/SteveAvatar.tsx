@@ -25,7 +25,7 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   emotion = "happy",
   size = "md",
   className = "",
-  showMoodPill = false,
+  showMoodPill: _showMoodPill = false,
   viewMode: controlledViewMode,
   onToggleViewMode,
   audioLevel = 0,
@@ -97,82 +97,6 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
     return "border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.18)]";
   };
 
-  const getStatusText = () => {
-    switch (status) {
-      case "listening":
-        return "LISTENING";
-      case "thinking":
-        return "REASONING";
-      case "speaking":
-        return "TRANSMITTING";
-      case "idle":
-      default:
-        return "STANDBY";
-    }
-  };
-
-  const getStatusBadgeColor = () => {
-    switch (status) {
-      case "listening":
-        return "bg-emerald-500/20 text-emerald-300 border-emerald-500/50";
-      case "thinking":
-        return "bg-purple-500/20 text-purple-300 border-purple-500/50 animate-pulse";
-      case "speaking":
-        return "bg-cyan-500/20 text-cyan-300 border-cyan-500/50";
-      case "idle":
-      default:
-        return "bg-slate-800/70 text-slate-400 border-slate-700/60";
-    }
-  };
-
-  const getMoodPillInfo = () => {
-    switch (emotion) {
-      case "excited":
-        return {
-          icon: "🚀",
-          label: "Mood: Energized & Inspired",
-          badgeClass: "bg-emerald-950/70 border-emerald-500/40 text-emerald-300",
-        };
-      case "happy":
-        return {
-          icon: "😊",
-          label: "Mood: Enthusiastic & Warm",
-          badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
-        };
-      case "empathetic":
-        return {
-          icon: "🤝",
-          label: "Mood: Supportive & Attentive",
-          badgeClass: "bg-teal-950/70 border-teal-500/40 text-teal-300",
-        };
-      case "calm":
-        return {
-          icon: "🌿",
-          label: "Mood: Reassuring & Grounded",
-          badgeClass: "bg-emerald-950/60 border-emerald-600/40 text-emerald-300",
-        };
-      case "focused":
-        return {
-          icon: "🎯",
-          label: "Mood: Deep Focus & Analytical",
-          badgeClass: "bg-indigo-950/70 border-indigo-500/40 text-indigo-300",
-        };
-      case "vigilant":
-        return {
-          icon: "🛡️",
-          label: "Mood: Vigilant & Thorough",
-          badgeClass: "bg-purple-950/70 border-purple-500/40 text-purple-300",
-        };
-      default:
-        return {
-          icon: "😊",
-          label: "Mood: Ready to Assist",
-          badgeClass: "bg-cyan-950/70 border-cyan-500/40 text-cyan-300",
-        };
-    }
-  };
-
-  const mood = getMoodPillInfo();
   const isSmall = size === "sm";
   const isSpeaking = status === "speaking";
 
@@ -215,20 +139,20 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   }
 
   // ── FULL 3D STUDIO STAGE (md, lg, xl) ─────────────────────────────
-  // Dynamic dimensions adapting to portrait vs full-body view
+  // Dynamic dimensions adapting to portrait vs full-body view with above-the-fold tight fitting
   const cardDimensions = {
     md:
       currentViewMode === "full"
-        ? "w-60 h-72 sm:w-64 sm:h-80 rounded-3xl"
-        : "w-52 h-64 sm:w-56 sm:h-68 rounded-3xl",
+        ? "w-52 h-64 sm:w-56 sm:h-72 rounded-2xl"
+        : "w-44 h-52 sm:w-48 sm:h-60 rounded-2xl",
     lg:
       currentViewMode === "full"
-        ? "w-72 h-96 sm:w-80 sm:h-[420px] md:w-96 md:h-[480px] rounded-3xl"
-        : "w-64 h-80 sm:w-72 sm:h-96 md:w-80 md:h-[420px] rounded-3xl",
+        ? "w-64 h-80 sm:w-72 sm:h-92 rounded-2xl"
+        : "w-56 h-68 sm:w-64 sm:h-76 rounded-2xl",
     xl:
       currentViewMode === "full"
-        ? "w-80 h-[420px] sm:w-96 sm:h-[480px] md:w-[420px] md:h-[540px] rounded-3xl"
-        : "w-72 h-96 sm:w-84 sm:h-[440px] md:w-96 md:h-[500px] rounded-3xl",
+        ? "w-72 h-[380px] sm:w-84 sm:h-[440px] rounded-2xl"
+        : "w-64 h-[360px] sm:w-76 sm:h-[400px] rounded-2xl",
   };
 
   return (
@@ -237,7 +161,7 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
       <div className="relative flex items-center justify-center">
         {/* Ambient Acoustic / Neural Halo */}
         <div
-          className={`absolute -inset-2 rounded-3xl blur-2xl pointer-events-none transition-all duration-700 ${
+          className={`absolute -inset-2 rounded-2xl blur-xl pointer-events-none transition-all duration-700 ${
             status === "idle" ? "opacity-35" : "opacity-80"
           }`}
           style={{
@@ -260,21 +184,21 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             isSpeaking={isSpeaking}
             viewMode={currentViewMode}
             onToggleViewMode={handleToggleView}
-            showViewToggle={showViewToggle}
+            showViewToggle={false}
             className="w-full h-full"
           />
 
           {/* Speaking Live Equalizer Micro-Badge */}
           {isSpeaking && (
-            <div className="absolute top-3 right-3 z-20 flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-[#060913]/90 border border-cyan-400/60 backdrop-blur-md shadow-md">
+            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-[#060913]/90 border border-cyan-400/60 backdrop-blur-md shadow-md">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-              <div className="flex items-end space-x-0.5 h-3">
+              <div className="flex items-end space-x-0.5 h-2.5">
                 {[0.4, 0.9, 0.6, 1.0, 0.5].map((h, i) => (
                   <span
                     key={i}
                     className="w-0.5 bg-cyan-300 rounded-full transition-all duration-75"
                     style={{
-                      height: `${Math.max(3, Math.round(12 * h * (0.4 + 0.6 * speakingAmp)))}px`,
+                      height: `${Math.max(3, Math.round(10 * h * (0.4 + 0.6 * speakingAmp)))}px`,
                     }}
                   />
                 ))}
@@ -284,7 +208,7 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
 
           {/* Listening Acoustic Indicator Badge */}
           {status === "listening" && (
-            <div className="absolute top-3 right-3 z-20 flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-[#060913]/90 border border-emerald-400/60 backdrop-blur-md shadow-md">
+            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-[#060913]/90 border border-emerald-400/60 backdrop-blur-md shadow-md">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[9px] font-mono font-bold text-emerald-300">ATTENTIVE</span>
             </div>
@@ -292,21 +216,44 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
         </div>
       </div>
 
-      {/* Telemetry Badge & Live Mood Pill — Placed Cleanly Below Steve's Face */}
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 z-10 max-w-sm">
-        <div
-          className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
-        >
-          ● STEVE: {getStatusText()}
-        </div>
-        {(showMoodPill || size === "lg" || size === "xl" || size === "md") && (
-          <div
-            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border flex items-center space-x-1 transition-all ${mood.badgeClass}`}
+      {/* ── View Switcher Pill — Placed Cleanly JUST BELOW Steve's avatar frame on a single line ── */}
+      {showViewToggle && (
+        <div className="mt-2 flex items-center p-0.5 rounded-full bg-[#060913]/90 border border-white/10 backdrop-blur-md shadow-md z-10 whitespace-nowrap flex-nowrap shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleView("portrait");
+            }}
+            className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-wide font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
+              currentViewMode === "portrait"
+                ? "bg-gradient-to-r from-cyan-500/40 to-emerald-500/40 text-cyan-200 border border-cyan-400/50 shadow-sm"
+                : "text-slate-400 hover:text-white border border-transparent"
+            }`}
           >
-            <span>{mood.icon}</span>
-            <span>{mood.label}</span>
-          </div>
-        )}
+            Portrait
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleView("full");
+            }}
+            className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-wide font-medium transition-all duration-200 cursor-pointer whitespace-nowrap ${
+              currentViewMode === "full"
+                ? "bg-gradient-to-r from-cyan-500/40 to-emerald-500/40 text-emerald-200 border border-emerald-400/50 shadow-sm"
+                : "text-slate-400 hover:text-white border border-transparent"
+            }`}
+          >
+            Full Body
+          </button>
+        </div>
+      )}
+
+      {/* Subtle single status line replacing redundant badges */}
+      <div className="mt-1.5 flex items-center justify-center space-x-1.5 text-[11px] font-mono text-slate-400">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-glow-sm" />
+        <span>Standing by • All 14 Skills & Tools Active</span>
       </div>
     </div>
   );

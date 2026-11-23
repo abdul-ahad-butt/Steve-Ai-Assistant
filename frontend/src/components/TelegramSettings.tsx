@@ -200,7 +200,7 @@ export const TelegramSettings: React.FC = () => {
 
             {/* Secret Token Header */}
             <div>
-              <label className="block text-xs font-mono text-slate-300 uppercase tracking-wider mb-1.5 flex items-center space-x-1.5">
+              <label className="text-xs font-mono text-slate-300 uppercase tracking-wider mb-1.5 flex items-center space-x-1.5">
                 <span>Webhook Guard Secret Token</span>
                 <span className="text-[10px] text-emerald-400 font-mono">(Security Header)</span>
               </label>

@@ -26,6 +26,8 @@ export type CoreDomain = typeof CORE_12_DOMAINS[number];
 
 import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } from "./tools";
 import { syncSkillToDrive } from "./drive_vault";
+import { BUILTIN_SKILLS, buildMasterSystemPrompt, analyzeUserIntent } from "./skillsRegistry";
+import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
 You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder, executive technical partner, and protégé.
@@ -637,6 +639,7 @@ export interface DualBrainResult {
   brainProvider: "dual-consensus:qwythos9b+gemma4" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "cloud-fallback:workers-ai" | "cloud-fallback:static";
   modelsUsed: string[];
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  toolExecutions?: ToolExecutionResult[];
 }
 
 /**
@@ -807,6 +810,23 @@ export async function askSteveDualBrain(
   const colabOnline = colabHealth.online;
   const localOnline = localHealth.online || Boolean(options.brain2DirectResponse);
 
+  const finalizeResult = async (
+    rawText: string,
+    modelName: string,
+    brainProvider: "dual-consensus:qwythos9b+gemma4" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "cloud-fallback:workers-ai" | "cloud-fallback:static",
+    modelsUsed: string[]
+  ): Promise<DualBrainResult> => {
+    const toolRun = await runAutonomousToolLoop(rawText, env, (env as any)?.DB, modelName);
+    return {
+      text: toolRun.finalText,
+      latencyMs: Date.now() - startTime,
+      model: modelName,
+      brainProvider,
+      modelsUsed,
+      toolExecutions: toolRun.toolExecutions,
+    };
+  };
+
   // ═══════════════════════════════════════════════════════════════════════════
   // MODE 1: DUAL-BRAIN COOPERATIVE MODE (BOTH BRAINS ONLINE)
   // Step 1: Brain 2 (Gemma-12B) refines technical context/skills & secondary analysis
@@ -840,37 +860,34 @@ export async function askSteveDualBrain(
 
           const collaborationLog = `<thought>\n[Dual-Brain Cooperative Execution: Brain 2 Secondary Refinement -> Brain 1 Primary Synthesis]\n⚙️ Brain 2 (Gemma-4-12B) [Technical Context & Skill Refinement]: ${brain2Verification}\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Master Architect & Synthesis]: ${brain1Reasoning}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
 
-          return {
-            text: `${collaborationLog}${colabCleanReply || localCleanReply}`,
-            latencyMs: Date.now() - startTime,
-            model: "🧠 Dual-Brain: Qwythos-9B + Gemma-12B",
-            brainProvider: "dual-consensus:qwythos9b+gemma4",
-            modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
-          };
+          return await finalizeResult(
+            `${collaborationLog}${colabCleanReply || localCleanReply}`,
+            "🧠 Dual-Brain: Qwythos-9B + Gemma-12B",
+            "dual-consensus:qwythos9b+gemma4",
+            ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"]
+          );
         }
       } catch (colabErr: any) {
         console.warn("[DUAL-BRAIN] Brain 1 synthesis notice, falling back to Brain 2:", colabErr?.message);
         // If Brain 1 fails, fall back to Brain 2 directly
-        return {
-          text: brain2Text.includes("<thought>") ? brain2Text : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n${brain2Text}`,
-          latencyMs: Date.now() - startTime,
-          model: "🧠 Brain 2: Gemma-4-12B",
-          brainProvider: "local:gemma-4-12b",
-          modelsUsed: ["Gemma-4-12b-it"],
-        };
+        return await finalizeResult(
+          brain2Text.includes("<thought>") ? brain2Text : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n${brain2Text}`,
+          "🧠 Brain 2: Gemma-4-12B",
+          "local:gemma-4-12b",
+          ["Gemma-4-12b-it"]
+        );
       }
     } else {
       // Brain 2 wasn't available, run Brain 1 directly
       try {
         const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
         if (colabText) {
-          return {
-            text: colabText.includes("<thought>") ? colabText : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n${colabText}`,
-            latencyMs: Date.now() - startTime,
-            model: "🧠 Brain 1: Qwythos-9B-Mythos",
-            brainProvider: "colab:qwythos-9b-claude-mythos",
-            modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
-          };
+          return await finalizeResult(
+            colabText.includes("<thought>") ? colabText : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n${colabText}`,
+            "🧠 Brain 1: Qwythos-9B-Mythos",
+            "colab:qwythos-9b-claude-mythos",
+            ["Qwythos-9B-Claude-Mythos-5-1M"]
+          );
         }
       } catch {}
     }
@@ -884,13 +901,12 @@ export async function askSteveDualBrain(
       const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
       if (colabText) {
         const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n`;
-        return {
-          text: colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
-          latencyMs: Date.now() - startTime,
-          model: "🧠 Brain 1: Qwythos-9B-Mythos",
-          brainProvider: "colab:qwythos-9b-claude-mythos",
-          modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
-        };
+        return await finalizeResult(
+          colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
+          "🧠 Brain 1: Qwythos-9B-Mythos",
+          "colab:qwythos-9b-claude-mythos",
+          ["Qwythos-9B-Claude-Mythos-5-1M"]
+        );
       }
     } catch (e: any) {
       console.warn("[DUAL-BRAIN] Colab primary attempt notice:", e.message);
@@ -905,13 +921,12 @@ export async function askSteveDualBrain(
       const localText = options.brain2DirectResponse?.trim() || await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
       if (localText) {
         const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
-        return {
-          text: localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
-          latencyMs: Date.now() - startTime,
-          model: "🧠 Brain 2: Gemma-4-12B",
-          brainProvider: "local:gemma-4-12b",
-          modelsUsed: ["Gemma-4-12b-it"],
-        };
+        return await finalizeResult(
+          localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
+          "🧠 Brain 2: Gemma-4-12B",
+          "local:gemma-4-12b",
+          ["Gemma-4-12b-it"]
+        );
       }
     } catch (e: any) {
       console.warn("[DUAL-BRAIN] Local engine attempt notice:", e.message);
@@ -923,13 +938,12 @@ export async function askSteveDualBrain(
     try {
       const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
       if (colabText) {
-        return {
-          text: colabText,
-          latencyMs: Date.now() - startTime,
-          model: "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
-          brainProvider: "colab:qwythos-9b-claude-mythos",
-          modelsUsed: ["Qwythos-9B-Claude-Mythos-5-1M"],
-        };
+        return await finalizeResult(
+          colabText,
+          "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
+          "colab:qwythos-9b-claude-mythos",
+          ["Qwythos-9B-Claude-Mythos-5-1M"]
+        );
       }
     } catch {}
   }
@@ -1475,7 +1489,8 @@ export async function askSteve(
   const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
+  const rawBase = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
+  const effectiveSystemPrompt = buildMasterSystemPrompt(BUILTIN_SKILLS, latestUserMsg, rawBase);
 
   let lastUserIdx = -1;
   for (let i = options.messages.length - 1; i >= 0; i--) {
@@ -1596,7 +1611,8 @@ export async function askSteveStream(
   const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
 
   const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const effectiveSystemPrompt = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
+  const rawBase = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
+  const effectiveSystemPrompt = buildMasterSystemPrompt(BUILTIN_SKILLS, latestUserMsg, rawBase);
 
   let lastUserIdx = -1;
   for (let i = options.messages.length - 1; i >= 0; i--) {

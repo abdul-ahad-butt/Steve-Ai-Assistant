@@ -3,7 +3,6 @@ import {
   Send,
   Trash2,
   Download,
-  Sliders,
   Copy,
   Check,
   Zap,
@@ -25,11 +24,13 @@ import {
   VolumeX,
   Mic,
   BookOpen,
-  Clock,
+  Code2,
+  Wrench,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { downloadZip } from "../lib/zip";
-import type { ChatMessage, ToolActivityItem, EscalationConfig } from "../lib/api";
+import type { ChatMessage, ToolActivityItem, EscalationConfig, ToolExecutionItem } from "../lib/api";
+import { ToolExecutionCard } from "./ToolExecutionCard";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
 import { Steve3DCanvas } from "./Steve3DCanvas";
@@ -55,6 +56,7 @@ interface DisplayMessage extends ChatMessage {
   emotion?: SteveEmotion;
   isStreaming?: boolean;
   toolActivities?: ToolActivityItem[];
+  toolExecutions?: ToolExecutionItem[];
   critique?: {
     score: number;
     feedback: string;
@@ -259,21 +261,16 @@ function extractApprovalIds(content: string, toolActivities?: ToolActivityItem[]
 
 export const ChatView: React.FC<ChatViewProps> = ({
   systemPromptOverride,
-  onUpdateSystemPrompt,
+  onUpdateSystemPrompt: _onUpdateSystemPrompt,
 }) => {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
-  const [brain1Online, setBrain1Online] = useState(false);
-  const [brain2Online, setBrain2Online] = useState(false);
+  const [, setBrain1Online] = useState(false);
+  const [, setBrain2Online] = useState(false);
 
   const [currentEmotion, setCurrentEmotion] = useState<SteveEmotion>("happy");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [temperature, setTemperature] = useState(0.7);
-  const [webAccess, setWebAccess] = useState<boolean>(() => {
-    const stored = localStorage.getItem("steve_web_access");
-    return stored !== null ? stored === "true" : true; // Default ON
-  });
-  const [showSettings, setShowSettings] = useState(false);
+  const [temperature] = useState(0.7);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
@@ -512,7 +509,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const handler = (e: Event) => {
       const custom = e as CustomEvent<boolean>;
       if (typeof custom.detail === "boolean") {
-        setWebAccess(custom.detail);
+        localStorage.setItem("steve_web_access", String(custom.detail));
       }
     };
     const escHandler = (e: Event) => {
@@ -1049,66 +1046,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
 
       <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden relative">
-        {/* Sleek Minimalist Executive Utility Bar */}
-        <div className="px-3 sm:px-6 py-2 border-b border-cyber-border/70 bg-cyber-950/70 backdrop-blur-md flex-shrink-0">
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
-            {/* Left: Sessions Drawer & Live Intelligence Status */}
-            <div className="flex items-center space-x-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setIsDrawerOpen(!isDrawerOpen)}
-                className={`p-1.5 px-2.5 rounded-lg border text-xs font-mono flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                  isDrawerOpen
-                    ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
-                    : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
-                }`}
-                title="Toggle Saved Chats & Projects"
-              >
-                <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="hidden sm:inline">History</span>
-              </button>
-
-              <div className="flex items-center space-x-2 text-xs font-mono text-slate-400 truncate">
-                <div className="w-6 h-6 rounded-full overflow-hidden border border-cyan-400/60 bg-[#060913] shrink-0 shadow-[0_0_8px_rgba(0,240,255,0.35)]">
-                  <img
-                    src="/steve/steve_portrait.png"
-                    alt="Steve Core"
-                    className="w-full h-full object-cover object-top"
-                  />
-                </div>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                <span className="text-slate-200 font-semibold truncate text-[11px] sm:text-xs">
-                  Steve Core
-                </span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded border hidden sm:inline ${getMoodBadge(currentEmotion).color}`}>
-                  {getMoodBadge(currentEmotion).emoji} {getMoodBadge(currentEmotion).label}
-                </span>
-              </div>
+        {/* Clean Executive Minimal Action Strip (Only visible during active conversation) */}
+        {messages.length > 0 && (
+          <div className="px-3 sm:px-6 py-1.5 border-b border-cyber-border/40 bg-cyber-950/80 backdrop-blur-md flex-shrink-0 flex items-center justify-between">
+            <div className="flex items-center space-x-2 text-xs font-mono text-slate-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-slate-300 font-medium text-xs">Steve Core</span>
+              <span className="text-slate-600 hidden sm:inline">•</span>
+              <span className="text-slate-500 text-[11px] hidden sm:inline">{messages.length} messages</span>
             </div>
-
-            {/* Right: Quick Action Controls */}
-            <div className="flex items-center space-x-1.5 shrink-0">
+            <div className="flex items-center space-x-1.5">
               {loading && (
                 <button
                   type="button"
                   onClick={handleStopGeneration}
-                  className="px-2.5 py-1 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1 transition-colors cursor-pointer animate-pulse"
+                  className="px-2 py-0.5 rounded-lg bg-rose-950/80 border border-rose-500/50 text-rose-300 hover:text-white text-xs font-mono flex items-center space-x-1 transition-colors cursor-pointer animate-pulse"
                 >
                   <StopCircle className="w-3.5 h-3.5 text-rose-400" />
-                  <span className="hidden sm:inline">Halt</span>
+                  <span>Halt</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => setIsVoiceRoomOpen(true)}
-                className="px-2.5 py-1 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 text-xs font-mono flex items-center space-x-1.5 transition-all cursor-pointer shadow-sm"
-                title="Talk with Steve (Voice Call)"
-              >
-                <Phone className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="hidden md:inline">Voice Call</span>
-              </button>
-
               <button
                 type="button"
                 onClick={toggleAutoRead}
@@ -1121,21 +1078,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 {autoRead ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
               </button>
-
-              <button
-                type="button"
-                onClick={() => setShowSettings(!showSettings)}
-                className={`p-1.5 rounded-lg border text-xs font-medium flex items-center space-x-1 transition-colors cursor-pointer ${
-                  showSettings
-                    ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-300"
-                    : "bg-cyber-900 border-cyber-border text-slate-400 hover:text-white"
-                }`}
-                title="Model Tuning (Temperature)"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline text-[11px]">Tuning</span>
-              </button>
-
               <button
                 type="button"
                 onClick={handleExportChat}
@@ -1144,7 +1086,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 <Download className="w-3.5 h-3.5" />
               </button>
-
               <button
                 type="button"
                 onClick={handleClearHistory}
@@ -1155,71 +1096,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        )}
 
-      {/* Settings Drawer */}
-      {showSettings && (
-        <div className="bg-cyber-900/95 border-b border-cyber-border p-4 px-6 animate-fade-in z-20 flex-shrink-0">
-          <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="flex items-center justify-between text-xs font-mono text-slate-400 mb-1">
-                <span>Model Temperature</span>
-                <span className="text-cyan-400">{temperature.toFixed(2)}</span>
-              </label>
-              <input
-                type="range"
-                min="0.1"
-                max="1.2"
-                step="0.05"
-                value={temperature}
-                onChange={(e) => setTemperature(parseFloat(e.target.value))}
-                className="w-full accent-cyan-400 cursor-pointer"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">Lower = analytical, Higher = creative</p>
-            </div>
-
-            <div>
-              <label className="flex items-center justify-between text-xs font-mono text-slate-400 mb-1">
-                <span>Web Access</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${webAccess ? "text-emerald-400 bg-emerald-950/60 border-emerald-500/30" : "text-slate-400 bg-slate-900 border-slate-700"}`}>
-                  {webAccess ? "ENABLED" : "OFFLINE"}
-                </span>
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !webAccess;
-                  setWebAccess(next);
-                  localStorage.setItem("steve_web_access", String(next));
-                  window.dispatchEvent(new CustomEvent("steve:web-access-changed", { detail: next }));
-                }}
-                className={`w-full py-2 px-3 rounded-lg border text-xs font-mono transition-colors flex items-center justify-between cursor-pointer ${
-                  webAccess
-                    ? "bg-cyan-950/40 border-cyan-500/40 text-cyan-300"
-                    : "bg-slate-900 border-slate-700 text-slate-400"
-                }`}
-              >
-                <span>Live Search & Fetch</span>
-                <span className="font-bold">{webAccess ? "ON" : "OFF"}</span>
-              </button>
-              <p className="text-[11px] text-slate-500 mt-1">Google Custom Search & SSRF-safe reader</p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-mono text-slate-400 mb-1">
-                System Directive Override
-              </label>
-              <textarea
-                value={systemPromptOverride}
-                onChange={(e) => onUpdateSystemPrompt(e.target.value)}
-                placeholder="Leave blank to use Steve's master cybersecurity & CoT directive..."
-                rows={2}
-                className="glass-input w-full p-2.5 rounded-lg text-xs font-mono text-slate-200 placeholder-slate-600 resize-none"
-              />
-            </div>
-          </div>
-        </div>
-      )}
       {/* Outer ChatView Canvas Container */}
       <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 flex flex-col justify-between min-h-0">
         {/* Messages Scroll Area */}
@@ -1237,102 +1115,78 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Empty State 3D Humanoid Avatar Hero */}
+          {/* Empty State 3D Humanoid Avatar Hero — Executive Above-the-Fold Layout */}
           {messages.length === 0 && !loading && (
-            <div className="flex flex-col items-center justify-center py-6 sm:py-10 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center">
+            <div className="flex flex-col items-center justify-center py-2 sm:py-4 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center flex-1 my-auto">
               {/* Interactive 3D Neural Canvas Avatar */}
-              <div className="mb-4 relative flex flex-col items-center">
+              <div className="mb-2 relative flex flex-col items-center">
                 <SteveAvatar
                   status={avatarStatus}
                   size="md"
                   emotion={currentEmotion}
-                  showMoodPill={true}
+                  showMoodPill={false}
                   audioLevel={voiceAudioLevel}
                 />
               </div>
 
-              <h1 className="text-3xl sm:text-4xl font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-indigo-200 to-emerald-300 mb-2 font-mono">
-                STEVE
-              </h1>
-
-              {/* Active Brain Status Badges */}
-              <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono mb-2">
-                <span className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyber-900 border border-cyber-border">
-                  <span className={`w-1.5 h-1.5 rounded-full ${brain1Online ? "bg-purple-400 shadow-glow-purple" : "bg-rose-500"}`} />
-                  <span className={brain1Online ? "text-purple-300" : "text-slate-500"}>
-                    Brain 1: Qwythos-9B {brain1Online ? "✓" : "(offline)"}
-                  </span>
-                </span>
-                <span className="text-slate-600 hidden sm:inline">•</span>
-                <span className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-cyber-900 border border-cyber-border">
-                  <span className={`w-1.5 h-1.5 rounded-full ${brain2Online ? "bg-emerald-400 shadow-glow-cyan" : "bg-rose-500"}`} />
-                  <span className={brain2Online ? "text-emerald-300" : "text-slate-500"}>
-                    Brain 2: Gemma-12B {brain2Online ? "✓" : "(offline)"}
-                  </span>
-                </span>
-              </div>
-
-              <p className="text-xs font-mono text-slate-400 mb-6 max-w-md">
-                Autonomous Engineering Agent · 12-Domain Polymath Core & D1 Persistent Memory
-              </p>
-
-              <div className="flex items-center justify-center gap-2 mb-6">
-                <button
-                  type="button"
-                  onClick={() => setIsVoiceRoomOpen(true)}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium text-xs font-mono shadow-glow-cyan flex items-center space-x-2 transition-all cursor-pointer"
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span>Talk with Steve (Voice Room)</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+              {/* 4 Upgraded Executive Quick Action Cards with Lucide Icons */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full mt-1">
                 {[
                   {
-                    label: "Debug Full-Stack Code",
-                    desc: "Analyze errors, traces, and edge cases",
-                    icon: "🐛",
-                    prompt: "Help me debug this code:",
+                    label: "Build Full-Stack App / Website",
+                    desc: "Autonomous architecture, schema, frontend & edge deploy",
+                    icon: Code2,
+                    iconColor: "text-cyan-400",
+                    borderColor: "hover:border-cyan-500/50",
+                    prompt: "Build a full-stack web application with React and Cloudflare Worker: ",
                   },
                   {
-                    label: "Architect & Build App",
-                    desc: "Full-stack code, schema, & deployment",
-                    icon: "⚡",
-                    prompt: "Build me a ",
+                    label: "Cybersecurity & AppSec Audit",
+                    desc: "OWASP Top 10, auth bypass, secret leaks & vulnerability triage",
+                    icon: ShieldAlert,
+                    iconColor: "text-emerald-400",
+                    borderColor: "hover:border-emerald-500/50",
+                    prompt: "Perform a zero-trust cybersecurity and appsec audit on: ",
                   },
                   {
-                    label: "Zero-Trust Security Audit",
-                    desc: "Find vulnerabilities, leaks, & flaws",
-                    icon: "🛡️",
-                    prompt: "Run a security audit on ",
+                    label: "Create & Run Custom Tool",
+                    desc: "Scaffold HTTP webhooks, APIs & dual-brain autonomous tools",
+                    icon: Wrench,
+                    iconColor: "text-amber-400",
+                    borderColor: "hover:border-amber-500/50",
+                    prompt: "Help me create and register a custom tool to: ",
                   },
                   {
-                    label: "Advanced Excel & Modeling",
-                    desc: "Financial logic & dynamic formulas",
-                    icon: "📊",
-                    prompt: "Write an advanced Excel formula for ",
+                    label: "Debug & Refactor Anything",
+                    desc: "Deep code analysis, runtime errors, race conditions & edge cases",
+                    icon: Terminal,
+                    iconColor: "text-purple-400",
+                    borderColor: "hover:border-purple-500/50",
+                    prompt: "Debug and refactor this code or runtime error: ",
                   },
-                ].map((card) => (
-                  <button
-                    key={card.label}
-                    type="button"
-                    onClick={() => setInput(card.prompt)}
-                    className="flex items-start space-x-3 p-3.5 rounded-xl bg-cyber-900/70 border border-cyber-border hover:border-cyan-500/50 hover:bg-cyber-800/80 transition-all text-left cursor-pointer group"
-                  >
-                    <span className="text-2xl shrink-0 p-1.5 rounded-lg bg-cyber-950 border border-cyber-border group-hover:scale-105 transition-transform">
-                      {card.icon}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="font-mono font-semibold text-xs text-slate-200 group-hover:text-cyan-300 transition-colors">
-                        {card.label}
+                ].map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.label}
+                      type="button"
+                      onClick={() => setInput(card.prompt)}
+                      className={`flex items-start space-x-3 p-3 rounded-xl bg-[#0b1320]/80 border border-[#1e2d42] ${card.borderColor} hover:bg-[#121d30] transition-all text-left cursor-pointer group shadow-sm`}
+                    >
+                      <div className="p-2 rounded-lg bg-[#060913] border border-white/10 shrink-0 group-hover:scale-105 transition-transform">
+                        <Icon className={`w-4 h-4 ${card.iconColor}`} />
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                        {card.desc}
+                      <div className="min-w-0">
+                        <div className="font-mono font-semibold text-xs text-slate-200 group-hover:text-cyan-300 transition-colors truncate">
+                          {card.label}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          {card.desc}
+                        </div>
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1493,6 +1347,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ))}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Live Autonomous Tool Executions (Skills & Tools Hub) */}
+                {isSteve && msg.toolExecutions && msg.toolExecutions.length > 0 && (
+                  <div className="space-y-2 mb-3.5">
+                    {msg.toolExecutions.map((exec, idx) => (
+                      <ToolExecutionCard
+                        key={exec.callId || exec.id || `${exec.tool}-${idx}`}
+                        execution={exec}
+                        onOpenAppBuilder={() => {
+                          window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                        }}
+                      />
+                    ))}
                   </div>
                 )}
 
@@ -1836,29 +1705,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onClearSnapshot={clearSnapshot}
         />
 
-        {/* Quick Action Chips (Seamless single-row horizontal scroll / flex-wrap) */}
-        <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5 scroll-smooth pr-8">
-          <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0 whitespace-nowrap">
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span>Quick:</span>
-          </span>
-          {promptChips.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={() => {
-                if (prompt === "Show Steve Camera Feed") {
-                  toggleCamera();
-                } else {
-                  handleSend(prompt);
-                }
-              }}
-              disabled={loading}
-              className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#0e1726] border border-[#1e2d42] text-slate-300 hover:text-cyan-400 hover:border-cyan-500/50 hover:bg-[#132035] transition-all whitespace-nowrap cursor-pointer disabled:opacity-50"
-            >
-              {prompt}
-            </button>
-          ))}
+        {/* Quick Action Chips (Seamless single-row horizontal scroll with edge gradient fade) */}
+        <div className="relative w-full">
+          <div className="w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5 scroll-smooth pr-10">
+            <span className="text-xs font-semibold text-cyan-400/80 flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>Quick:</span>
+            </span>
+            {promptChips.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => {
+                  if (prompt === "Show Steve Camera Feed") {
+                    toggleCamera();
+                  } else {
+                    handleSend(prompt);
+                  }
+                }}
+                disabled={loading}
+                className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#0e1726] border border-[#1e2d42] text-slate-300 hover:text-cyan-400 hover:border-cyan-500/50 hover:bg-[#132035] transition-all whitespace-nowrap cursor-pointer disabled:opacity-50 shadow-sm"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+          <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-cyber-950 to-transparent" />
         </div>
 
         {/* Live VAD Activity Status Ticker */}
@@ -1928,7 +1800,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 {VOICE_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code} className="bg-[#0b1320] text-slate-200">
-                    {l.flag} {l.label}
+                    {l.label}
                   </option>
                 ))}
               </select>

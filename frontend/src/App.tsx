@@ -6,6 +6,7 @@ import { Login } from "./components/Login";
 import { ChatView } from "./components/ChatView";
 import { SettingsModal } from "./components/SettingsModal";
 import { ProjectBuilderTab } from "./components/ProjectBuilderTab";
+import { SkillsToolsModal } from "./components/SkillsToolsModal";
 import { Navbar, type NavTab } from "./components/Navbar";
 
 export function App() {
@@ -15,11 +16,12 @@ export function App() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>("brain");
+  const [skillsToolsOpen, setSkillsToolsOpen] = useState(false);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
-  // Listen for open brain config & drive vault modal events — now route to Settings drawer tabs
+  // Listen for open brain config, drive vault & app builder events
   useEffect(() => {
     const handleOpenBrain = () => {
       setSettingsInitialTab("brain");
@@ -29,11 +31,19 @@ export function App() {
       setSettingsInitialTab("vault");
       setSettingsOpen(true);
     };
+    const handleOpenBuilder = () => setActiveTab("builder");
+    const handleOpenSkills = () => setSkillsToolsOpen(true);
+
     window.addEventListener("steve:open-brain-config", handleOpenBrain);
     window.addEventListener("steve:open-drive-vault", handleOpenVault);
+    window.addEventListener("steve:open-app-builder", handleOpenBuilder);
+    window.addEventListener("steve:open-skills-tools", handleOpenSkills);
+
     return () => {
       window.removeEventListener("steve:open-brain-config", handleOpenBrain);
       window.removeEventListener("steve:open-drive-vault", handleOpenVault);
+      window.removeEventListener("steve:open-app-builder", handleOpenBuilder);
+      window.removeEventListener("steve:open-skills-tools", handleOpenSkills);
     };
   }, []);
 
@@ -130,6 +140,7 @@ export function App() {
         onSelectTab={setActiveTab}
         onOpenSettings={() => openSettingsToTab("brain")}
         onOpenBrainConfig={() => openSettingsToTab("brain")}
+        onOpenSkillsTools={() => setSkillsToolsOpen(true)}
       />
 
       {/* Main Workspace Body — Only Chat or Builder */}
@@ -143,6 +154,16 @@ export function App() {
           <ProjectBuilderTab />
         )}
       </main>
+
+      {/* Autonomous Skills & Tools Hub Modal */}
+      <SkillsToolsModal
+        isOpen={skillsToolsOpen}
+        onClose={() => setSkillsToolsOpen(false)}
+        onOpenAppBuilder={() => {
+          setSkillsToolsOpen(false);
+          setActiveTab("builder");
+        }}
+      />
 
       {/* Unified Settings Drawer (replaces separate BrainConfigModal + DriveVaultModal + old SettingsModal) */}
       <SettingsModal

@@ -55,6 +55,8 @@ import {
   GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE,
   DriveSyncResult,
 } from "./drive_vault";
+import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
+import { executeToolCall, ToolExecutionResult, SteveCustomTool } from "./toolEngine";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -796,6 +798,35 @@ export async function ensureDatabaseSchema(db: any) {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
       `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS steve_skills (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT UNIQUE NOT NULL,
+          category TEXT DEFAULT 'engineering',
+          description TEXT NOT NULL,
+          prompt_payload TEXT NOT NULL,
+          is_enabled INTEGER DEFAULT 1,
+          is_builtin INTEGER DEFAULT 0,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
+      db.prepare(`
+        CREATE TABLE IF NOT EXISTS steve_custom_tools (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT UNIQUE NOT NULL,
+          description TEXT NOT NULL,
+          endpointUrl TEXT NOT NULL,
+          method TEXT DEFAULT 'POST',
+          headersJson TEXT DEFAULT '{}',
+          schemaJson TEXT DEFAULT '{}',
+          isEnabled INTEGER DEFAULT 1,
+          createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `),
     ]);
 
     // Hard-bind and seed default 5TB Google Drive Vault Webhook URL if missing
@@ -1048,20 +1079,38 @@ app.delete("/api/projects/:id", optionalAuth, async (c) => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 3. AUTONOMOUS LEARNED SKILLS (SKILL-FIRST BLUEPRINTS)
+// 3. MASTER SKILLS REGISTRY & D1 PERSISTENCE
 // ═════════════════════════════════════════════════════════════════════════════
 
 app.get("/api/skills", optionalAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
-  if (!db) return c.json({ skills: [] });
   await ensureDatabaseSchema(db);
 
-  try {
-    const res: any = await db.prepare("SELECT * FROM learned_skills ORDER BY updated_at DESC LIMIT 50").all();
-    return c.json({ skills: res?.results || [] });
-  } catch (err: any) {
-    return c.json({ error: "Failed to list skills", details: err.message }, 500);
+  let customSkills: any[] = [];
+  if (db) {
+    try {
+      const res: any = await db.prepare("SELECT * FROM steve_skills ORDER BY created_at DESC").all();
+      customSkills = (res?.results || []).map((r: any) => ({
+        id: r.id,
+        name: r.name,
+        slug: r.slug,
+        category: r.category,
+        description: r.description,
+        promptPayload: r.prompt_payload,
+        isEnabled: Boolean(r.is_enabled),
+        isBuiltin: Boolean(r.is_builtin),
+        tags: [r.category, "Custom"],
+      }));
+    } catch {}
   }
+
+  // Combine builtin skills with custom skills
+  const allSkills = [
+    ...BUILTIN_SKILLS,
+    ...customSkills,
+  ];
+
+  return c.json({ skills: allSkills });
 });
 
 app.post("/api/skills", optionalAuth, async (c) => {
@@ -1071,24 +1120,209 @@ app.post("/api/skills", optionalAuth, async (c) => {
 
   try {
     const body = await c.req.json().catch(() => ({}));
-    const domain = String(body.domain || "general").trim().toLowerCase();
-    const title = String(body.title || `${domain.toUpperCase()} Architecture`).trim();
-    const id = String(body.id || `skill_${domain}_${Date.now()}`);
-    const rulesMd = String(body.rulesMd || body.skill_rules_md || "");
-    const toolsJson = String(body.toolsJson || body.tools_json || "[]");
+    const name = String(body.name || "Custom Skill").trim();
+    const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, "_")).trim();
+    const category = String(body.category || "engineering").trim();
+    const description = String(body.description || "").trim();
+    const promptPayload = String(body.promptPayload || body.prompt_payload || body.rulesMd || "").trim();
+    const id = String(body.id || `skill_${slug}_${Date.now()}`);
 
     await db.prepare(`
-      INSERT OR REPLACE INTO learned_skills (id, domain, title, skill_rules_md, tools_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(id, domain, title, rulesMd, toolsJson).run();
+      INSERT INTO steve_skills (id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT(slug) DO UPDATE SET
+        name = excluded.name,
+        category = excluded.category,
+        description = excluded.description,
+        prompt_payload = excluded.prompt_payload,
+        updated_at = CURRENT_TIMESTAMP
+    `).bind(id, name, slug, category, description, promptPayload).run();
 
-    // Mirror to 5TB Drive Vault
-    syncSkillToDrive({ id, domain, title, skill_rules_md: rulesMd, tools_json: toolsJson }, c.env).catch(() => {});
-
-    return c.json({ success: true, skill: { id, domain, title } });
+    return c.json({
+      success: true,
+      skill: { id, name, slug, category, description, promptPayload, isEnabled: true, isBuiltin: false, tags: [category, "Custom"] }
+    });
   } catch (err: any) {
     return c.json({ error: "Failed to save skill", details: err.message }, 500);
   }
+});
+
+app.put("/api/skills/:id", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const id = c.req.param("id");
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const isEnabled = typeof body.isEnabled === "boolean" ? (body.isEnabled ? 1 : 0) : 1;
+
+    await db.prepare(`
+      UPDATE steve_skills SET is_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? OR slug = ?
+    `).bind(isEnabled, id, id).run();
+
+    return c.json({ success: true, id, isEnabled: Boolean(isEnabled) });
+  } catch (err: any) {
+    return c.json({ error: "Failed to update skill", details: err.message }, 500);
+  }
+});
+
+app.delete("/api/skills/:id", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const id = c.req.param("id");
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    await db.prepare("DELETE FROM steve_skills WHERE id = ? OR slug = ?").bind(id, id).run();
+    return c.json({ success: true, id });
+  } catch (err: any) {
+    return c.json({ error: "Failed to delete skill", details: err.message }, 500);
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3B. AUTONOMOUS CUSTOM TOOLS & TOOL EXECUTION API
+// ═════════════════════════════════════════════════════════════════════════════
+
+app.get("/api/custom-tools", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+
+  const builtinTools = [
+    {
+      name: "App & Web Builder Bridge",
+      slug: "send_to_app_builder",
+      description: "Generates and dispatches complete multi-file HTML/React/Tailwind projects directly into Steve's live App Builder.",
+      category: "Builder",
+      isBuiltin: true
+    },
+    {
+      name: "Security & AppSec Auditor",
+      slug: "security_audit_code_or_url",
+      description: "Audits HTTP security headers (CSP, HSTS, CORS, cookies) or runs OWASP static vulnerability scanning on source code.",
+      category: "Security",
+      isBuiltin: true
+    },
+    {
+      name: "Edge HTTP / API Tester",
+      slug: "http_api_tester",
+      description: "Dispatches authorized GET/POST/PUT/DELETE requests to verify endpoints, webhooks, or Cloudflare Workers with latency tracking.",
+      category: "Network",
+      isBuiltin: true
+    },
+    {
+      name: "Custom Tool Scaffolder",
+      slug: "create_custom_tool",
+      description: "Allows Steve to autonomously create and save reusable custom API/webhook tools directly into Cloudflare D1.",
+      category: "Automation",
+      isBuiltin: true
+    },
+    {
+      name: "D1 Memory & Recall Store",
+      slug: "memory_store_and_recall",
+      description: "Stores and retrieves persistent project facts, architectural decisions, and credentials-free config in Cloudflare D1.",
+      category: "Memory",
+      isBuiltin: true
+    }
+  ];
+
+  let customTools: any[] = [];
+  if (db) {
+    try {
+      const res: any = await db.prepare("SELECT * FROM steve_custom_tools ORDER BY createdAt DESC").all();
+      customTools = res?.results || [];
+    } catch {}
+  }
+
+  return c.json({ builtinTools, customTools });
+});
+
+app.post("/api/custom-tools", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const name = String(body.name || "Custom Tool").trim();
+    const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, "_")).trim();
+    const description = String(body.description || "").trim();
+    const endpointUrl = String(body.endpointUrl || "").trim();
+    const method = String(body.method || "POST").toUpperCase();
+    const headersJson = typeof body.headers === "object" ? JSON.stringify(body.headers) : String(body.headersJson || "{}");
+    const schemaJson = typeof body.schema === "object" ? JSON.stringify(body.schema) : String(body.schemaJson || "{}");
+    const id = String(body.id || `tool_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+    if (!endpointUrl) {
+      return c.json({ error: "endpointUrl is required" }, 400);
+    }
+
+    await db.prepare(`
+      INSERT INTO steve_custom_tools (id, name, slug, description, endpointUrl, method, headersJson, schemaJson, isEnabled, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT(slug) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        endpointUrl = excluded.endpointUrl,
+        method = excluded.method,
+        headersJson = excluded.headersJson,
+        schemaJson = excluded.schemaJson,
+        updatedAt = CURRENT_TIMESTAMP
+    `).bind(id, name, slug, description, endpointUrl, method, headersJson, schemaJson).run();
+
+    return c.json({ success: true, tool: { id, name, slug, description, endpointUrl, method } });
+  } catch (err: any) {
+    return c.json({ error: "Failed to create custom tool", details: err.message }, 500);
+  }
+});
+
+app.put("/api/custom-tools/:id", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const id = c.req.param("id");
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const isEnabled = typeof body.isEnabled === "boolean" ? (body.isEnabled ? 1 : 0) : 1;
+
+    await db.prepare(`
+      UPDATE steve_custom_tools SET isEnabled = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? OR slug = ?
+    `).bind(isEnabled, id, id).run();
+
+    return c.json({ success: true, id, isEnabled: Boolean(isEnabled) });
+  } catch (err: any) {
+    return c.json({ error: "Failed to update custom tool", details: err.message }, 500);
+  }
+});
+
+app.delete("/api/custom-tools/:id", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const id = c.req.param("id");
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    await db.prepare("DELETE FROM steve_custom_tools WHERE id = ? OR slug = ?").bind(id, id).run();
+    return c.json({ success: true, id });
+  } catch (err: any) {
+    return c.json({ error: "Failed to delete custom tool", details: err.message }, 500);
+  }
+});
+
+app.post("/api/tools/execute", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const body = await c.req.json().catch(() => ({}));
+  const tool = String(body.tool || "").trim();
+  const args = body.args || {};
+
+  if (!tool) {
+    return c.json({ error: "Tool name is required" }, 400);
+  }
+
+  const result = await executeToolCall({ tool, args }, c.env, db, "Direct Runner");
+  return c.json(result);
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1896,6 +2130,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
       model: (result as any).model || "Steve Multilingual Core (Gemini / Workers AI)",
       brainProvider,
       modelsUsed,
+      toolExecutions: (result as any).toolExecutions || [],
       m2mTensor: (result as any).m2mTensor || null,
       recalledMemories: recalledMemories.length,
       lessonCount: recalledLessons.length,
