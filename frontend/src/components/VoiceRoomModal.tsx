@@ -6,7 +6,6 @@ import {
   Square,
   Volume2,
   Sparkles,
-  Zap,
   X,
   Globe,
   Camera,
@@ -819,8 +818,12 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         {/* Top Header Bar */}
         <div className="w-full flex items-center justify-between pb-3 border-b border-[#16233a]">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-cyan-950/80 border border-cyan-500/30 text-cyan-400">
-              <Zap className="w-4 h-4 animate-pulse" />
+            <div className="w-10 h-10 rounded-xl overflow-hidden border border-cyan-400/50 bg-[#060913] shrink-0 shadow-[0_0_12px_rgba(0,240,255,0.25)]">
+              <img
+                src="/steve/steve_portrait.png"
+                alt="Steve Portrait"
+                className="w-full h-full object-cover object-top"
+              />
             </div>
             <div>
               <div className="flex items-center space-x-2">

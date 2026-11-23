@@ -1,6 +1,5 @@
 import React from "react";
 import {
-  Shield,
   MessageSquare,
   Settings,
   Clock,
@@ -32,8 +31,12 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 min-w-0">
         {/* Logo & Clean Executive Branding (Top-Left) */}
         <div className="flex items-center space-x-2.5 shrink-0">
-          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 shadow-glow-cyan shrink-0">
-            <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-400" />
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl overflow-hidden border border-cyan-500/50 bg-[#060913] shadow-glow-cyan shrink-0 relative">
+            <img
+              src="/steve/steve_portrait.png"
+              alt="Steve Logo"
+              className="w-full h-full object-cover object-top"
+            />
           </div>
           <div className="min-w-0">
             <div className="flex items-center space-x-2">

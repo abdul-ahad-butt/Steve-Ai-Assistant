@@ -13,9 +13,11 @@ interface SteveAvatarProps {
   className?: string;
   showMoodPill?: boolean;
   viewMode?: "portrait" | "full";
+  onToggleViewMode?: (mode: "portrait" | "full") => void;
   audioLevel?: number;
   renderMode?: AvatarRenderMode;
   onToggleRenderMode?: (mode: AvatarRenderMode) => void;
+  showViewToggle?: boolean;
 }
 
 export const SteveAvatar: React.FC<SteveAvatarProps> = ({
@@ -24,11 +26,21 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   size = "md",
   className = "",
   showMoodPill = false,
-  viewMode: _viewMode = "portrait",
+  viewMode: controlledViewMode,
+  onToggleViewMode,
   audioLevel = 0,
-  renderMode = "canvas-reactive",
-  onToggleRenderMode,
+  renderMode: _renderMode = "canvas-reactive",
+  onToggleRenderMode: _onToggleRenderMode,
+  showViewToggle = true,
 }) => {
+  const [internalViewMode, setInternalViewMode] = useState<"portrait" | "full">("portrait");
+  const currentViewMode = controlledViewMode ?? internalViewMode;
+
+  const handleToggleView = (mode: "portrait" | "full") => {
+    setInternalViewMode(mode);
+    onToggleViewMode?.(mode);
+  };
+
   const [speechPulse, setSpeechPulse] = useState(0);
 
   // Speaking rhythmic pulse when status === 'speaking'
@@ -79,10 +91,10 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   };
 
   const getBorderColor = () => {
-    if (status === "speaking") return "border-cyan-400/80 shadow-[0_0_25px_rgba(0,240,255,0.45)]";
-    if (status === "listening") return "border-emerald-400/80 shadow-[0_0_25px_rgba(16,185,129,0.4)]";
-    if (status === "thinking") return "border-purple-500/80 shadow-[0_0_25px_rgba(168,85,247,0.45)]";
-    return "border-[#1e2e4a]/70 shadow-[0_0_15px_rgba(0,240,255,0.15)]";
+    if (status === "speaking") return "border-cyan-400/80 shadow-[0_0_30px_rgba(0,240,255,0.45)]";
+    if (status === "listening") return "border-emerald-400/80 shadow-[0_0_30px_rgba(16,185,129,0.4)]";
+    if (status === "thinking") return "border-purple-500/80 shadow-[0_0_30px_rgba(168,85,247,0.45)]";
+    return "border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.18)]";
   };
 
   const getStatusText = () => {
@@ -161,20 +173,63 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   };
 
   const mood = getMoodPillInfo();
-
-  // Dimensions based on size
-  const cardDimensions = {
-    sm: "w-10 h-10 rounded-full",
-    md: "w-24 h-28 sm:w-28 sm:h-32 rounded-2xl",
-    lg: "w-56 h-72 sm:w-64 sm:h-80 md:w-72 md:h-96 rounded-3xl",
-    xl: "w-72 h-96 sm:w-80 sm:h-[420px] rounded-3xl",
-  };
-
-  // Background size to isolate one panel from the 3-panel turnaround image (300% width)
-  // In portrait view, zoom in on Steve's upper body / head
   const isSmall = size === "sm";
-
   const isSpeaking = status === "speaking";
+
+  // ── CIRCULAR COMPACT AVATAR FOR SECONDARY SURFACES (size === "sm") ──
+  if (isSmall) {
+    return (
+      <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
+        {/* Ambient Glow */}
+        <div
+          className="absolute inset-0 rounded-full blur-sm pointer-events-none transition-all duration-300"
+          style={{
+            background: getAuraColor(),
+            opacity: isSpeaking ? 0.9 : status === "listening" ? 0.7 : 0.35,
+            transform: isSpeaking ? `scale(${1.15 + 0.15 * speakingAmp})` : "scale(1)",
+          }}
+        />
+
+        {/* Circular Masked Photorealistic Render */}
+        <div
+          className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden border bg-[#060913] select-none ${getBorderColor()}`}
+        >
+          <img
+            src="/steve/steve_portrait.png"
+            alt="Steve Avatar"
+            className="w-full h-full object-cover object-top"
+          />
+
+          {/* Listening Live Ring */}
+          {status === "listening" && (
+            <span className="absolute inset-0 rounded-full border-2 border-emerald-400 animate-ping opacity-60 pointer-events-none" />
+          )}
+
+          {/* Speaking Audio Pulse Indicator */}
+          {isSpeaking && (
+            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-cyan-400 border border-cyber-950 animate-ping" />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ── FULL 3D STUDIO STAGE (md, lg, xl) ─────────────────────────────
+  // Dynamic dimensions adapting to portrait vs full-body view
+  const cardDimensions = {
+    md:
+      currentViewMode === "full"
+        ? "w-60 h-72 sm:w-64 sm:h-80 rounded-3xl"
+        : "w-52 h-64 sm:w-56 sm:h-68 rounded-3xl",
+    lg:
+      currentViewMode === "full"
+        ? "w-72 h-96 sm:w-80 sm:h-[420px] md:w-96 md:h-[480px] rounded-3xl"
+        : "w-64 h-80 sm:w-72 sm:h-96 md:w-80 md:h-[420px] rounded-3xl",
+    xl:
+      currentViewMode === "full"
+        ? "w-80 h-[420px] sm:w-96 sm:h-[480px] md:w-[420px] md:h-[540px] rounded-3xl"
+        : "w-72 h-96 sm:w-84 sm:h-[440px] md:w-96 md:h-[500px] rounded-3xl",
+  };
 
   return (
     <div className={`flex flex-col items-center justify-center ${className}`}>
@@ -182,18 +237,18 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
       <div className="relative flex items-center justify-center">
         {/* Ambient Acoustic / Neural Halo */}
         <div
-          className={`absolute inset-0 rounded-full blur-xl pointer-events-none transition-all duration-700 ${
-            status === "idle" ? "opacity-30" : "opacity-75"
+          className={`absolute -inset-2 rounded-3xl blur-2xl pointer-events-none transition-all duration-700 ${
+            status === "idle" ? "opacity-35" : "opacity-80"
           }`}
           style={{
             background: `radial-gradient(circle, ${getAuraColor()} 0%, transparent 70%)`,
-            transform: isSpeaking ? `scale(${1.12 + 0.2 * speakingAmp})` : "scale(1)",
+            transform: isSpeaking ? `scale(${1.12 + 0.18 * speakingAmp})` : "scale(1)",
           }}
         />
 
         {/* Main Stationary Live Video Portrait Card */}
         <div
-          className={`relative overflow-hidden border bg-[#050b14] select-none shadow-2xl ${
+          className={`relative overflow-hidden border bg-[#060913] select-none shadow-2xl transition-all duration-500 ${
             cardDimensions[size]
           } ${getBorderColor()}`}
         >
@@ -203,14 +258,15 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
             audioLevel={speakingAmp}
             emotion={emotion}
             isSpeaking={isSpeaking}
-            renderMode={renderMode}
-            onToggleRenderMode={onToggleRenderMode}
+            viewMode={currentViewMode}
+            onToggleViewMode={handleToggleView}
+            showViewToggle={showViewToggle}
             className="w-full h-full"
           />
 
-          {/* Speaking Live Equalizer Micro-Badge for md/lg sizes */}
-          {isSpeaking && !isSmall && (
-            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-400/50 backdrop-blur-md">
+          {/* Speaking Live Equalizer Micro-Badge */}
+          {isSpeaking && (
+            <div className="absolute top-3 right-3 z-20 flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-[#060913]/90 border border-cyan-400/60 backdrop-blur-md shadow-md">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
               <div className="flex items-end space-x-0.5 h-3">
                 {[0.4, 0.9, 0.6, 1.0, 0.5].map((h, i) => (
@@ -227,8 +283,8 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
           )}
 
           {/* Listening Acoustic Indicator Badge */}
-          {status === "listening" && !isSmall && (
-            <div className="absolute top-2.5 right-2.5 z-20 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-400/50 backdrop-blur-md">
+          {status === "listening" && (
+            <div className="absolute top-3 right-3 z-20 flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-[#060913]/90 border border-emerald-400/60 backdrop-blur-md shadow-md">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[9px] font-mono font-bold text-emerald-300">ATTENTIVE</span>
             </div>
@@ -236,36 +292,22 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
         </div>
       </div>
 
-      {/* Telemetry Badge & Live Mood Pill */}
-      {size !== "sm" && (
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 z-10">
-          <div
-            className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
-          >
-            ● STEVE: {getStatusText()}
-          </div>
-          {(showMoodPill || size === "lg" || size === "xl" || size === "md") && (
-            <div
-              className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border flex items-center space-x-1 transition-all ${mood.badgeClass}`}
-            >
-              <span>{mood.icon}</span>
-              <span>{mood.label}</span>
-            </div>
-          )}
+      {/* Telemetry Badge & Live Mood Pill — Placed Cleanly Below Steve's Face */}
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 z-10 max-w-sm">
+        <div
+          className={`px-3 py-0.5 rounded-full text-[10px] font-mono tracking-widest border transition-all ${getStatusBadgeColor()}`}
+        >
+          ● STEVE: {getStatusText()}
         </div>
-      )}
-
-      {/* Breathing Keyframes Injection */}
-      <style>{`
-        @keyframes steveBreath {
-          0%, 100% {
-            transform: translateY(0px) scale(1);
-          }
-          50% {
-            transform: translateY(-2px) scale(1.008);
-          }
-        }
-      `}</style>
+        {(showMoodPill || size === "lg" || size === "xl" || size === "md") && (
+          <div
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border flex items-center space-x-1 transition-all ${mood.badgeClass}`}
+          >
+            <span>{mood.icon}</span>
+            <span>{mood.label}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

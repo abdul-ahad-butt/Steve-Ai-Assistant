@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
-  MessageSquare,
   Plus,
   Trash2,
   FolderCode,
@@ -83,7 +82,14 @@ export const ChatHistoryDrawer: React.FC<ChatHistoryDrawerProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between p-3.5 border-b border-cyber-border bg-[#0b1324]/90">
         <div className="flex items-center space-x-2">
-          <MessageSquare className="w-4 h-4 text-cyan-400" />
+          <img
+            src="/steve/steve_portrait.png"
+            alt="Steve"
+            className="w-5 h-5 rounded-full object-cover object-top border border-cyan-400/50 shadow-glow-cyan shrink-0"
+            onError={(e) => {
+              (e.currentTarget as HTMLElement).style.display = "none";
+            }}
+          />
           <span className="text-xs font-bold text-white font-mono tracking-wide">
             Chat & Project Vault
           </span>

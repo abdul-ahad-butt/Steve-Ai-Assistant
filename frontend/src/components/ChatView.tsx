@@ -1069,6 +1069,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
 
               <div className="flex items-center space-x-2 text-xs font-mono text-slate-400 truncate">
+                <div className="w-6 h-6 rounded-full overflow-hidden border border-cyan-400/60 bg-[#060913] shrink-0 shadow-[0_0_8px_rgba(0,240,255,0.35)]">
+                  <img
+                    src="/steve/steve_portrait.png"
+                    alt="Steve Core"
+                    className="w-full h-full object-cover object-top"
+                  />
+                </div>
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                 <span className="text-slate-200 font-semibold truncate text-[11px] sm:text-xs">
                   Steve Core
