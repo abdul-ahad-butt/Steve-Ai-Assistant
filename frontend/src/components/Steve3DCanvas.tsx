@@ -42,22 +42,21 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
   // Preload and autoplay videos continuously in sync without flicker
   useEffect(() => {
-    const playVideo = (v: HTMLVideoElement | null) => {
-      if (!v) return;
-      v.muted = true;
-      v.playsInline = true;
-      v.loop = true;
-      const promise = v.play();
-      if (promise !== undefined) {
-        promise.catch(() => {
-          // Autoplay policy fallback: re-attempt on next user gesture
-        });
-      }
+    const playVideos = () => {
+      [idleVideoRef.current, listeningVideoRef.current].forEach((v) => {
+        if (!v) return;
+        v.muted = true;
+        v.playsInline = true;
+        v.loop = true;
+        const promise = v.play();
+        if (promise !== undefined) {
+          promise.catch(() => {});
+        }
+      });
     };
 
-    playVideo(idleVideoRef.current);
-    playVideo(listeningVideoRef.current);
-  }, []);
+    playVideos();
+  }, [currentViewMode, status]);
 
   // Ensure videos continue looping even after tab focus switch
   useEffect(() => {
@@ -141,14 +140,14 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         className="relative w-full h-full transform-gpu transition-transform duration-200 ease-out will-change-transform z-1"
         style={{
           transform: `rotateX(${tilt.y}deg) rotateY(${tilt.x}deg) scale(${
-            isTalking ? 1.015 + normalizedAudio * 0.02 : isHovered ? 1.01 : 1
+            isTalking ? 1.02 + normalizedAudio * 0.03 : isHovered ? 1.01 : 1
           })`,
           transformStyle: "preserve-3d",
         }}
       >
         {/* ── PORTRAIT MODE: DUAL-LAYER VIDEO ENGINE ────────────────── */}
         <div
-          className={`absolute inset-0 w-full h-full transition-opacity duration-500 ${
+          className={`absolute inset-0 w-full h-full transition-opacity duration-300 ${
             currentViewMode === "portrait" ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
           }`}
         >
@@ -162,12 +161,12 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
             muted
             playsInline
             preload="auto"
-            className={`absolute inset-0 w-full h-full object-cover object-top transition-opacity duration-500 ease-in-out ${
+            className={`absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300 ease-in-out ${
               isListening ? "opacity-0" : "opacity-100"
             }`}
             style={{
               filter: isTalking
-                ? `drop-shadow(0 0 ${12 + normalizedAudio * 15}px rgba(0,240,255,0.3))`
+                ? `drop-shadow(0 0 ${12 + normalizedAudio * 18}px rgba(0,240,255,0.35))`
                 : undefined,
             }}
           />
@@ -182,7 +181,7 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
             muted
             playsInline
             preload="auto"
-            className={`absolute inset-0 w-full h-full object-cover object-top transition-opacity duration-500 ease-in-out ${
+            className={`absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300 ease-in-out ${
               isListening ? "opacity-100" : "opacity-0"
             }`}
             style={{
@@ -193,22 +192,26 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
 
         {/* ── FULL BODY MODE: HYPER-REALISTIC STUDIO RENDER ─────────── */}
         <div
-          className={`absolute inset-0 w-full h-full flex items-center justify-center transition-opacity duration-500 ${
+          className={`absolute inset-0 w-full h-full flex items-center justify-center overflow-hidden transition-opacity duration-300 ${
             currentViewMode === "full" ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
           }`}
         >
           <img
             src="/steve/steve_body.png"
             alt="Steve Full Body Persona"
-            className="w-full h-full object-contain object-center transition-transform duration-700 animate-steve-breathe"
+            className="w-full h-full object-cover object-[50%_15%] scale-[1.08] transition-transform duration-500 animate-steve-breathe"
             style={{
               filter: isTalking
                 ? `drop-shadow(0 0 ${15 + normalizedAudio * 20}px rgba(0,240,255,0.4))`
                 : isListening
                 ? "drop-shadow(0 0 15px rgba(16,185,129,0.35))"
                 : "drop-shadow(0 0 12px rgba(6,182,212,0.25))",
+              maskImage: "radial-gradient(ellipse 95% 95% at 50% 50%, black 75%, transparent 100%)",
+              WebkitMaskImage: "radial-gradient(ellipse 95% 95% at 50% 50%, black 75%, transparent 100%)",
             }}
           />
+          {/* Studio floor / ceiling gradient feathering to seamlessly blend with #060913 */}
+          <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-[#060913] via-transparent to-[#060913]/60 opacity-70" />
         </div>
       </div>
 
@@ -219,11 +222,15 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
       <style>{`
         @keyframes steveBreathe {
           0%, 100% {
-            transform: scale(1) translateY(0px);
+            transform: scale(1.08) translateY(0px);
           }
           50% {
-            transform: scale(1.008) translateY(-3px);
+            transform: scale(1.09) translateY(-3px);
           }
+        }
+        .animate-steve-breathe {
+          animation: steveBreathe 4.5s ease-in-out infinite;
+        }
         }
         .animate-steve-breathe {
           animation: steveBreathe 4.5s ease-in-out infinite;

@@ -139,20 +139,20 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   }
 
   // ── FULL 3D STUDIO STAGE (md, lg, xl) ─────────────────────────────
-  // Dynamic dimensions adapting to portrait vs full-body view with above-the-fold tight fitting
+  // Dynamic dimensions adapting to portrait vs full-body view with explicit locked sizing (never collapses)
   const cardDimensions = {
     md:
       currentViewMode === "full"
-        ? "w-52 h-64 sm:w-56 sm:h-72 rounded-2xl"
-        : "w-44 h-52 sm:w-48 sm:h-60 rounded-2xl",
+        ? "w-[240px] h-[300px] sm:w-[260px] sm:h-[320px] rounded-2xl shrink-0"
+        : "w-[240px] h-[240px] sm:w-[260px] sm:h-[260px] rounded-2xl shrink-0",
     lg:
       currentViewMode === "full"
-        ? "w-64 h-80 sm:w-72 sm:h-92 rounded-2xl"
-        : "w-56 h-68 sm:w-64 sm:h-76 rounded-2xl",
+        ? "w-[320px] h-[380px] sm:w-[360px] sm:h-[420px] rounded-2xl shrink-0"
+        : "w-[320px] h-[320px] sm:w-[360px] sm:h-[360px] rounded-2xl shrink-0",
     xl:
       currentViewMode === "full"
-        ? "w-72 h-[380px] sm:w-84 sm:h-[440px] rounded-2xl"
-        : "w-64 h-[360px] sm:w-76 sm:h-[400px] rounded-2xl",
+        ? "w-[340px] h-[440px] sm:w-[400px] sm:h-[500px] rounded-2xl shrink-0"
+        : "w-[340px] h-[340px] sm:w-[400px] sm:h-[400px] rounded-2xl shrink-0",
   };
 
   return (

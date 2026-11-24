@@ -850,58 +850,58 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               />
             </div>
             <div>
-              <div className="flex items-center space-x-2">
-                <h3 className="text-sm font-bold text-white tracking-wide">Steve 3D Face-to-Face Studio</h3>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
+              <div className="flex items-center space-x-2 flex-wrap sm:flex-nowrap">
+                <h3 className="text-sm font-bold text-white tracking-wide whitespace-nowrap">Steve 3D Face-to-Face Studio</h3>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 whitespace-nowrap shrink-0">
                   Duplex Co-Presence
                 </span>
                 {lastBrainProvider.includes("consensus") ? (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1 shadow-glow-cyan">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1 shadow-glow-cyan whitespace-nowrap shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     <span>🧠 DUAL CONSENSUS</span>
                   </span>
                 ) : lastBrainProvider.includes("colab") ? (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-500/40 text-purple-300 flex items-center space-x-1">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-500/40 text-purple-300 flex items-center space-x-1 whitespace-nowrap shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
                     <span>🧠 COLAB QWYTHOS</span>
                   </span>
                 ) : (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 whitespace-nowrap shrink-0">
                     <span>☁️ CLOUD CORE</span>
                   </span>
                 )}
                 {isCameraActive && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1 whitespace-nowrap shrink-0">
                     <Eye className="w-3 h-3 text-cyan-400 animate-pulse" />
                     <span>Vision Active</span>
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 font-mono">
+              <p className="text-[11px] text-slate-400 font-mono truncate">
                 Identity: <span className="text-cyan-300 font-bold">Steve Signature Male</span> • Warm Multilingual Baritone
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 shrink-0">
             {/* Live Camera Co-Presence Toggle */}
             <button
               type="button"
               onClick={toggleCamera}
-              className={`px-3 py-1.5 rounded-xl text-xs font-mono flex items-center space-x-1.5 border transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-mono flex items-center space-x-1.5 border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 isCameraActive
                   ? "bg-emerald-950/80 border-emerald-500/60 text-emerald-300 shadow-glow-cyan"
                   : "bg-[#131e30] border-[#223554] text-slate-300 hover:text-white hover:border-cyan-500/50"
               }`}
               title={isCameraActive ? "Turn Off Camera" : "Turn On Camera for Real-Time Face-to-Face Vision"}
             >
-              {isCameraActive ? <Camera className="w-3.5 h-3.5 text-emerald-400" /> : <CameraOff className="w-3.5 h-3.5 text-slate-400" />}
-              <span>{isCameraActive ? "Camera: ON" : "Turn On Camera"}</span>
+              {isCameraActive ? <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <CameraOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+              <span className="whitespace-nowrap">{isCameraActive ? "Camera: ON" : "Turn On Camera"}</span>
             </button>
 
-            {/* Language Selector */}
-            <div className="flex items-center space-x-1.5 bg-[#131e30] border border-[#233757] rounded-xl px-2.5 py-1.5 shadow-sm">
-              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+            {/* Language Selector (Without duplicate globe emoji) */}
+            <div className="flex items-center space-x-1.5 bg-[#131e30] border border-[#233757] rounded-xl px-2.5 py-1.5 shadow-sm shrink-0">
+              <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <select
                 aria-label="Language Mode"
                 value={voiceLang}
@@ -910,7 +910,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               >
                 {VOICE_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code} className="bg-[#0a111e] text-slate-100">
-                    {l.flag} {l.label}
+                    {l.code === "auto" ? l.label : `${l.flag} ${l.label}`}
                   </option>
                 ))}
               </select>

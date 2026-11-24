@@ -2095,14 +2095,14 @@ app.get("/api/auth/me", requireAuth, (c) => {
 });
 
 /**
- * Real-Time 3-Stage D1 Knowledge & Persistent Memory Synthesizer
- * Seamlessly integrates keyword/domain-ranked master lessons, autonomous study sessions,
- * and contextual memories into Steve's active reasoning directive.
+ * Active-Brain System Directive Builder
+ * Pure inference from active brains (Brain 1 & Brain 2) + active skills/tools.
+ * Zero D1 memory/lesson recall or injection into live prompts.
  */
 async function buildEnhancedSteveDirective(
-  db: any,
-  kv: any,
-  userMessage: string,
+  _db: any,
+  _kv: any,
+  _userMessage: string,
   userSystemOverride?: string,
   requestedLang = "auto"
 ): Promise<{
@@ -2113,42 +2113,15 @@ async function buildEnhancedSteveDirective(
   detectedEmotion: "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
   identifiedDomains: string[];
 }> {
-  const retrieval = await retrieveRelevantKnowledge(db, userMessage);
-
-  // Also attach recent autonomous mentor study sessions from D1
-  let sessionContext = "";
-  if (db) {
-    try {
-      const trainRes = await db
-        .prepare(
-          "SELECT topic, mentor_used, dialogue_summary, key_axioms FROM training_sessions ORDER BY created_at DESC LIMIT 3"
-        )
-        .all();
-      if (trainRes?.results && trainRes.results.length > 0) {
-        sessionContext = "\n\n### RECENT AUTONOMOUS MENTOR STUDY SESSIONS:\n" +
-          trainRes.results
-            .map((t: any, i: number) =>
-              `[Session ${i + 1} with ${t.mentor_used} on "${t.topic}"]\n` +
-              `Key Axioms: ${t.key_axioms}\n` +
-              `Synthesis: ${t.dialogue_summary}`
-            )
-            .join("\n\n");
-      }
-    } catch (err) {
-      console.warn("[D1-ENHANCEMENT] Note attaching training sessions:", err);
-    }
-  }
-
-  const combinedKnowledge = `${retrieval.formattedKnowledge}${sessionContext}`.trim();
-  const systemPrompt = buildSteveSystemPrompt(combinedKnowledge, userSystemOverride, requestedLang);
+  const systemPrompt = buildSteveSystemPrompt("", userSystemOverride, requestedLang);
 
   return {
     systemPrompt,
-    recalledMemories: retrieval.memories,
-    lessonCount: retrieval.lessons.length,
-    recalledLessons: retrieval.lessons,
-    detectedEmotion: retrieval.detectedEmotion,
-    identifiedDomains: retrieval.identifiedDomains,
+    recalledMemories: [],
+    lessonCount: 0,
+    recalledLessons: [],
+    detectedEmotion: "happy",
+    identifiedDomains: [],
   };
 }
 
@@ -2311,15 +2284,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
     const { emotion: parsedEmotion, cleanReply } = parseEmotionFromReply(result.text);
     const finalEmotion = parsedEmotion || detectedEmotion || "happy";
 
-    // Non-blocking background memory reflection
-    const bgMemoryTask = autoExtractUserMemory(db, geminiKey, latestMsg, cleanReply);
-    if ((c as any).executionCtx?.waitUntil) {
-      (c as any).executionCtx.waitUntil(bgMemoryTask);
-    } else {
-      bgMemoryTask.catch(() => {});
-    }
-
-    // Tier 1: Auto-persist conversation to D1 chat_messages & mirror to 5TB Google Drive Vault
+    // Auto-persist conversation to D1 chat_messages & mirror to 5TB Google Drive Vault
     if (body.sessionId) {
       const sId = String(body.sessionId);
       const thoughtMatch = result.text.match(/<thought>([\s\S]*?)<\/thought>/i);
@@ -2376,15 +2341,6 @@ app.post("/api/chat", optionalAuth, async (c) => {
       modelsUsed,
       toolExecutions: (result as any).toolExecutions || [],
       m2mTensor: (result as any).m2mTensor || null,
-      recalledMemories: recalledMemories.length,
-      lessonCount: recalledLessons.length,
-      recalledLessons: recalledLessons,
-      memories: recalledMemories.map((m: any) => ({
-        id: m.id,
-        category: m.category,
-        fact: m.fact,
-      })),
-      domains: identifiedDomains,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2503,14 +2459,6 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       requestedLang
     );
 
-    // Queue post-chat auto memory extraction in background
-    const bgMemoryTask = autoExtractUserMemory(db, geminiKey, latestMsg);
-    if ((c as any).executionCtx?.waitUntil) {
-      (c as any).executionCtx.waitUntil(bgMemoryTask);
-    } else {
-      bgMemoryTask.catch(() => {});
-    }
-
     const effectiveEscalationConfig = {
       allowEscalation:
         escalationConfig?.allowEscalation ??
@@ -2555,9 +2503,6 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
     const brainProvider = streamRes.headers.get("X-Brain-Provider") || "cloud-fallback:gemini-flash";
     const initialPayload = `data: ${JSON.stringify({
       type: "recalled_context",
-      lessons: recalledLessons,
-      memories: recalledMemories,
-      domains: identifiedDomains,
       turnLanguage: turnLangInfo,
       brainProvider,
     })}\n\n`;
@@ -2746,15 +2691,6 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
       const chatRes = await generateSteveFastReply(c.env, transcript, requestedLang);
       reply = chatRes.reply;
       model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-    }
-
-    if (db && transcript && reply) {
-      const bgTask = autoExtractUserMemory(db, (c.env as any).GEMINI_API_KEY || "", transcript, reply);
-      if ((c as any).executionCtx?.waitUntil) {
-        (c as any).executionCtx.waitUntil(bgTask);
-      } else {
-        bgTask.catch(() => {});
-      }
     }
 
     return c.json({

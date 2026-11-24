@@ -259,14 +259,10 @@ export function buildLanguageDirective(requestedLang = "auto"): string {
 8. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
 }
 
-export function buildSteveSystemPrompt(formattedKnowledge: string, customOverride?: string, requestedLang = "auto"): string {
+export function buildSteveSystemPrompt(_formattedKnowledge?: string, customOverride?: string, requestedLang = "auto"): string {
   const langRule = buildLanguageDirective(requestedLang);
   const base = customOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const mergedPrompt = `${langRule}\n\n${base}`;
-  if (!formattedKnowledge || !formattedKnowledge.trim()) {
-    return mergedPrompt;
-  }
-  return `${mergedPrompt}\n\n### RECALLED D1 LESSONS & MEMORIES:\n${formattedKnowledge}`;
+  return `${langRule}\n\n${base}`;
 }
 
 export function parseEmotionFromReply(rawReply: string): { emotion: string; cleanReply: string } {
