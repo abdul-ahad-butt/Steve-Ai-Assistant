@@ -1241,6 +1241,20 @@ export const api = {
     });
   },
 
+  async writeProjectToDisk(projectName: string, files: Record<string, string>): Promise<{ success: boolean; written_count?: number; project_path?: string; error?: string }> {
+    return this.request<{ success: boolean; written_count?: number; project_path?: string; error?: string }>("/api/local/write-project", {
+      method: "POST",
+      body: JSON.stringify({ project_name: projectName, files }),
+    });
+  },
+
+  async execShellCommand(command: string, projectName: string): Promise<{ success: boolean; stdout?: string; stderr?: string; exit_code?: number; error?: string }> {
+    return this.request<{ success: boolean; stdout?: string; stderr?: string; exit_code?: number; error?: string }>("/api/local/exec-shell", {
+      method: "POST",
+      body: JSON.stringify({ command, project_name: projectName, confirmed: true }),
+    });
+  },
+
   async getBrainTopology(): Promise<{
     mode: "dual" | "brain1_only" | "brain2_only" | "offline";
     brain1: { name: string; model: string; url: string; online: boolean; latencyMs: number };

@@ -58,7 +58,7 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
     playVideos();
   }, [currentViewMode, status]);
 
-  // Ensure videos continue looping even after tab focus switch
+  // Ensure videos continue looping even after tab focus switch + unlock on first gesture
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
@@ -66,8 +66,24 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
         listeningVideoRef.current?.play().catch(() => {});
       }
     };
+
+    const unlockVideos = () => {
+      [idleVideoRef.current, listeningVideoRef.current].forEach((v) => {
+        if (v && v.paused) {
+          v.play().catch(() => {});
+        }
+      });
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("touchstart", unlockVideos, { once: true, passive: true });
+    window.addEventListener("click", unlockVideos, { once: true });
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("touchstart", unlockVideos);
+      window.removeEventListener("click", unlockVideos);
+    };
   }, []);
 
   // Interactive 3D Perspective Tilt Handler
@@ -227,10 +243,6 @@ export const Steve3DCanvas: React.FC<Steve3DCanvasProps> = ({
           50% {
             transform: scale(1.09) translateY(-3px);
           }
-        }
-        .animate-steve-breathe {
-          animation: steveBreathe 4.5s ease-in-out infinite;
-        }
         }
         .animate-steve-breathe {
           animation: steveBreathe 4.5s ease-in-out infinite;

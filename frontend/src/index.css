@@ -86,3 +86,36 @@
     scrollbar-width: none;
   }
 }
+
+/* Safe Area Insets for iOS & Android Notches / Dynamic Island / Navigation Bars */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Universal touch optimization (zero 300ms delay) */
+button, a, input, textarea, select, [role="button"] {
+  touch-action: manipulation;
+}
+
+/* Prevent iOS Safari auto-zoom on input focus */
+@media screen and (max-width: 768px) {
+  input, textarea, select {
+    font-size: 16px !important;
+  }
+}
+
+/* Smart TV / Keyboard D-Pad Navigation Focus Indicators */
+:focus-visible {
+  outline: 2px solid #22d3ee !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 15px rgba(34, 211, 238, 0.5) !important;
+}

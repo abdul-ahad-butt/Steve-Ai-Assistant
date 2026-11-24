@@ -263,11 +263,17 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
           if (typeof MediaRecorder !== "undefined") {
             let mimeType = "audio/webm;codecs=opus";
             if (!MediaRecorder.isTypeSupported(mimeType)) {
-              mimeType = MediaRecorder.isTypeSupported("audio/webm")
-                ? "audio/webm"
-                : MediaRecorder.isTypeSupported("audio/mp4")
-                ? "audio/mp4"
-                : "";
+              if (MediaRecorder.isTypeSupported("audio/webm")) {
+                mimeType = "audio/webm";
+              } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
+                mimeType = "audio/mp4";
+              } else if (MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")) {
+                mimeType = "audio/ogg;codecs=opus";
+              } else if (MediaRecorder.isTypeSupported("audio/ogg")) {
+                mimeType = "audio/ogg";
+              } else {
+                mimeType = "";
+              }
             }
             const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
             recorder.ondataavailable = (e) => {

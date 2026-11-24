@@ -1,0 +1,19 @@
+{
+  "short_name": "Steve AI",
+  "name": "Steve AI Assistant & Cyber Architect",
+  "description": "Autonomous Engineering Agent, Dual-Brain AI Core & Cybersecurity Assistant",
+  "icons": [
+    {
+      "src": "/steve/steve_portrait.png",
+      "type": "image/png",
+      "sizes": "192x192 512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#060913",
+  "theme_color": "#060913",
+  "display": "standalone",
+  "orientation": "any",
+  "categories": ["productivity", "utilities", "developer tools"]
+}

@@ -1192,6 +1192,92 @@ async def voice_synthesize(request: Request):
         headers=headers
     )
 
+async def background_tunnel_sync():
+    """
+    Periodically discovers Cloudflare Tunnel URL and registers Brain 2 (Gemma-12B)
+    with the Cloudflare Worker edge (https://steve-ai-assistant.pages.dev/api/system/register-brain).
+    """
+    worker_url = os.getenv("STEVE_WORKER_URL", "https://steve-ai-assistant.pages.dev").rstrip("/")
+    sync_key = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+
+    while True:
+        try:
+            tunnel_url = None
+            # 1. Check environment variable
+            env_url = os.getenv("STEVE_TUNNEL_URL", "").strip()
+            if env_url:
+                tunnel_url = env_url
+
+            # 2. Check local quicktunnel metrics port (cloudflared default)
+            if not tunnel_url:
+                try:
+                    import urllib.request
+                    req = urllib.request.Request("http://127.0.0.1:20242/quicktunnel", headers={"User-Agent": "Steve-Engine"})
+                    with urllib.request.urlopen(req, timeout=1.5) as resp:
+                        if resp.status == 200:
+                            data = json.loads(resp.read().decode("utf-8"))
+                            tunnel_url = data.get("hostname")
+                            if tunnel_url and not tunnel_url.startswith("http"):
+                                tunnel_url = f"https://{tunnel_url}"
+                except Exception:
+                    pass
+
+            # 3. Check cloudflared.log files in repo/engine
+            if not tunnel_url:
+                for log_cand in ["cloudflared.log", "../cloudflared.log", "tunnel.log"]:
+                    cand_path = os.path.abspath(os.path.join(os.path.dirname(__file__), log_cand))
+                    if os.path.isfile(cand_path):
+                        try:
+                            import re
+                            with open(cand_path, "r", encoding="utf-8", errors="ignore") as lf:
+                                content = lf.read()
+                                matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", content)
+                                if matches:
+                                    tunnel_url = matches[-1]
+                                    break
+                        except Exception:
+                            pass
+
+            if tunnel_url:
+                clean_tunnel = tunnel_url.rstrip("/")
+                payload = json.dumps({
+                    "brain": "brain2_gemma",
+                    "url": clean_tunnel,
+                    "syncKey": sync_key,
+                }).encode("utf-8")
+
+                endpoints = [
+                    f"{worker_url}/api/system/register-brain",
+                    f"{worker_url}/api/brain/register",
+                ]
+                for ep in endpoints:
+                    try:
+                        import urllib.request
+                        req = urllib.request.Request(
+                            ep,
+                            data=payload,
+                            headers={
+                                "Content-Type": "application/json",
+                                "x-sync-key": sync_key,
+                                "User-Agent": "Steve-Laptop-Engine/3.0",
+                            },
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            if resp.status == 200:
+                                logger.info(f"[BRAIN-SYNC] Registered Brain 2 live tunnel URL to {ep}: {clean_tunnel}")
+                                break
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.debug(f"[BRAIN-SYNC] Heartbeat notice: {e}")
+
+        await asyncio.sleep(60)
+
+@app.on_event("startup")
+async def startup_event():
+    asyncio.create_task(background_tunnel_sync())
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))

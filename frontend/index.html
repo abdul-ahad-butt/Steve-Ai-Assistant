@@ -2,15 +2,26 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0" />
     <title>Steve — Edge Agent Platform & Cybersecurity Assistant</title>
     <meta name="description" content="Steve: Production-ready personal assistant platform powered locally by Gemma-4-12b-it with Cloudflare Workers Edge and Telegram bot integration." />
+    
+    <!-- PWA & Mobile Meta Tags -->
+    <meta name="theme-color" content="#060913" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Steve AI" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/steve/steve_portrait.png" />
+    <link rel="icon" type="image/png" href="/steve/steve_portrait.png" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   </head>
-  <body class="bg-[#060911] text-slate-100 font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200 min-h-screen overflow-x-hidden">
-    <div id="root"></div>
+  <body class="bg-[#060911] text-slate-100 font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200 min-h-[100dvh] overflow-x-hidden">
+    <div id="root" class="min-h-[100dvh]"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

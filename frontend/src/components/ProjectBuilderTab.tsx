@@ -326,8 +326,10 @@ export const ProjectBuilderTab: React.FC = () => {
   // Viewport mode: desktop vs iphone vs android
   const [viewportMode, setViewportMode] = useState<"desktop" | "iphone" | "android">("iphone");
 
+  // Mobile layout switcher: files vs code vs preview (<1024px)
+  const [mobileTab, setMobileTab] = useState<"files" | "code" | "preview">("preview");
+
   // Local Engine Terminal execution states
-  const [engineTunnelUrl] = useState<string>("http://127.0.0.1:8000");
   const [shellCommand, setShellCommand] = useState<string>("npm run start");
   const [isExecutingShell, setIsExecutingShell] = useState<boolean>(false);
   const [shellOutput, setShellOutput] = useState<{ stdout?: string; stderr?: string; exitCode?: number } | null>(null);
@@ -347,15 +349,19 @@ export const ProjectBuilderTab: React.FC = () => {
   const [showDeploymentPanel, setShowDeploymentPanel] = useState<boolean>(false);
   const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
 
-  // Auto-restore previous project from Cloudflare D1 on mount
+  // Auto-restore previous project from Cloudflare D1 or ?project=<id> URL parameter on mount
   useEffect(() => {
     const loadSaved = async () => {
       try {
+        const urlParams = new URLSearchParams(window.location.search);
+        const queryPid = urlParams.get("project");
+
         const res = await api.getSavedProjects();
         if (res.projects && res.projects.length > 0) {
           setSavedProjects(res.projects);
           const storedId = localStorage.getItem("steve_active_project_id");
-          const target = (storedId && res.projects.find((p) => p.id === storedId)) || res.projects[0];
+          const targetId = queryPid || storedId;
+          const target = (targetId && res.projects.find((p) => p.id === targetId)) || res.projects[0];
           if (target && target.files && Object.keys(target.files).length > 0) {
             setCurrentProjectId(target.id);
             setProjectName(target.name);
@@ -364,11 +370,41 @@ export const ProjectBuilderTab: React.FC = () => {
             setActiveFile(firstFile);
             setEditorContent(target.files[firstFile] || "");
             if (target.framework) setAppFramework(target.framework);
+            if (queryPid) {
+              setGenerationStatus(`Loaded project "${target.name}" via live URL link.`);
+              setTimeout(() => setGenerationStatus(null), 4000);
+            }
           }
         }
       } catch {}
     };
     loadSaved();
+  }, []);
+
+  // Listen for deep-link project loads
+  useEffect(() => {
+    const handleLoadById = async (e: Event) => {
+      const custom = e as CustomEvent<{ projectId: string }>;
+      const pid = custom.detail?.projectId;
+      if (!pid) return;
+      try {
+        const res = await api.getSavedProject(pid);
+        if (res.project && res.project.files) {
+          setCurrentProjectId(res.project.id);
+          setProjectName(res.project.name);
+          setFiles(res.project.files);
+          const first = res.project.files["index.html"] ? "index.html" : Object.keys(res.project.files)[0];
+          setActiveFile(first);
+          setEditorContent(res.project.files[first] || "");
+          if (res.project.framework) setAppFramework(res.project.framework);
+          setGenerationStatus(`Deep-linked project "${res.project.name}" loaded successfully.`);
+          setTimeout(() => setGenerationStatus(null), 4000);
+        }
+      } catch {}
+    };
+
+    window.addEventListener("steve:load-project-by-id", handleLoadById);
+    return () => window.removeEventListener("steve:load-project-by-id", handleLoadById);
   }, []);
 
   // Listen for real-time app builder project dispatch from Chat / Voice Tool Execution
@@ -633,34 +669,32 @@ export const ProjectBuilderTab: React.FC = () => {
     downloadZip(files, `${projectName}.zip`);
   };
 
-  // Write Project to local disk via engine/app.py
+  // Write Project to local disk via Cloudflare Worker proxy or local engine
   const handleWriteToLocalDisk = async () => {
     setIsWritingToDisk(true);
     setWriteDiskResult(null);
 
-    const endpoints = [
-      `${engineTunnelUrl.replace(/\/+$/, "")}/api/local/write-project`,
-      `http://127.0.0.1:8000/api/local/write-project`,
-    ];
-
     let success = false;
     let detailMsg = "";
 
-    for (const ep of endpoints) {
+    try {
+      const data = await api.writeProjectToDisk(projectName, files);
+      if (data && data.success) {
+        detailMsg = `Successfully wrote ${data.written_count} files into ${data.project_path}`;
+        success = true;
+      }
+    } catch {
+      // Fallback if running on laptop direct
       try {
-        const res = await fetch(ep, {
+        const res = await fetch("http://127.0.0.1:8000/api/local/write-project", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            project_name: projectName,
-            files: files,
-          }),
+          body: JSON.stringify({ project_name: projectName, files }),
         });
         if (res.ok) {
           const data = await res.json();
           detailMsg = `Successfully wrote ${data.written_count} files into ${data.project_path}`;
           success = true;
-          break;
         }
       } catch {}
     }
@@ -670,33 +704,35 @@ export const ProjectBuilderTab: React.FC = () => {
       setWriteDiskResult(detailMsg);
     } else {
       setWriteDiskResult(
-        "Could not connect to local engine at " + engineTunnelUrl + ". Verify start_steve.bat is running."
+        "Could not connect to laptop engine. Ensure Brain 2 is online on your PC."
       );
     }
   };
 
-  // Run command in PowerShell via engine/app.py
+  // Run command in PowerShell via Cloudflare Worker proxy or local engine
   const handleRunPowerShell = async () => {
     setIsExecutingShell(true);
     setShellOutput(null);
 
-    const endpoints = [
-      `${engineTunnelUrl.replace(/\/+$/, "")}/api/local/exec-shell`,
-      `http://127.0.0.1:8000/api/local/exec-shell`,
-    ];
-
     let completed = false;
 
-    for (const ep of endpoints) {
+    try {
+      const data = await api.execShellCommand(shellCommand, projectName);
+      if (data && data.success !== false) {
+        setShellOutput({
+          stdout: data.stdout,
+          stderr: data.stderr,
+          exitCode: data.exit_code,
+        });
+        completed = true;
+      }
+    } catch {
+      // Fallback if running on laptop direct
       try {
-        const res = await fetch(ep, {
+        const res = await fetch("http://127.0.0.1:8000/api/local/exec-shell", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            command: shellCommand,
-            project_name: projectName,
-            confirmed: true,
-          }),
+          body: JSON.stringify({ command: shellCommand, project_name: projectName, confirmed: true }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -706,7 +742,6 @@ export const ProjectBuilderTab: React.FC = () => {
             exitCode: data.exit_code,
           });
           completed = true;
-          break;
         }
       } catch {}
     }
@@ -951,10 +986,41 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
       )}
 
+      {/* Mobile 3-Way Mode Switcher (Files | Code | Live Preview for Phones & Tablets) */}
+      <div className="lg:hidden flex items-center justify-around bg-[#080d19] border-b border-cyber-border p-1.5 shrink-0 text-xs font-mono">
+        <button
+          type="button"
+          onClick={() => setMobileTab("files")}
+          className={`flex-1 py-1.5 text-center rounded-lg font-bold transition-all ${
+            mobileTab === "files" ? "bg-cyan-950 text-cyan-300 border border-cyan-500/40" : "text-slate-400"
+          }`}
+        >
+          📁 Files ({Object.keys(files).length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab("code")}
+          className={`flex-1 py-1.5 text-center rounded-lg font-bold transition-all ${
+            mobileTab === "code" ? "bg-cyan-950 text-cyan-300 border border-cyan-500/40" : "text-slate-400"
+          }`}
+        >
+          💻 Code
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab("preview")}
+          className={`flex-1 py-1.5 text-center rounded-lg font-bold transition-all ${
+            mobileTab === "preview" ? "bg-cyan-950 text-cyan-300 border border-cyan-500/40" : "text-slate-400"
+          }`}
+        >
+          👁️ Preview
+        </button>
+      </div>
+
       {/* Main Builder Grid: Left File Tree, Center Code Editor, Right Live Viewport */}
       <div className="flex-1 w-full flex flex-col lg:flex-row overflow-hidden">
         {/* Left: File Explorer Tree */}
-        <div className="w-full lg:w-60 border-r border-cyber-border bg-[#080d19] flex flex-col shrink-0">
+        <div className={`w-full lg:w-60 border-r border-cyber-border bg-[#080d19] flex-col shrink-0 ${mobileTab === "files" ? "flex" : "hidden lg:flex"}`}>
           <div className="p-3 border-b border-cyber-border/70 flex items-center justify-between text-xs font-mono text-slate-400">
             <span className="flex items-center space-x-1.5 font-bold uppercase tracking-wider text-slate-300">
               <Folder className="w-4 h-4 text-cyan-400" />
@@ -1019,7 +1085,7 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
 
         {/* Center: Code Editor & Viewer */}
-        <div className="flex-1 flex flex-col bg-[#050914] overflow-hidden border-r border-cyber-border">
+        <div className={`flex-1 flex flex-col bg-[#050914] overflow-hidden border-r border-cyber-border ${mobileTab === "code" ? "flex" : "hidden lg:flex"}`}>
           {/* Editor Header Bar */}
           <div className="px-4 py-2 border-b border-cyber-border/60 bg-[#090f1f] flex items-center justify-between text-xs font-mono">
             <div className="flex items-center space-x-2 text-slate-300">
@@ -1068,7 +1134,7 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
 
         {/* Right: Live Interactive Web / Mobile App Viewport */}
-        <div className="w-full lg:w-[480px] bg-[#070b16] flex flex-col shrink-0 overflow-hidden">
+        <div className={`w-full lg:w-[480px] bg-[#070b16] flex flex-col shrink-0 overflow-hidden ${mobileTab === "preview" ? "flex" : "hidden lg:flex"}`}>
           {/* Viewport Frame Header Controls */}
           <div className="px-4 py-2.5 border-b border-cyber-border/70 bg-[#090f1f] flex items-center justify-between text-xs font-mono">
             <span className="flex items-center space-x-1.5 font-bold text-slate-300">

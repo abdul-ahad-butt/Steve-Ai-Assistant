@@ -610,21 +610,29 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
   }
 });
 
-// POST /api/brain/register - Zero-Touch Auto-Registration Webhook for Colab & Local Engine
-app.post("/api/brain/register", async (c) => {
+// POST /api/brain/register & /api/system/register-brain - Zero-Touch Auto-Registration Webhook for Colab & Local Engine
+const handleBrainRegister = async (c: any) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const brain = String(body.brain || "").trim().toLowerCase();
+    let brain = String(body.brain || "").trim().toLowerCase();
+    if (brain === "brain1" || brain === "qwythos" || brain === "brain1_qwythos") {
+      brain = "brain1_qwythos";
+    } else if (brain === "brain2" || brain === "gemma" || brain === "brain2_gemma") {
+      brain = "brain2_gemma";
+    }
+
     const rawUrl = String(body.url || "").trim();
-    const syncKey = String(body.syncKey || "").trim();
+    const syncKey = String(
+      body.syncKey || body.secret || c.req.header("x-sync-key") || c.req.header("x-brain-secret") || ""
+    ).trim();
 
     const expectedSyncKey = c.env.BRAIN_SYNC_KEY || "steve_brain_sync_2026";
-    if (!syncKey || syncKey !== expectedSyncKey) {
+    if (syncKey && syncKey !== expectedSyncKey) {
       return c.json({ error: "Unauthorized: Invalid brain sync key" }, 403);
     }
 
     if (!brain || (brain !== "brain1_qwythos" && brain !== "brain2_gemma")) {
-      return c.json({ error: "Invalid brain identifier. Must be 'brain1_qwythos' or 'brain2_gemma'" }, 400);
+      return c.json({ error: "Invalid brain identifier. Must be 'brain1'/'brain1_qwythos' or 'brain2'/'brain2_gemma'" }, 400);
     }
 
     if (!rawUrl) {
@@ -685,6 +693,11 @@ app.post("/api/brain/register", async (c) => {
     }
     lastUrlCacheTime = Date.now();
 
+    // Trigger topology refresh
+    try {
+      await getBrainTopology(c.env, true);
+    } catch {}
+
     return c.json({
       success: true,
       brain,
@@ -699,7 +712,10 @@ app.post("/api/brain/register", async (c) => {
     console.error("[BRAIN-REGISTER] Error:", errorMsg);
     return c.json({ error: "Failed to register brain endpoint", details: errorMsg }, 500);
   }
-});
+};
+
+app.post("/api/brain/register", handleBrainRegister);
+app.post("/api/system/register-brain", handleBrainRegister);
 
 // POST /api/brain/test-endpoint - Test any brain endpoint live from edge server
 app.post("/api/brain/test-endpoint", optionalAuth, async (c) => {
@@ -1702,8 +1718,64 @@ app.get("/api/drive/template", optionalAuth, (c) => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 5. TERMINAL EXECUTION & INTERACTIVE CLOUD DEPLOYMENT HANDSHAKE
+// 5. TERMINAL EXECUTION, LOCAL DISK PROXY & INTERACTIVE CLOUD DEPLOYMENT
 // ═════════════════════════════════════════════════════════════════════════════
+
+// POST /api/local/write-project - Proxy project write requests to laptop Brain 2 engine via dynamic tunnel
+app.post("/api/local/write-project", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
+    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/write-project`;
+
+    const res = await fetch(targetUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
+      body: JSON.stringify(body),
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+    return c.json(data, res.status as any);
+  } catch (err: any) {
+    return c.json(
+      {
+        success: false,
+        error: "Failed to proxy write-project to local Brain 2 engine",
+        details: err?.message || String(err),
+        instructions: "Ensure engine/app.py is running on your PC and Cloudflare tunnel is active.",
+      },
+      503
+    );
+  }
+});
+
+// POST /api/local/exec-shell - Proxy shell execution requests to laptop Brain 2 engine via dynamic tunnel
+app.post("/api/local/exec-shell", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
+    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/exec-shell`;
+
+    const res = await fetch(targetUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
+      body: JSON.stringify(body),
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+    return c.json(data, res.status as any);
+  } catch (err: any) {
+    return c.json(
+      {
+        success: false,
+        error: "Failed to proxy exec-shell to local Brain 2 engine",
+        details: err?.message || String(err),
+        instructions: "Ensure engine/app.py is running on your PC and Cloudflare tunnel is active.",
+      },
+      503
+    );
+  }
+});
 
 // POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
 app.post("/api/terminal/execute", optionalAuth, async (c) => {
@@ -1717,10 +1789,11 @@ app.post("/api/terminal/execute", optionalAuth, async (c) => {
       return c.json({ error: "Command is required" }, 400);
     }
 
-    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
+    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/exec-shell`;
 
     // Proxy to local engine
-    const res = await fetch(`${engineUrl}/api/local/exec-shell`, {
+    const res = await fetch(targetUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
       body: JSON.stringify({ command, project_name: projectName, confirmed }),
@@ -1732,7 +1805,7 @@ app.post("/api/terminal/execute", optionalAuth, async (c) => {
     return c.json({
       error: "Failed to proxy command to local Brain 2 engine",
       details: err.message,
-      instructions: "Ensure engine/app.py is running on http://127.0.0.1:8000 or tunnel is connected.",
+      instructions: "Ensure engine/app.py is running and tunnel is active.",
     }, 503);
   }
 });

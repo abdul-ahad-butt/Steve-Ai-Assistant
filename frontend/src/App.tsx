@@ -21,6 +21,35 @@ export function App() {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
+  // Deep linking: Auto-open ?project=<id> from Telegram or shared links
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const projectId = params.get("project");
+      if (projectId) {
+        setActiveTab("builder");
+        localStorage.setItem("steve_active_project_id", projectId);
+        setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("steve:load-project-by-id", { detail: { projectId } })
+          );
+        }, 200);
+      }
+    } catch {}
+  }, []);
+
+  // Global Escape key listener for Smart TV / Keyboard to dismiss overlays
+  useEffect(() => {
+    const handleGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSettingsOpen(false);
+        setSkillsToolsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKey);
+    return () => window.removeEventListener("keydown", handleGlobalKey);
+  }, []);
+
   // Listen for open brain config, drive vault & app builder events
   useEffect(() => {
     const handleOpenBrain = () => {
@@ -133,7 +162,7 @@ export function App() {
   }
 
   return (
-    <div className="w-full min-h-screen flex flex-col bg-cyber-950 text-slate-100">
+    <div className="w-full h-[100dvh] min-h-[100dvh] flex flex-col bg-cyber-950 text-slate-100 overflow-hidden">
       {/* Top Navbar — Clean Executive Layout */}
       <Navbar
         activeTab={activeTab}
@@ -143,8 +172,8 @@ export function App() {
         onOpenSkillsTools={() => setSkillsToolsOpen(true)}
       />
 
-      {/* Main Workspace Body — Only Chat or Builder */}
-      <main className="flex-1 w-full flex flex-col overflow-hidden">
+      {/* Main Workspace Body — Only Chat or Builder (with pb-14 on mobile to accommodate thumb nav) */}
+      <main className="flex-1 w-full flex flex-col overflow-hidden pb-14 md:pb-0">
         {activeTab === "chat" ? (
           <ChatView
             systemPromptOverride={systemPrompt}
