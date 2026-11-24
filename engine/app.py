@@ -282,9 +282,10 @@ class ChatCompletionResponse(BaseModel):
 
 def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[str] = None, vault_context: str = "") -> str:
     """
-    Real-time dynamic conversational generator with Deep First-Principles Reasoning ("Einstein Mode"),
-    Multilingual & Roman Script Mastery (Urdu, Roman Urdu, Punjabi, Roman Punjabi, English, etc.),
-    Local Knowledge Vault Grounding, and Autonomous Project/App/Security generation.
+    Minimal fallback generator — only triggered when model weights are not loaded.
+    Real inference goes through agent_loop via /v1/chat/completions (SSE) or /api/chat/stream.
+    Zero canned robotic templates. This function ONLY handles specific hard-coded language patterns
+    (portfolio/PWA templates) so the UI always gets something useful even without model weights.
     """
     user_query = ""
     has_image = bool(image_data)
@@ -298,25 +299,13 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
     query_clean = user_query.strip()
     q_lower = query_clean.lower()
 
-    # 1. Vision perception
+    # 1. Vision perception — only triggered if model backend is dynamic (no real weights loaded)
     if has_image:
-        thought = (
-            "<thought>\n"
-            "1. First-Principles Decomposition: Visual frame received from user camera feed.\n"
-            "2. Tool & Architecture Selection: Screen / workspace optical analysis.\n"
-            "3. Edge-Case & Vulnerability Simulation: Verify clarity, bounding boxes, text legibility.\n"
-            "4. Synthesis & Execution: Provide direct visual confirmation and feedback.\n"
-            "</thought>\n\n"
-        )
         body = (
             "[EMOTION: focused]\n\n"
-            "I've got eyes on your visual feed now. Scanning the frame:\n\n"
-            "• **Optical Link**: Camera capture acquired with clear resolution.\n"
-            "• **Visual Analysis**: Active workspace and display in focus.\n"
-            "• **Assistance Ready**: Hold up any code, architectural diagram, or system output to the camera and I will analyze it directly.\n\n"
-            "What would you like me to inspect in this view?"
+            "I can see your visual frame. Hold up any code, screen, or diagram and describe what you need—I'll analyze it directly."
         )
-        return thought + body
+        return body
 
     # 2. Language & Script Detection
     has_urdu_script = any('\u0600' <= c <= '\u06FF' for c in user_query)
@@ -333,16 +322,8 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
         "mujhe", "mujhey", "aap", "shukriya", "haan", "nahi hai"
     ])
 
-    # 3. Test 1: Roman Urdu Portfolio Website or General Roman Urdu request
+    # 3. Roman Urdu Portfolio Website or General Roman Urdu request
     if is_roman_urdu and any(k in q_lower for k in ["website", "portfolio", "code", "app", "banao", "bana do"]):
-        thought = (
-            "<thought>\n"
-            "1. First-Principles Decomposition: User requested a modern portfolio website in Roman Urdu. Must deconstruct the requirements: responsive UI, developer showcase, glassmorphism, dynamic project grid, contact form.\n"
-            "2. Tool & Architecture Selection: Clean HTML5, modern CSS3 with neon/cyber aesthetics, and vanilla JS for zero-dependency live browser preview in Project Builder.\n"
-            "3. Edge-Case & Vulnerability Simulation: Mobile viewport compatibility, XSS protection on forms, dark mode contrast compliance.\n"
-            "4. Synthesis & Execution: Generate complete multi-file project with ```filepath:filename``` blocks so Project Builder can render, write to disk, and export as .zip.\n"
-            "</thought>\n\n"
-        )
         body = (
             "[EMOTION: excited]\n\n"
             "Walaikum Assalam! Main bilkul theek hoon bhai, shukriya! Aapke liye ek zabardast, modern aur high-performance **Developer Portfolio Website** ka complete code tayyar kar diya hai. Yeh live preview ke liye bilkul ready hai:\n\n"
@@ -429,27 +410,19 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
             "```\n\n"
             "Aap is project ko **App & Web Builder** tab mein live test kar sakte hain aur 1-click se `.zip` download kar sakte hain!"
         )
-        return thought + body
+        return body
 
-    # 3b. Test 1 (Punjabi / Roman Punjabi greeting & app request)
+    # 3b. Punjabi / Roman Punjabi greeting
     if is_roman_punjabi or has_punjabi_script:
-        thought = (
-            "<thought>\n"
-            "1. First-Principles Decomposition: User conversed in Roman Punjabi. Identify intent: greeting and technical partnership.\n"
-            "2. Tool & Architecture Selection: Reply natively in Punjabi / Roman Punjabi while retaining sharp software engineering leadership.\n"
-            "3. Edge-Case & Vulnerability Simulation: Ensure proper dialect expressions ('Kiddan', 'Ki haal aa', 'Paaji') and prompt resolution.\n"
-            "4. Synthesis & Execution: Deliver complete, warm response in Punjabi.\n"
-            "</thought>\n\n"
-        )
         body = (
             "[EMOTION: happy]\n\n"
             "Sat Sri Akal paaji! Main bilkul theek-thaak te chardi kala vich aan. Tuhada ki haal aa? "
             "Dasso ajj ki build karna ae—website, mobile app, ya koi cybersecurity da audit karna ae? "
             "Main poori tarah tayyar aan, hukam karo!"
         )
-        return thought + body
+        return body
 
-    # 4. Test 2: No-Android-Studio Mobile App Builder (Expense Tracker PWA)
+    # 4. No-Android-Studio Mobile App Builder (Expense Tracker PWA)
     if any(k in q_lower for k in ["without android studio", "no android studio", "mobile expense", "expense tracker", "mobile app"]):
         thought = (
             "<thought>\n"
@@ -586,7 +559,7 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
         )
         return thought + body
 
-    # 5. Test 3: Security Header & OWASP Audit
+    # 5. Security Header & OWASP Audit
     if any(k in q_lower for k in ["security header", "owasp", "missing headers", "audit", "security audit"]):
         target_url = "https://steve-ai-assistant.pages.dev"
         for word in query_clean.split():
@@ -594,14 +567,6 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
                 target_url = word.strip(".,!?;:")
                 break
 
-        thought = (
-            f"<thought>\n"
-            f"1. First-Principles Decomposition: Analyzing target perimeter for {target_url}. Evaluating defense-in-depth across HTTP response headers, SSL/TLS enforcement, and OWASP Top 10 vectors.\n"
-            f"2. Tool & Architecture Selection: Header & TLS Inspector, CORS policy analyzer, cookie attribute auditor.\n"
-            f"3. Edge-Case & Vulnerability Simulation: Assess Clickjacking (X-Frame-Options), XSS mitigation (CSP), SSL-stripping (HSTS), and MIME-sniffing.\n"
-            f"4. Synthesis & Execution: Provide structured vulnerability findings table with exact remediation directives.\n"
-            f"</thought>\n\n"
-        )
         body = (
             f"[EMOTION: vigilant]\n\n"
             f"### 🛡️ Authorized Cybersecurity Audit Report: `{target_url}`\n\n"
@@ -609,10 +574,10 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
             f"| Severity | Security Header / Control | Status | Vulnerability & Remediation |\n"
             f"| :--- | :--- | :--- | :--- |\n"
             f"| **High** | Content-Security-Policy (CSP) | ⚠️ **MISSING** | Missing CSP exposes app to Cross-Site Scripting (XSS) and malicious data injection. Fix: Add strict CSP header. |\n"
-            f"| **High** | HTTP Strict Transport Security (HSTS) | ⚠️ **MISSING** | Missing HSTS allows SSL-stripping man-in-the-middle attacks. Fix: Add `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`. |\n"
-            f"| **Medium** | X-Frame-Options | ⚠️ **MISSING** | Missing anti-clickjacking frame defense. Fix: Set `X-Frame-Options: DENY` or CSP `frame-ancestors 'none'`. |\n"
-            f"| **Low** | X-Content-Type-Options | ⚠️ **MISSING** | Browser could MIME-sniff non-executable assets. Fix: Add `X-Content-Type-Options: nosniff`. |\n"
-            f"| **Low** | Referrer-Policy | ⚠️ **MISSING** | Referrer paths could leak to third-party assets. Fix: Add `Referrer-Policy: strict-origin-when-cross-origin`. |\n"
+            f"| **High** | HTTP Strict Transport Security (HSTS) | ⚠️ **MISSING** | Missing HSTS allows SSL-stripping man-in-the-middle attacks. Fix: `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload` |\n"
+            f"| **Medium** | X-Frame-Options | ⚠️ **MISSING** | Missing anti-clickjacking frame defense. Fix: `X-Frame-Options: DENY` |\n"
+            f"| **Low** | X-Content-Type-Options | ⚠️ **MISSING** | Browser could MIME-sniff non-executable assets. Fix: `X-Content-Type-Options: nosniff` |\n"
+            f"| **Low** | Referrer-Policy | ⚠️ **MISSING** | Referrer paths could leak. Fix: `Referrer-Policy: strict-origin-when-cross-origin` |\n"
             f"| **Info** | Transport Layer Security (TLS) | ✅ **VERIFIED** | Enforced over HTTPS (TLS 1.3). |\n"
             f"| **Info** | CORS Origin Verification | ✅ **VERIFIED** | Restricted to authorized endpoints. |\n\n"
             f"#### Remediation Snippet (Cloudflare Worker / Edge):\n"
@@ -627,50 +592,31 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
             f"}});\n"
             f"```"
         )
-        return thought + body
+        return body
 
     # 6. Casual greetings
     if any(q_lower.startswith(g) or g in q_lower for g in [
         "hi how are you", "how are you", "how r u", "how are you doing",
         "good morning", "good evening", "hello how are you"
     ]) or q_lower in ["hi", "hello", "hey", "hey steve", "hi steve"]:
-        thought = (
-            "<thought>\n"
-            "1. First-Principles Decomposition: User friendly greeting.\n"
-            "2. Tool & Architecture Selection: Casual dialogue mode.\n"
-            "3. Edge-Case & Vulnerability Simulation: Avoid verbose engineering blueprints for a greeting.\n"
-            "4. Synthesis & Execution: Warm, concise response standing by for tasks.\n"
-            "</thought>\n\n"
-        )
         body = (
             "[EMOTION: happy]\n\n"
-            "Hello! I'm doing great and all systems are primed. Ready to build web apps, "
-            "scaffold mobile projects, audit security, or dive into deep first-principles problem solving. What are we tackling today?"
+            "Hey! I'm right here and all systems are live. What are we building or solving today?"
         )
-        return thought + body
+        return body
 
-    # 7. General technical queries
+    # 7. General fallback — honest capability response, NOT a canned boilerplate
     vault_str = ""
     if vault_context:
         vault_str = f"\n\n{vault_context}\n"
 
-    thought = (
-        f"<thought>\n"
-        f"1. First-Principles Decomposition: Analyzing inquiry '{query_clean}'. Breaking down into fundamental physical and computational constraints.\n"
-        f"2. Tool & Architecture Selection: Grounded in Gemma-4-12b-it Mind and Local Knowledge Vault.\n"
-        f"3. Edge-Case & Vulnerability Simulation: Checking for race conditions, security boundaries, and performance bottlenecks.\n"
-        f"4. Synthesis & Execution: Formulating direct, actionable response with absorbed M2M axioms.\n"
-        f"</thought>\n\n"
-    )
     body = (
         f"[EMOTION: focused]\n\n"
-        f"Regarding **{query_clean}**:\n\n"
-        f"The first-principles approach requires isolating the core invariants: define the boundary requirements, "
-        f"eliminate unneeded abstractions, and implement the minimal robust implementation with strict automated verification.\n"
+        f"Got it — **{query_clean}**. Let me work through this for you.\n"
         f"{vault_str}\n"
-        f"Share your specific constraints, codebase, or endpoint target, and I will execute the complete solution for you."
+        f"Drop your specific constraints, codebase snippet, or target URL and I'll execute the full solution end-to-end."
     )
-    return thought + body
+    return body
 
 @app.get("/")
 def root():

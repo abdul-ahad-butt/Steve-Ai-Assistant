@@ -538,7 +538,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     voiceLang,
     updateVoiceLang,
     toggleListening,
-    speak,
+    speak: _speak,
     stopSpeaking,
     toggleAutoRead,
   } = useVoice(
@@ -814,9 +814,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )
       );
 
-      // Auto-speak response if enabled (filters out thought tags automatically)
-      if (autoRead && (finalParsed.final || fullContent)) {
-        speak(finalParsed.final || fullContent, emotionToUse);
+      // Auto-speak response ONLY if voice mode is active (never auto-speak in text chat)
+      // The autoRead flag only triggers speech in Voice Mode - text chat is always silent
+      if (false && autoRead && (finalParsed.final || fullContent)) {
+        // Intentionally disabled in text chat. Use Voice Room for TTS.
       }
 
       // Notify history drawer of new turns
@@ -911,7 +912,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Render markdown content
   const renderMessageContent = (content: string, msgId: string) => {
-    const parts = content.split(/(```[\s\S]*?```)/g);
+    // Strip <quick_options> tags — they are rendered as chips below the message bubble
+    const cleanedContent = content.replace(/<quick_options>[\s\S]*?<\/quick_options>/gi, "").trim();
+    const parts = cleanedContent.split(/(```[\s\S]*?```)/g);
 
     return parts.map((part, index) => {
       if (part.startsWith("```") && part.endsWith("```")) {
@@ -1563,6 +1566,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ) : null}
                 </div>
 
+                {/* Quick Options Chips — rendered when Steve emits <quick_options>["A","B","C"]</quick_options> */}
+                {isSteve && !msg.isStreaming && (() => {
+                  const rawContent = msg.finalContent || msg.content || "";
+                  const qMatch = rawContent.match(/<quick_options>([\s\S]*?)<\/quick_options>/i);
+                  if (!qMatch) return null;
+                  let chips: string[] = [];
+                  try {
+                    chips = JSON.parse(qMatch[1].trim());
+                  } catch {
+                    chips = qMatch[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+                  }
+                  if (!chips.length) return null;
+                  return (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {chips.map((chip, ci) => (
+                        <button
+                          key={ci}
+                          type="button"
+                          onClick={() => {
+                            setInput(chip);
+                            setTimeout(() => handleSend(chip), 50);
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-semibold font-mono bg-gradient-to-r from-cyan-950/80 to-emerald-950/80 border border-cyan-500/50 text-cyan-200 hover:border-cyan-400 hover:text-white hover:bg-cyan-900/60 transition-all cursor-pointer shadow-sm"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 {/* Dual-Brain Inference Telemetry Badge */}
                 {isSteve && !msg.isStreaming && msg.brainProvider && (
                   <div className="mt-2 flex items-center space-x-2">
@@ -1778,8 +1812,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
     </div>
 
-      {/* Live Speaking Telepresence Card with Steve's Real Lip Sync */}
-      {isSpeaking && (
+      {/* Live Speaking Telepresence Card — TEXT CHAT MODE: HIDDEN.
+          Speaking avatar ONLY shown inside Voice Room (VoiceRoomModal).
+          This block is intentionally suppressed in text chat to prevent
+          auto-TTS popup. See VoiceRoomModal for the full live avatar stage. */}
+      {false && isSpeaking && (
         <div className="fixed bottom-28 right-6 z-40 p-2 rounded-2xl bg-[#09101d]/95 border border-cyan-500/60 shadow-[0_0_30px_rgba(0,240,255,0.25)] backdrop-blur-xl animate-fade-in flex flex-col items-center">
           <div className="relative w-36 h-44 sm:w-44 sm:h-52 rounded-xl overflow-hidden border border-cyan-400/50 shadow-inner bg-[#050b14]">
             <Steve3DCanvas

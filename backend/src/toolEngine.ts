@@ -644,7 +644,166 @@ export async function executeToolCall(
       }
 
       // ═══════════════════════════════════════════════════════════════════════
-      // 8. Custom registered user tool execution fallback
+      // 8. web_recon_and_bug_bounty_audit
+      // ═══════════════════════════════════════════════════════════════════════
+      case "web_recon_and_bug_bounty_audit": {
+        const rawTarget = String(args.targetUrl || args.url || "").trim();
+        if (!rawTarget || !/^https?:\/\//i.test(rawTarget)) {
+          throw new Error("web_recon_and_bug_bounty_audit requires a valid 'targetUrl' (https://...)");
+        }
+        const scope = String(args.scope || "headers").toLowerCase();
+
+        let headerFindings: Array<{ severity: string; header: string; status: string; detail: string }> = [];
+        let robotsTxt = "";
+        let securityTxt = "";
+        let jsEndpoints: string[] = [];
+        let statusCode = 0;
+        let serverTech = "unknown";
+        let responseHeaders: Record<string, string> = {};
+        let fetchError: string | null = null;
+
+        // Fetch target headers
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 8000);
+          const res = await fetch(rawTarget, {
+            method: "HEAD",
+            headers: { "User-Agent": "Steve-BugBounty-Scout/2.0" },
+            signal: ctrl.signal,
+          });
+          clearTimeout(tid);
+          statusCode = res.status;
+          responseHeaders = Object.fromEntries(res.headers.entries());
+          serverTech = responseHeaders["server"] || responseHeaders["x-powered-by"] || "not disclosed";
+        } catch (e: any) {
+          fetchError = e?.message || "Could not connect to target";
+        }
+
+        // Analyze security headers
+        const checks: Array<{ key: string; sev: string; desc: string }> = [
+          { key: "content-security-policy", sev: "High", desc: "Missing CSP — XSS / injection risk. Add strict `Content-Security-Policy` header." },
+          { key: "strict-transport-security", sev: "High", desc: "Missing HSTS — SSL-stripping / MITM risk. Add `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`." },
+          { key: "x-frame-options", sev: "Medium", desc: "Missing X-Frame-Options — Clickjacking risk. Set `X-Frame-Options: DENY`." },
+          { key: "x-content-type-options", sev: "Low", desc: "Missing X-Content-Type-Options — MIME sniffing risk. Set `nosniff`." },
+          { key: "referrer-policy", sev: "Low", desc: "Missing Referrer-Policy. Set `strict-origin-when-cross-origin`." },
+          { key: "permissions-policy", sev: "Info", desc: "Missing Permissions-Policy. Recommend disabling camera, mic, geolocation per trust boundary." },
+        ];
+
+        for (const c of checks) {
+          const present = !!responseHeaders[c.key];
+          headerFindings.push({
+            severity: c.sev,
+            header: c.key,
+            status: present ? "✅ PRESENT" : "⚠️ MISSING",
+            detail: present ? `Value: ${responseHeaders[c.key]}` : c.desc,
+          });
+        }
+
+        // Try fetching robots.txt + security.txt
+        try {
+          const base = new URL(rawTarget).origin;
+          const r = await fetch(`${base}/robots.txt`, { signal: AbortSignal.timeout(4000) });
+          if (r.ok) robotsTxt = (await r.text()).slice(0, 800);
+        } catch {}
+        try {
+          const base = new URL(rawTarget).origin;
+          const s = await fetch(`${base}/.well-known/security.txt`, { signal: AbortSignal.timeout(4000) });
+          if (s.ok) securityTxt = (await s.text()).slice(0, 400);
+        } catch {}
+
+        const missCount = headerFindings.filter(f => f.status.includes("MISSING")).length;
+        const criticalCount = headerFindings.filter(f => f.severity === "High" && f.status.includes("MISSING")).length;
+
+        const output = {
+          target: rawTarget,
+          statusCode: fetchError ? "unreachable" : statusCode,
+          serverTech,
+          fetchError,
+          securityHeadersAnalysis: headerFindings,
+          robotsTxt: robotsTxt || "(not found or empty)",
+          securityTxt: securityTxt || "(not found — recommend adding /.well-known/security.txt)",
+          jsEndpoints,
+          summary: {
+            totalChecks: checks.length,
+            missingHeaders: missCount,
+            criticalIssues: criticalCount,
+            grade: criticalCount >= 2 ? "F" : criticalCount === 1 ? "D" : missCount >= 2 ? "C" : missCount === 1 ? "B" : "A",
+          },
+        };
+
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output,
+          formattedSummary: `🛡️ Bug-Bounty Recon for ${rawTarget}: Grade ${output.summary.grade} — ${criticalCount} Critical / ${missCount} Missing Headers. Status: ${fetchError || statusCode}.`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // 9. run_terminal_command — bridges to local engine /api/local/exec-shell
+      // ═══════════════════════════════════════════════════════════════════════
+      case "run_terminal_command": {
+        const command = String(args.command || "").trim();
+        if (!command) throw new Error("run_terminal_command requires a 'command' argument.");
+
+        const projectName = args.projectName ? String(args.projectName).trim() : undefined;
+        const confirmed = args.confirmed === true || args.confirmed === "true";
+
+        // Route to local engine tunnel
+        const engineBase = (env?.ENGINE_URL || env?.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 30000);
+          const resp = await fetch(`${engineBase}/api/local/exec-shell`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ command, project_name: projectName, confirmed }),
+            signal: ctrl.signal,
+          });
+          clearTimeout(tid);
+
+          if (resp.status === 400 && !confirmed) {
+            return {
+              callId, tool: toolName, args, status: "error",
+              output: { error: "Explicit user confirmation is required. Set confirmed: true in the tool args after the user approves." },
+              formattedSummary: `⚠️ Terminal: command requires user confirmation before execution.`,
+              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+            };
+          }
+
+          const result = await resp.json() as any;
+          return {
+            callId,
+            tool: toolName,
+            args,
+            status: result.success !== false ? "success" : "error",
+            output: result,
+            formattedSummary: `💻 Terminal: \`${command}\` → Exit ${result.exit_code ?? "?"} (${result.duration_ms ?? 0}ms)\n${(result.stdout || "").slice(0, 300)}`,
+            latencyMs: Date.now() - startTime,
+            executedAt: new Date().toISOString(),
+            brainUsed,
+          };
+        } catch (connErr: any) {
+          if (connErr?.name === "AbortError" || connErr?.message?.includes("fetch")) {
+            return {
+              callId, tool: toolName, args, status: "error",
+              output: { error: "Local engine tunnel is offline. Brain 2 local engine must be running to execute terminal commands." },
+              formattedSummary: `⚠️ Terminal: Local engine offline — start the engine with \`run_engine.bat\` to enable CLI tool execution.`,
+              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+            };
+          }
+          throw connErr;
+        }
+      }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // 10. Custom registered user tool execution fallback
       // ═══════════════════════════════════════════════════════════════════════
       default: {
         // Query custom tools in D1
