@@ -49,6 +49,7 @@ export type StreamEvent =
   | { type: "thought"; content: string; step?: number }
   | { type: "tool_call"; tool: string; args: Record<string, unknown>; step?: number }
   | { type: "tool_result"; tool: string; result: unknown; success?: boolean; step?: number }
+  | { type: "brain_status"; mode?: string; activeBrain?: string; provider?: string; models?: string[]; phase?: string }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
   | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; brainProvider?: string }
@@ -712,24 +713,8 @@ export const api = {
     const startTime = Date.now();
     window.dispatchEvent(new CustomEvent("steve:stream-start"));
 
-    // Direct Browser-to-Localhost Bridge:
-    // If Brain 2 is online on laptop (127.0.0.1:8000), let the browser query Brain 2 direct
-    // in parallel/ahead of cloud synthesis so Cloudflare Worker edge can synthesize both minds!
-    let brain2DirectResponse = options.brain2DirectResponse;
-    if (!brain2DirectResponse) {
-      try {
-        const localCheck = await this.checkLocalhostDirect();
-        if (localCheck.online) {
-          const direct = await Promise.race([
-            this.queryBrain2Direct(messages, options.systemOverride, options.temperature, options.maxTokens),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-          ]);
-          if (direct?.reply) {
-            brain2DirectResponse = direct.reply;
-          }
-        }
-      } catch {}
-    }
+    // Direct stream to backend orchestrator (zero delay)
+    const brain2DirectResponse = options.brain2DirectResponse;
 
     const token = this.getToken();
 
@@ -1219,9 +1204,50 @@ export const api = {
   },
 
   async getLiveBrainStatus(): Promise<LiveBrainStatusResponse> {
-    return this.request<LiveBrainStatusResponse>("/api/brain/live-status", {
+    return this.request<any>("/api/health/brains", {
       method: "GET",
+    }).then((res: any): LiveBrainStatusResponse => {
+      // Map to LiveBrainStatusResponse format
+      return {
+        mode: res.mode,
+        primaryBrain: {
+          name: res.brain1?.name || "Qwythos-9B-Claude-Mythos-5-1M",
+          url: res.brain1?.url || "",
+          online: Boolean(res.brain1?.online),
+          latencyMs: res.brain1?.latencyMs,
+          state: (res.brain1?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
+          error: res.brain1?.error,
+        },
+        secondaryBrain: {
+          name: res.brain2?.name || "Gemma-4-12b-it",
+          url: res.brain2?.url || "",
+          online: Boolean(res.brain2?.online),
+          latencyMs: res.brain2?.latencyMs,
+          state: (res.brain2?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
+          error: res.brain2?.error,
+        },
+        activeRoutingMode: (res.mode === "dual" ? "DUAL_BRAIN_COOPERATIVE"
+          : res.mode === "brain1_only" ? "PRIMARY_COLAB_ACTIVE"
+          : res.mode === "brain2_only" ? "SECONDARY_LOCAL_ACTIVE"
+          : "CLOUD_FALLBACK") as "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK",
+        lastChecked: res.lastChecked || Date.now(),
+        timestamp: res.timestamp || new Date().toISOString(),
+      };
+    }).catch(async () => {
+      // Fallback to /api/brain/live-status
+      return this.request<LiveBrainStatusResponse>("/api/brain/live-status", {
+        method: "GET",
+      });
     });
+  },
+
+  async getBrainTopology(): Promise<{
+    mode: "dual" | "brain1_only" | "brain2_only" | "offline";
+    brain1: { name: string; model: string; url: string; online: boolean; latencyMs: number };
+    brain2: { name: string; model: string; url: string; online: boolean; latencyMs: number };
+    lastChecked: number;
+  }> {
+    return this.request("/api/health/brains", { method: "GET" });
   },
 
   async generateApp(prompt: string, framework = "pwa", projectName?: string, sessionId?: string): Promise<GenerateAppResponse> {
@@ -1467,6 +1493,8 @@ export interface LiveBrainStatusResponse {
     error?: string;
   };
   activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK";
+  mode?: "dual" | "brain1_only" | "brain2_only" | "offline";
+  lastChecked?: number;
   timestamp: string;
 }
 

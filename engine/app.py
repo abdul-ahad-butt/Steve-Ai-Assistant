@@ -628,7 +628,7 @@ def root():
     }
 
 @app.get("/health")
-def health_check():
+async def health_check():
     uptime = time.time() - START_TIME
     return {
         "status": "healthy",
@@ -640,7 +640,7 @@ def health_check():
     }
 
 @app.get("/v1/models")
-def list_models():
+async def list_models():
     return {
         "object": "list",
         "data": [
@@ -654,7 +654,7 @@ def list_models():
     }
 
 @app.get("/api/engine/health")
-def api_engine_health():
+async def api_engine_health():
     uptime = time.time() - START_TIME
     vault_entries = len(load_knowledge_vault())
     return {

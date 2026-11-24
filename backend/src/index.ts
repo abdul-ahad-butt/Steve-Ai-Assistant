@@ -57,6 +57,7 @@ import {
 } from "./drive_vault";
 import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
 import { executeToolCall, ToolExecutionResult, SteveCustomTool } from "./toolEngine";
+import { getBrainTopology, orchestrateChat, orchestrateChatStream, BrainTopology } from "./brainOrchestrator";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -2041,46 +2042,53 @@ app.post("/api/telegram/webhook", async (c) => {
   }
 });
 
-// GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober
-app.get("/api/brain/live-status", async (c) => {
-  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
+// GET /api/health/brains - Real-Time Autonomous Dual-Brain Topology Prober
+app.get("/api/health/brains", async (c) => {
+  const topology = await getBrainTopology(c.env);
+  return c.json({
+    mode: topology.mode,
+    brain1: topology.brain1,
+    brain2: topology.brain2,
+    lastChecked: topology.lastChecked,
+    timestamp: new Date().toISOString(),
+  });
+});
 
-  // Active parallel probe with 2000ms timeout
-  const [colabHealth, localHealth] = await Promise.all([
-    pingBrainHealth(colabUrl, 2000),
-    pingBrainHealth(engineUrl, 2000),
-  ]);
+// GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober (Backwards Compatible)
+app.get("/api/brain/live-status", async (c) => {
+  const topology = await getBrainTopology(c.env);
 
   let activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK" = "CLOUD_FALLBACK";
-
-  if (colabHealth.online && localHealth.online) {
+  if (topology.mode === "dual") {
     activeRoutingMode = "DUAL_BRAIN_COOPERATIVE";
-  } else if (colabHealth.online) {
+  } else if (topology.mode === "brain1_only") {
     activeRoutingMode = "PRIMARY_COLAB_ACTIVE";
-  } else if (localHealth.online) {
+  } else if (topology.mode === "brain2_only") {
     activeRoutingMode = "SECONDARY_LOCAL_ACTIVE";
   } else {
     activeRoutingMode = "CLOUD_FALLBACK";
   }
 
   return c.json({
+    mode: topology.mode,
     primaryBrain: {
-      name: "Qwythos-9B-Claude-Mythos-5-1M",
-      url: colabUrl,
-      online: colabHealth.online,
-      latencyMs: colabHealth.latencyMs,
-      state: colabHealth.online ? "ONLINE" : "OFFLINE",
-      error: colabHealth.error,
+      name: topology.brain1.name,
+      url: topology.brain1.url,
+      online: topology.brain1.online,
+      latencyMs: topology.brain1.latencyMs,
+      state: topology.brain1.online ? "ONLINE" : "OFFLINE",
+      error: topology.brain1.error,
     },
     secondaryBrain: {
-      name: "Gemma-4-12b-it 17GB Core",
-      url: engineUrl,
-      online: localHealth.online,
-      latencyMs: localHealth.latencyMs,
-      state: localHealth.online ? "ONLINE" : "OFFLINE",
-      error: localHealth.error,
+      name: topology.brain2.name,
+      url: topology.brain2.url,
+      online: topology.brain2.online,
+      latencyMs: topology.brain2.latencyMs,
+      state: topology.brain2.online ? "ONLINE" : "OFFLINE",
+      error: topology.brain2.error,
     },
     activeRoutingMode,
+    lastChecked: topology.lastChecked,
     timestamp: new Date().toISOString(),
   });
 });

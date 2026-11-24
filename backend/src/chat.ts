@@ -28,6 +28,7 @@ import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } f
 import { syncSkillToDrive } from "./drive_vault";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt, analyzeUserIntent } from "./skillsRegistry";
 import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
+import { orchestrateChat, orchestrateChatStream, getBrainTopology } from "./brainOrchestrator";
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
 You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder, executive technical partner, and protégé.
@@ -805,164 +806,14 @@ export async function askSteveDualBrain(
   env?: EdgeEnv,
   isDeepMode = false
 ): Promise<DualBrainResult> {
-  const startTime = Date.now();
-  const cleanEngineUrl = (engineUrl || "").replace(/\/+$/, "");
-  const cleanColabUrl = (colabUrl || "").replace(/\/+$/, "");
-
-  // Fast health checks (2000ms timeout)
-  const [colabHealth, localHealth] = await Promise.all([
-    pingBrainHealth(cleanColabUrl, HEALTH_CHECK_TIMEOUT_MS),
-    pingBrainHealth(cleanEngineUrl, HEALTH_CHECK_TIMEOUT_MS),
-  ]);
-
-  const colabOnline = colabHealth.online;
-  const localOnline = localHealth.online || Boolean(options.brain2DirectResponse);
-
-  const finalizeResult = async (
-    rawText: string,
-    modelName: string,
-    brainProvider: "dual-consensus:qwythos9b+gemma4" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "cloud-fallback:workers-ai" | "cloud-fallback:static",
-    modelsUsed: string[]
-  ): Promise<DualBrainResult> => {
-    const toolRun = await runAutonomousToolLoop(rawText, env, (env as any)?.DB, modelName);
-    return {
-      text: toolRun.finalText,
-      latencyMs: Date.now() - startTime,
-      model: modelName,
-      brainProvider,
-      modelsUsed,
-      toolExecutions: toolRun.toolExecutions,
-    };
-  };
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // MODE 1: DUAL-BRAIN COOPERATIVE MODE (BOTH BRAINS ONLINE)
-  // Step 1: Brain 2 (Gemma-12B) refines technical context/skills & secondary analysis
-  // Step 2: Brain 1 (Qwythos-9B-Claude-Mythos) synthesizes both minds' work
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (colabOnline && localOnline) {
-    // Step 1: Brain 2 secondary refinement
-    let brain2Text: string | null = options.brain2DirectResponse?.trim() || null;
-    if (!brain2Text && localHealth.online) {
-      try {
-        brain2Text = await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
-      } catch (err: any) {
-        console.warn("[DUAL-BRAIN] Brain 2 secondary step notice:", err?.message);
-      }
-    }
-
-    // Step 2: Brain 1 master synthesis
-    if (brain2Text) {
-      const synthPrompt = `${systemPrompt}\n\n[SECONDARY BRAIN 2 (Gemma-4-12B) TECHNICAL ANALYSIS & REFINED CONTEXT]:\n${brain2Text}\n\n[SYNTHESIS INSTRUCTION]: As Brain 1 (Qwythos-9B-Claude-Mythos Master Mind), integrate Brain 2's technical analysis and provide the final, authoritative, executive-grade Steve response.`;
-      try {
-        const colabText = await queryColabQwythos(cleanColabUrl, messages, options, synthPrompt);
-        if (colabText) {
-          const colabThoughtMatch = colabText.match(/<thought>([\s\S]*?)<\/thought>/i);
-          const colabCleanReply = colabText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
-
-          const localThoughtMatch = brain2Text.match(/<thought>([\s\S]*?)<\/thought>/i);
-          const localCleanReply = brain2Text.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
-
-          const brain1Reasoning = colabThoughtMatch ? colabThoughtMatch[1].trim() : "Frontier architectural reasoning, code structuring & strategic synthesis complete.";
-          const brain2Verification = localThoughtMatch ? localThoughtMatch[1].trim() : `Skill blueprint rules applied, local workspace invariants & tooling validation confirmed (${localCleanReply.slice(0, 140).replace(/\n/g, ' ')}...).`;
-
-          const collaborationLog = `<thought>\n[Dual-Brain Cooperative Execution: Brain 2 Secondary Refinement -> Brain 1 Primary Synthesis]\n⚙️ Brain 2 (Gemma-4-12B) [Technical Context & Skill Refinement]: ${brain2Verification}\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Master Architect & Synthesis]: ${brain1Reasoning}\n⚡ Dual-Brain Consensus: Synthesized unified pro-level Steve response in ${Date.now() - startTime}ms.\n</thought>\n\n`;
-
-          return await finalizeResult(
-            `${collaborationLog}${colabCleanReply || localCleanReply}`,
-            "🧠 Dual-Brain: Qwythos-9B + Gemma-12B",
-            "dual-consensus:qwythos9b+gemma4",
-            ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"]
-          );
-        }
-      } catch (colabErr: any) {
-        console.warn("[DUAL-BRAIN] Brain 1 synthesis notice, falling back to Brain 2:", colabErr?.message);
-        // If Brain 1 fails, fall back to Brain 2 directly
-        return await finalizeResult(
-          brain2Text.includes("<thought>") ? brain2Text : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n${brain2Text}`,
-          "🧠 Brain 2: Gemma-4-12B",
-          "local:gemma-4-12b",
-          ["Gemma-4-12b-it"]
-        );
-      }
-    } else {
-      // Brain 2 wasn't available, run Brain 1 directly
-      try {
-        const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
-        if (colabText) {
-          return await finalizeResult(
-            colabText.includes("<thought>") ? colabText : `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n${colabText}`,
-            "🧠 Brain 1: Qwythos-9B-Mythos",
-            "colab:qwythos-9b-claude-mythos",
-            ["Qwythos-9B-Claude-Mythos-5-1M"]
-          );
-        }
-      } catch {}
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // MODE 2: PRIMARY BRAIN (COLAB QWYTHOS-9B) ONLINE, LOCAL PC OFFLINE
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (colabOnline) {
-    try {
-      const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
-      if (colabText) {
-        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 1 Online]\n🧠 Brain 1 (Qwythos-9B-Claude-Mythos) [Autonomous Master & Skill Synthesis]: Synthesized specialized domain skill blueprint and generated full architectural response independently.\n</thought>\n\n`;
-        return await finalizeResult(
-          colabText.includes("<thought>") ? colabText : `${thoughtLog}${colabText}`,
-          "🧠 Brain 1: Qwythos-9B-Mythos",
-          "colab:qwythos-9b-claude-mythos",
-          ["Qwythos-9B-Claude-Mythos-5-1M"]
-        );
-      }
-    } catch (e: any) {
-      console.warn("[DUAL-BRAIN] Colab primary attempt notice:", e.message);
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // MODE 3: SECONDARY BRAIN (LOCAL GEMMA-4-12B) ONLINE, COLAB OFFLINE
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (localOnline) {
-    try {
-      const localText = options.brain2DirectResponse?.trim() || await queryLocalGemma(cleanEngineUrl, messages, options, systemPrompt);
-      if (localText) {
-        const thoughtLog = `<thought>\n[Autonomous Single-Brain Master Mode — Brain 2 Online]\n⚙️ Brain 2 (Gemma-4-12B) [Autonomous Local Core & Tool Executor]: Executed local domain synthesis and tooling validation independently.\n</thought>\n\n`;
-        return await finalizeResult(
-          localText.includes("<thought>") ? localText : `${thoughtLog}${localText}`,
-          "🧠 Brain 2: Gemma-4-12B",
-          "local:gemma-4-12b",
-          ["Gemma-4-12b-it"]
-        );
-      }
-    } catch (e: any) {
-      console.warn("[DUAL-BRAIN] Local engine attempt notice:", e.message);
-    }
-  }
-
-  // If health check was a cold probe but Colab URL is present, attempt Colab inference directly
-  if (cleanColabUrl && isColabReachable(cleanColabUrl)) {
-    try {
-      const colabText = await queryColabQwythos(cleanColabUrl, messages, options, systemPrompt);
-      if (colabText) {
-        return await finalizeResult(
-          colabText,
-          "🧠 Qwythos-9B-Claude-Mythos-5-1M (Colab GPU)",
-          "colab:qwythos-9b-claude-mythos",
-          ["Qwythos-9B-Claude-Mythos-5-1M"]
-        );
-      }
-    } catch {}
-  }
-
-  // Both Brains Offline
+  const orchestrated = await orchestrateChat({ ...options, messages, systemOverride: systemPrompt }, env, systemPrompt);
   return {
-    text: "",
-    latencyMs: Date.now() - startTime,
-    model: "unavailable",
-    brainProvider: "cloud-fallback:static",
-    modelsUsed: [],
+    text: orchestrated.text,
+    latencyMs: orchestrated.latencyMs,
+    model: orchestrated.model,
+    brainProvider: orchestrated.brainProvider as any,
+    modelsUsed: orchestrated.modelsUsed,
+    toolExecutions: orchestrated.toolExecutions,
   };
 }
 
@@ -1481,272 +1332,37 @@ function generateMultilingualFallback(latestUserMsg: string, requestedLang = "au
 }
 
 /**
- * Non-streaming chat handler with live LLM generation and D1 grounding.
+ * Universal Dual-Brain & Single-Brain Chat Handler with zero-latency failover.
+ * Routes through brainOrchestrator.ts.
  */
 export async function askSteve(
   engineUrl: string,
   options: SteveChatOptions,
   env?: EdgeEnv
-): Promise<{ text: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }; model?: string }> {
-  const startTime = Date.now();
-  const requestedLang = options.language || "auto";
-  const languageDirective = buildLanguageDirective(requestedLang);
-  const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
-  const turnLanguageLock = detectTurnLanguageLock(latestUserMsg, requestedLang);
-  const autonomousContext = await resolveAutonomousContext(latestUserMsg);
-  const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
-
-  const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const rawBase = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
-  const effectiveSystemPrompt = buildMasterSystemPrompt(BUILTIN_SKILLS, latestUserMsg, rawBase);
-
-  let lastUserIdx = -1;
-  for (let i = options.messages.length - 1; i >= 0; i--) {
-    if (options.messages[i].role === "user") {
-      lastUserIdx = i;
-      break;
-    }
-  }
-
-  const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
-  for (let i = 0; i < options.messages.length; i++) {
-    const msg = options.messages[i];
-    if (msg.role !== "system") {
-      if (i === lastUserIdx) {
-        finalMessages.push({
-          ...msg,
-          content: `${msg.content}\n\n[${turnLanguageLock}]`,
-        });
-      } else {
-        finalMessages.push(msg);
-      }
-    }
-  }
-
-  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-
-  // Detect deep reasoning mode (project building, architecture, complex code)
-  const isDeepMode = /\b(build|create|scaffold|architect|design|implement|generate|make|develop|create an app|build an app|full.?stack|project|system design|api|database|schema|deploy|docker|kubernetes|microservice)\b/i.test(latestUserMsg);
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // DUAL-BRAIN PRIORITY (Phase 2 & 3): When local engine and/or Colab are reachable
-  // ═══════════════════════════════════════════════════════════════════════════
-  const colabUrl = (env?.COLAB_QWYTHOS_API_URL || "").trim();
-  const localEngineUrl = (engineUrl || "").replace(/\/+$/, "");
-  const localOnline = isEngineReachable(localEngineUrl) || Boolean(options.brain2DirectResponse);
-  const colabOnline = isColabReachable(colabUrl);
-
-  if (localOnline || colabOnline) {
-    const dualResult = await askSteveDualBrain(
-      localEngineUrl,
-      colabUrl,
-      finalMessages.filter((m) => m.role !== "system"),
-      options,
-      effectiveSystemPrompt,
-      env,
-      isDeepMode
-    );
-    if (dualResult.text) {
-      return {
-        text: dualResult.text,
-        latencyMs: dualResult.latencyMs,
-        model: dualResult.model,
-        usage: dualResult.usage,
-        // Carry brain telemetry through for the response header
-        ...(dualResult as any),
-      };
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CLOUD FALLBACK CHAIN (when both local PC and Colab are offline)
-  // Mentor models (Gemini, Claude, OpenAI) are strictly banned from user chat!
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // Priority 1: Cloudflare Workers AI Fast Core (@cf/meta/llama-3.3-70b-instruct-fp8-fast / @cf/meta/llama-3.1-8b-instruct)
-  if (env?.AI) {
-    const edgeModels = [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "@cf/meta/llama-3.1-8b-instruct",
-      "@cf/google/gemma-3-12b-it",
-    ];
-    for (const mId of edgeModels) {
-      try {
-        const aiResponse = await env.AI.run(mId, {
-          messages: finalMessages,
-          max_tokens: options.maxTokens ?? 2048,
-        });
-        const text = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "");
-        if (text && text.trim()) {
-          return {
-            text: text.trim(),
-            latencyMs: Date.now() - startTime,
-            model: `Cloudflare Workers AI (${mId})`,
-            brainProvider: "cloud-fallback:workers-ai",
-            modelsUsed: [mId],
-          } as any;
-        }
-      } catch (aiErr) {
-        console.warn(`[WORKERS-AI] ${mId} failed:`, aiErr);
-      }
-    }
-  }
-
-  // Priority 2: Dynamic Multilingual Fallback
-  const fallback = generateMultilingualFallback(latestUserMsg, requestedLang);
+): Promise<{ text: string; reply?: string; latencyMs: number; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number }; model?: string; brainProvider?: string; toolExecutions?: any[] }> {
+  const result = await orchestrateChat(options, env, options.systemOverride);
   return {
-    text: fallback,
-    latencyMs: Date.now() - startTime,
-    model: "Steve Edge Fallback Core",
-    brainProvider: "cloud-fallback:static",
-    modelsUsed: [],
-  } as any;
+    text: result.text,
+    reply: result.reply,
+    latencyMs: result.latencyMs,
+    model: result.model,
+    brainProvider: result.brainProvider,
+    toolExecutions: result.toolExecutions,
+    usage: result.usage,
+    ...((result as any) || {}),
+  };
 }
 
 /**
- * Proxy or Edge SSE stream with live LLM generation and transparent diagnostics.
+ * Universal Real-Time SSE Token Stream with zero-latency failover.
+ * Routes directly through brainOrchestrator.ts for live token streaming.
  */
 export async function askSteveStream(
   engineUrl: string,
   options: SteveChatOptions,
   env?: EdgeEnv
 ): Promise<Response> {
-  const requestedLang = options.language || "auto";
-  const languageDirective = buildLanguageDirective(requestedLang);
-  const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
-  const turnLanguageLock = detectTurnLanguageLock(latestUserMsg, requestedLang);
-  const autonomousContext = await resolveAutonomousContext(latestUserMsg);
-  const skillBlueprint = await resolveSkillBlueprint(latestUserMsg, env);
-
-  const basePrompt = options.systemOverride?.trim() || STEVE_CORE_DIRECTIVE;
-  const rawBase = `${turnLanguageLock}\n\n${languageDirective}\n\n${basePrompt}${autonomousContext}${skillBlueprint}`;
-  const effectiveSystemPrompt = buildMasterSystemPrompt(BUILTIN_SKILLS, latestUserMsg, rawBase);
-
-  let lastUserIdx = -1;
-  for (let i = options.messages.length - 1; i >= 0; i--) {
-    if (options.messages[i].role === "user") {
-      lastUserIdx = i;
-      break;
-    }
-  }
-
-  const finalMessages: ChatMessage[] = [{ role: "system", content: effectiveSystemPrompt }];
-  for (let i = 0; i < options.messages.length; i++) {
-    const msg = options.messages[i];
-    if (msg.role !== "system") {
-      if (i === lastUserIdx) {
-        finalMessages.push({
-          ...msg,
-          content: `${msg.content}\n\n[${turnLanguageLock}]`,
-        });
-      } else {
-        finalMessages.push(msg);
-      }
-    }
-  }
-
-  const geminiKey = (options.geminiKey || env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY || "").trim();
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // DUAL-BRAIN PRIORITY (Streaming path): Try local/Colab first, convert to SSE
-  // ═══════════════════════════════════════════════════════════════════════════
-  const colabUrlStream = (env?.COLAB_QWYTHOS_API_URL || "").trim();
-  const localEngineUrlStream = (engineUrl || "").replace(/\/+$/, "");
-  const isDeepModeStream = /\b(build|create|scaffold|architect|design|implement|generate|make|develop|create an app|build an app|full.?stack|project|system design|api|database|schema|deploy|docker|kubernetes|microservice)\b/i.test(
-    options.messages.filter((m) => m.role === "user").pop()?.content || ""
-  );
-
-  if (isEngineReachable(localEngineUrlStream) || isColabReachable(colabUrlStream) || Boolean(options.brain2DirectResponse)) {
-    try {
-      const dualResultStream = await askSteveDualBrain(
-        localEngineUrlStream,
-        colabUrlStream,
-        finalMessages.filter((m) => m.role !== "system"),
-        options,
-        effectiveSystemPrompt,
-        env,
-        isDeepModeStream
-      );
-      if (dualResultStream.text) {
-        // Convert collected text to SSE stream
-        const enc = new TextEncoder();
-        const sseBody = new ReadableStream({
-          start(controller) {
-            const fullText = dualResultStream.text;
-            const thoughtMatch = fullText.match(/<thought>([\s\S]*?)<\/thought>/i);
-            const thoughtContent = thoughtMatch ? thoughtMatch[1].trim() : null;
-            const cleanContent = fullText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
-
-            if (thoughtContent) {
-              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: "thought", content: thoughtContent })}\n\n`));
-            }
-
-            controller.enqueue(enc.encode(`data: ${JSON.stringify({
-              type: "recalled_context",
-              brainProvider: dualResultStream.brainProvider,
-            })}\n\n`));
-
-            controller.enqueue(enc.encode(`data: ${JSON.stringify({
-              choices: [{ delta: { content: cleanContent || fullText }, finish_reason: null }],
-            })}\n\n`));
-
-            controller.enqueue(enc.encode(`data: [DONE]\n\n`));
-            controller.close();
-          },
-        });
-        return new Response(sseBody, {
-          headers: {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "Access-Control-Allow-Origin": "*",
-            "X-Brain-Provider": dualResultStream.brainProvider || "dual-brain",
-          },
-        });
-      }
-    } catch (dualStreamErr) {
-      console.warn("[DUAL-BRAIN-STREAM] Dual-brain stream attempt failed:", dualStreamErr);
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CLOUD FALLBACK STREAM CHAIN (when both local PC and Colab are offline)
-  // Mentor models (Gemini, Claude, OpenAI) are strictly banned from user chat!
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  // Priority 1: Cloudflare Workers AI Fast Stream (@cf/meta/llama-3.3-70b-instruct-fp8-fast / 8b)
-  if (env?.AI) {
-    for (const mId of [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "@cf/meta/llama-3.1-8b-instruct",
-      "@cf/google/gemma-3-12b-it",
-    ]) {
-      try {
-        const stream = await env.AI.run(mId, {
-          messages: finalMessages,
-          stream: true,
-          max_tokens: options.maxTokens ?? 2048,
-        });
-
-        return new Response(stream, {
-          headers: {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Private-Network": "true",
-            "X-Brain-Provider": "cloud-fallback:workers-ai",
-          },
-        });
-      } catch (streamErr) {
-        console.warn(`[WORKERS-AI-STREAM] ${mId} failed:`, streamErr);
-      }
-    }
-  }
-
-  // Priority 2: Dynamic Multilingual Fallback Stream
-  const fallback = generateMultilingualFallback(latestUserMsg, requestedLang);
-  return createTextSSEResponse(fallback);
+  return orchestrateChatStream(options, env, options.systemOverride);
 }
 
 /**
