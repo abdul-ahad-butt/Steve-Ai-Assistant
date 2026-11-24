@@ -452,6 +452,18 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
               answered = true;
             }
+            if (transcribeRes.toolExecutions) {
+              const builderTool = transcribeRes.toolExecutions.find((t: any) => t.tool === "send_to_app_builder" && t.output?.files);
+              if (builderTool) {
+                window.dispatchEvent(new CustomEvent("steve:load-app-builder-project", {
+                  detail: {
+                    files: builderTool.output.files,
+                    name: builderTool.output.projectName,
+                    projectId: builderTool.output.projectId,
+                  }
+                }));
+              }
+            }
           }
         } catch {
           // Handled gracefully without console noise
@@ -493,6 +505,18 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             answered = true;
             if (response.brainProvider) {
               setLastBrainProvider(response.brainProvider);
+            }
+            if (response.toolExecutions) {
+              const builderTool = response.toolExecutions.find((t: any) => t.tool === "send_to_app_builder" && t.output?.files);
+              if (builderTool) {
+                window.dispatchEvent(new CustomEvent("steve:load-app-builder-project", {
+                  detail: {
+                    files: builderTool.output.files,
+                    name: builderTool.output.projectName,
+                    projectId: builderTool.output.projectId,
+                  }
+                }));
+              }
             }
           }
         } catch (chatErr) {

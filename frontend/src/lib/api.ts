@@ -16,6 +16,9 @@ export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
   image?: string; // Optional base64 snapshot
+  toolExecutions?: ToolExecutionItem[];
+  model?: string;
+  latencyMs?: number;
 }
 
 export interface ToolActivityItem {
@@ -76,6 +79,7 @@ export interface SteveSkillItem {
   promptPayload: string;
   isEnabled: boolean;
   isBuiltin: boolean;
+  source?: "core" | "self" | "mentor" | "custom";
   tags: string[];
 }
 
@@ -582,7 +586,7 @@ export const api = {
     audioBase64: string,
     mimeType = "audio/webm",
     language = "auto"
-  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean }> {
+  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean; toolExecutions?: ToolExecutionItem[] }> {
     try {
       const keys = getActiveApiKeys();
       const geminiKey = keys.gemini;
@@ -596,7 +600,7 @@ export const api = {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      return await this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean }>("/api/voice/transcribe", {
+      return await this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean; toolExecutions?: ToolExecutionItem[] }>("/api/voice/transcribe", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -948,6 +952,17 @@ export const api = {
   async deleteSkill(id: string): Promise<{ success: boolean }> {
     return this.request<{ success: boolean }>(`/api/skills/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    });
+  },
+
+  async mentorUpgradeSkill(topic: string, mentor?: string): Promise<{ success: boolean; skill: SteveSkillItem; providerUsed?: string }> {
+    const keys = this.getMentorKeys();
+    return this.request<{ success: boolean; skill: SteveSkillItem; providerUsed?: string }>("/api/skills/mentor-upgrade", {
+      method: "POST",
+      headers: {
+        "x-mentor-keys": JSON.stringify(keys),
+      },
+      body: JSON.stringify({ topic, mentor: mentor || "gemini", mentorKeys: keys }),
     });
   },
 

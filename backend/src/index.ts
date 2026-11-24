@@ -835,6 +835,10 @@ export async function ensureDatabaseSchema(db: any) {
       VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)
     `).bind(DEFAULT_DRIVE_VAULT_URL).run().catch(() => {});
 
+    // Migration columns for autonomous skills & tool execution history
+    await db.prepare("ALTER TABLE steve_skills ADD COLUMN source TEXT DEFAULT 'custom'").run().catch(() => {});
+    await db.prepare("ALTER TABLE chat_messages ADD COLUMN tool_executions_json TEXT DEFAULT '[]'").run().catch(() => {});
+
     isSchemaInitialized = true;
   } catch (err: any) {
     console.warn("[D1-SCHEMA] Schema initialization note:", err.message);
@@ -890,14 +894,104 @@ app.get("/api/sessions/:id", optionalAuth, async (c) => {
       }
     }
 
+    const parsedMessages = (msgs?.results || []).map((m: any) => {
+      let toolExecutions: any[] = [];
+      if (m.tool_executions_json) {
+        try { toolExecutions = JSON.parse(m.tool_executions_json); } catch {}
+      }
+      return {
+        ...m,
+        toolExecutions,
+      };
+    });
+
     return c.json({
       session,
-      messages: msgs?.results || [],
+      messages: parsedMessages,
       activeProject: project,
     });
   } catch (err: any) {
     return c.json({ error: "Failed to load session", details: err.message }, 500);
   }
+});
+
+// GET /api/history - Direct alias for /api/sessions (Real-Time History Sync)
+app.get("/api/history", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ sessions: [] });
+  await ensureDatabaseSchema(db);
+
+  try {
+    const res: any = await db.prepare(`
+      SELECT s.id, s.title, s.active_project_id, s.created_at, s.updated_at,
+             COUNT(m.id) as message_count,
+             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC LIMIT 1) as last_message
+      FROM chat_sessions s
+      LEFT JOIN chat_messages m ON s.id = m.session_id
+      GROUP BY s.id
+      ORDER BY s.updated_at DESC
+      LIMIT 100
+    `).all();
+
+    return c.json({ sessions: res?.results || [] });
+  } catch (err: any) {
+    return c.json({ error: "Failed to list sessions", details: err.message }, 500);
+  }
+});
+
+// GET /api/history/:id - Direct alias for /api/sessions/:id
+app.get("/api/history/:id", optionalAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const session: any = await db.prepare("SELECT * FROM chat_sessions WHERE id = ? LIMIT 1").bind(sessionId).first();
+    if (!session) return c.json({ error: "Session not found" }, 404);
+
+    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").bind(sessionId).all();
+
+    let project: any = null;
+    if (session.active_project_id) {
+      project = await db.prepare("SELECT * FROM saved_projects WHERE id = ? LIMIT 1").bind(session.active_project_id).first();
+      if (project && project.files_json) {
+        try { project.files = JSON.parse(project.files_json); } catch {}
+      }
+    }
+
+    const parsedMessages = (msgs?.results || []).map((m: any) => {
+      let toolExecutions: any[] = [];
+      if (m.tool_executions_json) {
+        try { toolExecutions = JSON.parse(m.tool_executions_json); } catch {}
+      }
+      return {
+        ...m,
+        toolExecutions,
+      };
+    });
+
+    return c.json({
+      session,
+      messages: parsedMessages,
+      activeProject: project,
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to load session", details: err.message }, 500);
+  }
+});
+
+// DELETE /api/history/:id - Direct alias for deleting session
+app.delete("/api/history/:id", optionalAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (db) {
+    try {
+      await db.prepare("DELETE FROM chat_messages WHERE session_id = ?").bind(sessionId).run();
+      await db.prepare("DELETE FROM chat_sessions WHERE id = ?").bind(sessionId).run();
+    } catch {}
+  }
+  return c.json({ success: true, id: sessionId });
 });
 
 // POST /api/sessions - Create or update a session
@@ -1099,14 +1193,15 @@ app.get("/api/skills", optionalAuth, async (c) => {
         promptPayload: r.prompt_payload,
         isEnabled: Boolean(r.is_enabled),
         isBuiltin: Boolean(r.is_builtin),
-        tags: [r.category, "Custom"],
+        source: r.source || "custom",
+        tags: [r.category, r.source === "mentor" ? "Mentor-Upgraded" : r.source === "self" ? "Self-Learned" : "Custom"],
       }));
     } catch {}
   }
 
   // Combine builtin skills with custom skills
   const allSkills = [
-    ...BUILTIN_SKILLS,
+    ...BUILTIN_SKILLS.map(s => ({ ...s, source: "core" as const })),
     ...customSkills,
   ];
 
@@ -1181,6 +1276,132 @@ app.delete("/api/skills/:id", optionalAuth, async (c) => {
   }
 });
 
+// POST /api/skills/mentor-upgrade - Mentor-Assisted Skill Evolution (Strictly Isolated to Offline Upgrading)
+app.post("/api/skills/mentor-upgrade", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const topic = String(body.topic || "Full-Stack Cybersecurity & Cloud Architecture").trim();
+
+    // Call Mentor model strictly for offline skill synthesis (never answers live user chat)
+    let mentorApiKey = c.env.GEMINI_API_KEY || c.env.GOOGLE_API_KEY || "";
+    let providerUsed = "Gemini Flash Mentor";
+    let rawJson = "";
+
+    const mentorPrompt = `You are Steve AI's Master Mentor Model. Steve's active dual brains (Brain 1: Qwythos-9B, Brain 2: Gemma-12B) require a production-grade, authoritative skill module on the topic: "${topic}".
+Analyze skill gaps, best practices, security invariants, and edge cases. Produce a high-density technical and cybersecurity playbook.
+Format your response as strict raw JSON only (no markdown, no quotes around json) with this exact schema:
+{
+  "name": "Concise Human-Readable Skill Name",
+  "slug": "unique_snake_case_slug",
+  "category": "engineering",
+  "description": "One sentence summary of the skill capabilities",
+  "promptPayload": "### MASTER SKILL: ...\\n- Detailed engineering standards and instructions for Steve's active brains...\\n- Deep execution rules and invariants...",
+  "tags": ["Tag1", "Tag2", "Tag3"]
+}`;
+
+    if (mentorApiKey) {
+      try {
+        const gUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${mentorApiKey}`;
+        const gRes = await fetch(gUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: mentorPrompt }] }],
+            generationConfig: { responseMimeType: "application/json" },
+          }),
+        });
+        if (gRes.ok) {
+          const data: any = await gRes.json();
+          rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        }
+      } catch (gErr: any) {
+        console.warn("[MENTOR-SKILL] Gemini call notice:", gErr?.message);
+      }
+    }
+
+    if (!rawJson && c.env.AI) {
+      providerUsed = "Workers AI Mentor (@cf/meta/llama-3.3-70b-instruct-fp8-fast)";
+      try {
+        const aiRes: any = await c.env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+          messages: [{ role: "user", content: mentorPrompt }],
+          max_tokens: 1500,
+        });
+        rawJson = aiRes?.response || (typeof aiRes === "string" ? aiRes : "");
+      } catch (wErr: any) {
+        console.warn("[MENTOR-SKILL] Workers AI call notice:", wErr?.message);
+      }
+    }
+
+    let parsed: any = null;
+    try {
+      const clean = rawJson.replace(/```json/gi, "").replace(/```/g, "").trim();
+      parsed = JSON.parse(clean);
+    } catch {
+      const slug = topic.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      parsed = {
+        name: topic,
+        slug: `mentor_${slug}`,
+        category: "engineering",
+        description: `Mentor-upgraded playbook for ${topic}`,
+        promptPayload: `### MASTER SKILL: ${topic.toUpperCase()}\n- Master ${topic} with enterprise invariants, zero-trust security, and type-safe architectures.\n- Prioritize scalable patterns, error handling, and robust edge deployments.`,
+        tags: [topic, "Mentor-Upgraded"],
+      };
+    }
+
+    const id = `skill_mentor_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const category = parsed.category || "engineering";
+    const tags = Array.isArray(parsed.tags) ? parsed.tags : [category, "Mentor-Upgraded"];
+
+    try {
+      await db.prepare(`
+        INSERT INTO steve_skills (id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, source, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 0, 'mentor', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT(slug) DO UPDATE SET
+          name = excluded.name,
+          category = excluded.category,
+          description = excluded.description,
+          prompt_payload = excluded.prompt_payload,
+          source = 'mentor',
+          updated_at = CURRENT_TIMESTAMP
+      `).bind(id, parsed.name, parsed.slug, category, parsed.description, parsed.promptPayload).run();
+    } catch {
+      await db.prepare(`
+        INSERT INTO steve_skills (id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT(slug) DO UPDATE SET
+          name = excluded.name,
+          category = excluded.category,
+          description = excluded.description,
+          prompt_payload = excluded.prompt_payload,
+          updated_at = CURRENT_TIMESTAMP
+      `).bind(id, parsed.name, parsed.slug, category, parsed.description, parsed.promptPayload).run().catch(() => {});
+    }
+
+    return c.json({
+      success: true,
+      providerUsed,
+      skill: {
+        id,
+        name: parsed.name,
+        slug: parsed.slug,
+        category,
+        description: parsed.description,
+        promptPayload: parsed.promptPayload,
+        isEnabled: true,
+        isBuiltin: false,
+        source: "mentor",
+        tags,
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to upgrade skill with mentor", details: err?.message }, 500);
+  }
+});
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 3B. AUTONOMOUS CUSTOM TOOLS & TOOL EXECUTION API
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1205,6 +1426,13 @@ app.get("/api/custom-tools", optionalAuth, async (c) => {
       isBuiltin: true
     },
     {
+      name: "Cryptographic & JWT Analyzer",
+      slug: "cyber_crypto_and_jwt_analyzer",
+      description: "Audits JWT tokens for signature flaws/weak algorithms, generates CSP/WAF policies, and inspects cryptographic hashes.",
+      category: "Security",
+      isBuiltin: true
+    },
+    {
       name: "Edge HTTP / API Tester",
       slug: "http_api_tester",
       description: "Dispatches authorized GET/POST/PUT/DELETE requests to verify endpoints, webhooks, or Cloudflare Workers with latency tracking.",
@@ -1212,17 +1440,24 @@ app.get("/api/custom-tools", optionalAuth, async (c) => {
       isBuiltin: true
     },
     {
-      name: "Custom Tool Scaffolder",
-      slug: "create_custom_tool",
-      description: "Allows Steve to autonomously create and save reusable custom API/webhook tools directly into Cloudflare D1.",
-      category: "Automation",
-      isBuiltin: true
-    },
-    {
       name: "D1 Memory & Recall Store",
       slug: "memory_store_and_recall",
       description: "Stores and retrieves persistent project facts, architectural decisions, and credentials-free config in Cloudflare D1.",
       category: "Memory",
+      isBuiltin: true
+    },
+    {
+      name: "Autonomous Skill Synthesizer",
+      slug: "learn_and_save_skill",
+      description: "Autonomously synthesizes new engineering, security, and architectural playbooks directly into D1 and active brain prompts.",
+      category: "Autonomous",
+      isBuiltin: true
+    },
+    {
+      name: "Autonomous Tool Synthesizer",
+      slug: "synthesize_and_run_tool",
+      description: "Dynamically authors missing custom tools, saves them to D1, executes them immediately, and returns execution metrics.",
+      category: "Autonomous",
       isBuiltin: true
     }
   ];
@@ -2037,17 +2272,19 @@ app.post("/api/chat", optionalAuth, async (c) => {
       openaiApiKey: openaiKey,
     };
 
+    const brainUrls = await resolveDynamicBrainUrls(c.env);
+    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+
     const effectiveEnv = {
       ...c.env,
       GEMINI_API_KEY: geminiKey || c.env.GEMINI_API_KEY,
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
-      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
     const result = await askSteve(
       engineUrl,
       {
@@ -2090,9 +2327,16 @@ app.post("/api/chat", optionalAuth, async (c) => {
       const persistTask = (async () => {
         try {
           if (db) {
+            const toolExecsJson = JSON.stringify((result as any).toolExecutions || []);
             await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, latestMsg.slice(0, 50) || "Active Chat Session").run();
             await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
-            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)").bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
+            try {
+              await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
+                .bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs, toolExecsJson).run();
+            } catch {
+              await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)")
+                .bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
+            }
             await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
           }
 
@@ -2275,17 +2519,19 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       openaiApiKey: openaiKey,
     };
 
+    const brainUrls = await resolveDynamicBrainUrls(c.env);
+    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+
     const effectiveEnv = {
       ...c.env,
       GEMINI_API_KEY: geminiKey || c.env.GEMINI_API_KEY,
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
-      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
     const streamRes = await askSteveStream(
       engineUrl,
       {
@@ -2458,11 +2704,52 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
       return c.json({ transcript: "", reply: "", skipped: true }, 200);
     }
 
-    // 2. Generate Steve's reply in Roman Urdu / Punjabi / English matching the spoken input
-    const chatRes = await generateSteveFastReply(c.env, transcript, requestedLang);
+    // 2. Query Steve's Active Brains (Brain 1: Qwythos-9B or Brain 2: Gemma-12B) with Tool Calling
+    const brainUrls = await resolveDynamicBrainUrls(c.env);
+    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
 
-    if (db && transcript && chatRes.reply) {
-      const bgTask = autoExtractUserMemory(db, (c.env as any).GEMINI_API_KEY || "", transcript, chatRes.reply);
+    const { systemPrompt } = await buildEnhancedSteveDirective(
+      db,
+      c.env.KV_MEMORY,
+      transcript,
+      undefined,
+      requestedLang
+    );
+
+    const effectiveEnv = {
+      ...c.env,
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
+    };
+
+    let reply = "";
+    let toolExecutions: any[] = [];
+    let model = "";
+
+    try {
+      const activeResult = await askSteve(
+        engineUrl,
+        {
+          messages: [{ role: "user", content: transcript }],
+          systemOverride: systemPrompt,
+          temperature: 0.7,
+          maxTokens: 512,
+          language: requestedLang,
+        },
+        effectiveEnv
+      );
+
+      reply = activeResult.reply || "";
+      toolExecutions = (activeResult as any).toolExecutions || [];
+      model = (activeResult as any).brainProvider || activeResult.model || "Brain 2: Gemma-12B";
+    } catch {
+      const chatRes = await generateSteveFastReply(c.env, transcript, requestedLang);
+      reply = chatRes.reply;
+      model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+    }
+
+    if (db && transcript && reply) {
+      const bgTask = autoExtractUserMemory(db, (c.env as any).GEMINI_API_KEY || "", transcript, reply);
       if ((c as any).executionCtx?.waitUntil) {
         (c as any).executionCtx.waitUntil(bgTask);
       } else {
@@ -2472,10 +2759,11 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
 
     return c.json({
       transcript,
-      reply: chatRes.reply,
-      spokenReply: chatRes.spokenReply || chatRes.reply,
-      emotion: chatRes.emotion || "happy",
-      model: "@cf/openai/whisper + @cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      reply,
+      spokenReply: reply,
+      emotion: "happy",
+      model,
+      toolExecutions,
     }, 200);
   } catch (err: any) {
     // Always return 200 with skipped: true so browser console never shows red 500 errors

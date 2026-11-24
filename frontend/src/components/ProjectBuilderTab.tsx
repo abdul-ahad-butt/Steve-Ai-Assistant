@@ -371,6 +371,32 @@ export const ProjectBuilderTab: React.FC = () => {
     loadSaved();
   }, []);
 
+  // Listen for real-time app builder project dispatch from Chat / Voice Tool Execution
+  useEffect(() => {
+    const handleLoadProjectEvent = (e: Event) => {
+      const custom = e as CustomEvent<{ files: Record<string, string>; name?: string; projectId?: string; framework?: string }>;
+      if (!custom.detail || !custom.detail.files) return;
+      const { files: newFiles, name: newName, projectId: newPid, framework: newFw } = custom.detail;
+      setFiles(newFiles);
+      const firstFile = newFiles["index.html"] ? "index.html" : Object.keys(newFiles)[0];
+      if (firstFile) {
+        setActiveFile(firstFile);
+        setEditorContent(newFiles[firstFile] || "");
+      }
+      if (newName) setProjectName(newName);
+      if (newPid) {
+        setCurrentProjectId(newPid);
+        localStorage.setItem("steve_active_project_id", newPid);
+      }
+      if (newFw) setAppFramework(newFw);
+      setGenerationStatus(`Project "${newName || 'Generated App'}" loaded live into Builder canvas.`);
+      setTimeout(() => setGenerationStatus(null), 5000);
+    };
+
+    window.addEventListener("steve:load-app-builder-project", handleLoadProjectEvent);
+    return () => window.removeEventListener("steve:load-app-builder-project", handleLoadProjectEvent);
+  }, []);
+
   const handleSelectSavedProject = (projId: string) => {
     const proj = savedProjects.find((p) => p.id === projId);
     if (!proj || !proj.files) return;

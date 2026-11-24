@@ -29,7 +29,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenSkillsTools,
 }) => {
   const handleToggleHistory = () => {
-    window.dispatchEvent(new CustomEvent("steve:toggle-history-drawer"));
+    if (activeTab !== "chat") {
+      onSelectTab("chat");
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent("steve:toggle-history-drawer"));
+      }, 50);
+    } else {
+      window.dispatchEvent(new CustomEvent("steve:toggle-history-drawer"));
+    }
   };
 
   const handleVoiceRoom = () => {

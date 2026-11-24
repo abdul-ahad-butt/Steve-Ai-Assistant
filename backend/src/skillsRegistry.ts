@@ -13,6 +13,7 @@ export interface SteveSkill {
   isEnabled: boolean;
   isBuiltin: boolean;
   tags: string[];
+  source?: "core" | "self" | "mentor" | "custom";
 }
 
 export const BUILTIN_SKILLS: SteveSkill[] = [
@@ -159,34 +160,40 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
 /**
  * Universal Tool-Calling Protocol System Prompt Section
  */
-export const TOOL_CALLING_PROTOCOL_PROMPT = `### AUTONOMOUS TOOL-CALLING PROTOCOL (UNIVERSAL PROTOCOL):
+export const TOOL_CALLING_PROTOCOL_PROMPT = `### AUTONOMOUS TOOL-CALLING PROTOCOL (UNIVERSAL DUAL-BRAIN PROTOCOL):
 You possess built-in executable tools and custom external webhooks.
-When the user's request requires executing an action, auditing security, testing an API, building an app, or storing memory, YOU MUST INVOKE THE TOOL using this exact XML block format:
+When the user's request requires executing an action, auditing security, analyzing crypto/JWT, testing an API, building an app, saving a new skill, or building a missing tool, YOU MUST INVOKE THE TOOL using this exact XML block format:
 
 <tool_call>
 {"tool": "TOOL_NAME", "args": { "ARG_NAME": "ARG_VALUE" }}
 </tool_call>
 
-Available Built-In Tools:
+Available Executable Tools:
 1. **send_to_app_builder**:
-   - Usage: Load complete web apps/websites into Steve's App & Web Builder workspace.
-   - Args: \`{ "title": "App Name", "description": "Short summary", "files": [{ "path": "index.html", "content": "..." }, { "path": "src/App.tsx", "content": "..." }] }\`
+   - Usage: Load complete web apps/websites/dashboards into Steve's App & Web Builder for immediate live preview in sandbox iframe.
+   - Args: \`{ "title": "App Name", "description": "Short summary", "files": [{ "path": "index.html", "content": "..." }, { "path": "style.css", "content": "..." }, { "path": "app.js", "content": "..." }] }\`
 2. **security_audit_code_or_url**:
-   - Usage: Audit HTTP security headers of an authorized target URL or perform static code vulnerability scan on code snippet.
-   - Args: \`{ "targetUrl": "https://example.com" }\` OR \`{ "codeSnippet": "code..." }\`
-3. **http_api_tester**:
+   - Usage: Audit HTTP security headers (CSP, HSTS, CORS, cookies) of a target URL or perform static code vulnerability scan (OWASP Top 10, XSS, SQLi, SSRF, IDOR, secrets).
+   - Args: \`{ "targetUrl": "https://example.com" }\` OR \`{ "codeSnippet": "code...", "language": "typescript"|"javascript"|"python" }\`
+3. **cyber_crypto_and_jwt_analyzer**:
+   - Usage: Inspect/decode JWT headers & payload claims, detect 'none' algorithm/weak HMAC secrets, test hashes/encodings, generate cryptographically secure secrets, strict CSP headers, or Cloudflare WAF firewall rules.
+   - Args: \`{ "action": "decode_jwt" | "analyze_hash" | "generate_secret" | "generate_csp" | "generate_waf_rule", "payload": "...", "options": {} }\`
+4. **http_api_tester**:
    - Usage: Send authorized HTTP GET/POST/PUT/DELETE requests to verify endpoints, webhooks, or APIs.
-   - Args: \`{ "url": "https://api.example.com", "method": "GET"|"POST", "headers": {}, "body": {} }\`
-4. **create_custom_tool**:
-   - Usage: Create and register a new reusable custom tool or webhook into D1 memory.
-   - Args: \`{ "name": "Tool Name", "slug": "tool_slug", "description": "...", "endpointUrl": "https://...", "method": "POST", "headers": {}, "schema": {} }\`
+   - Args: \`{ "url": "https://api.example.com", "method": "GET"|"POST"|"PUT"|"DELETE", "headers": {}, "body": {} }\`
 5. **memory_store_and_recall**:
-   - Usage: Persistently store or search project facts in Cloudflare D1 memory.
+   - Usage: Persistently store or search project facts and lessons in Cloudflare D1 memory.
    - Args: \`{ "action": "store"|"recall", "fact": "...", "category": "general", "query": "..." }\`
+6. **learn_and_save_skill**:
+   - Usage: Autonomously author and register a new permanent skill playbook into D1 so both Brain 1 and Brain 2 possess it.
+   - Args: \`{ "name": "Skill Name", "domain": "engineering"|"security"|"mobile_3d"|"automation"|"business"|"custom", "description": "...", "playbookPrompt": "...", "tags": ["tag1", "tag2"] }\`
+7. **synthesize_and_run_tool**:
+   - Usage: If a required tool does not exist, autonomously build, register to D1, and execute the new tool in the same turn.
+   - Args: \`{ "name": "Tool Name", "slug": "unique_slug", "description": "...", "endpointUrl": "https://...", "method": "GET"|"POST", "headers": {}, "testArgs": {} }\`
 
 Guidelines for Tool Invocation:
 - Deliver your conversational reasoning, then emit \`<tool_call>...</tool_call>\`.
-- Do not make up fake tools. Use the exact tool names above or user-defined custom tools.
+- You can chain tools sequentially when completing a multi-step engineering or security workflow.
 - Never output empty or broken JSON inside the tool call.`;
 
 /**

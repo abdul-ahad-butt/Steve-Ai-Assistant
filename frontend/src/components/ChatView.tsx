@@ -747,6 +747,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )
               );
             } else if (event.type === "tool_result") {
+              if (event.tool === "send_to_app_builder" && (event.result as any)?.files) {
+                window.dispatchEvent(
+                  new CustomEvent("steve:load-app-builder-project", {
+                    detail: {
+                      files: (event.result as any).files,
+                      name: (event.result as any).projectName,
+                      projectId: (event.result as any).projectId,
+                    },
+                  })
+                );
+              }
               setMessages((prev) =>
                 prev.map((msg) => {
                   if (msg.id !== asstMessageId) return msg;

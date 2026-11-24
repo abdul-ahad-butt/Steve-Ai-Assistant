@@ -45,6 +45,9 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
   const [skills, setSkills] = useState<SteveSkillItem[]>([]);
   const [skillCategoryFilter, setSkillCategoryFilter] = useState<string>("all");
   const [showAddSkill, setShowAddSkill] = useState(false);
+  const [showMentorUpgrade, setShowMentorUpgrade] = useState(false);
+  const [mentorTopic, setMentorTopic] = useState("");
+  const [mentorUpgrading, setMentorUpgrading] = useState(false);
   const [newSkill, setNewSkill] = useState({
     name: "",
     category: "engineering" as const,
@@ -150,6 +153,36 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
     }
   };
 
+  const handleMentorUpgrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const topic = mentorTopic.trim();
+    if (!topic) {
+      setFeedback({ type: "error", text: "Please enter a competency domain or topic." });
+      return;
+    }
+    setMentorUpgrading(true);
+    setFeedback(null);
+    try {
+      const res = await api.mentorUpgradeSkill(topic);
+      if (res.skill) {
+        setSkills((prev) => [res.skill, ...prev]);
+        setShowMentorUpgrade(false);
+        setMentorTopic("");
+        setFeedback({
+          type: "success",
+          text: `Master Skill "${res.skill.name}" synthesized via AI Mentor (${res.providerUsed || 'Gemini'}) and synced to Brain 1 & 2!`,
+        });
+        setTimeout(() => setFeedback(null), 4000);
+      } else {
+        setFeedback({ type: "error", text: "Mentor model did not return a valid playbook." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: `Mentor upgrade failed: ${err.message}` });
+    } finally {
+      setMentorUpgrading(false);
+    }
+  };
+
   const handleCreateTool = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTool.name.trim() || !newTool.endpointUrl.trim()) {
@@ -241,6 +274,35 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
     }
   };
 
+  const getSourceBadge = (skill: SteveSkillItem) => {
+    if (skill.isBuiltin) {
+      return (
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/30">
+          Core System
+        </span>
+      );
+    }
+    if (skill.source === "mentor" || skill.tags.includes("Mentor-Upgraded")) {
+      return (
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-500/30">
+          Mentor-Upgraded
+        </span>
+      );
+    }
+    if (skill.source === "self" || skill.tags.includes("Self-Learned")) {
+      return (
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30">
+          Self-Learned
+        </span>
+      );
+    }
+    return (
+      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-500/30">
+        Custom D1
+      </span>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#040711]/80 backdrop-blur-md animate-fade-in">
       <div className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[#070c18] border border-white/10 shadow-2xl overflow-hidden font-sans text-slate-100">
@@ -305,14 +367,32 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
 
           <div>
             {activeTab === "skills" ? (
-              <button
-                type="button"
-                onClick={() => setShowAddSkill(!showAddSkill)}
-                className="px-3 py-1.5 rounded-lg bg-cyber-900 border border-cyan-500/30 hover:border-cyan-400 text-cyan-300 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showAddSkill ? "Close Form" : "Add Custom Skill"}</span>
-              </button>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMentorUpgrade(!showMentorUpgrade);
+                    setShowAddSkill(false);
+                  }}
+                  className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-900/60 to-indigo-900/60 border border-purple-500/40 hover:border-purple-400 text-purple-200 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer shadow-glow-purple"
+                  title="Async offline capability upgrade via Gemini/Claude teacher models"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                  <span className="hidden sm:inline">Auto-Improve with Mentor</span>
+                  <span className="sm:hidden">Mentor</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddSkill(!showAddSkill);
+                    setShowMentorUpgrade(false);
+                  }}
+                  className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-cyber-900 border border-cyan-500/30 hover:border-cyan-400 text-cyan-300 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showAddSkill ? "Close" : "Add Skill"}</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -382,6 +462,51 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                 ))}
               </div>
 
+              {/* Mentor Upgrade Form */}
+              {showMentorUpgrade && (
+                <form
+                  onSubmit={handleMentorUpgrade}
+                  className="p-4 rounded-xl bg-[#0d091e] border border-purple-500/50 space-y-3 animate-fade-in font-mono text-xs"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Sparkles className="w-4 h-4 text-purple-400" />
+                    <span className="font-bold text-white text-xs block">
+                      Auto-Improve Steve's Dual Brains with AI Mentor
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 font-sans">
+                    Prompts an external mentor model (Gemini / Claude) to synthesize an enterprise-grade architectural playbook. The synthesized skill is persisted to D1 and immediately injected into Steve's Brain 1 & 2 directives.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="text"
+                      placeholder="e.g. Real-Time WebRTC Media Streaming or Smart Contract DeFi Security"
+                      value={mentorTopic}
+                      onChange={(e) => setMentorTopic(e.target.value)}
+                      disabled={mentorUpgrading}
+                      className="flex-1 px-3 py-2 rounded-lg bg-[#060a14] border border-purple-500/30 text-white placeholder-slate-500 outline-none focus:border-purple-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={mentorUpgrading || !mentorTopic.trim()}
+                      className="px-4 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-bold hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center space-x-1.5 shadow-glow-purple shrink-0"
+                    >
+                      {mentorUpgrading ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Synthesizing...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Synthesize & Inject</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {/* Add Custom Skill Form */}
               {showAddSkill && (
                 <form
@@ -443,72 +568,101 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                 </form>
               )}
 
-              {/* Skills Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {filteredSkills.map((skill) => (
-                  <div
-                    key={skill.id}
-                    className={`p-3.5 rounded-xl border transition-all ${
-                      skill.isEnabled
-                        ? "bg-[#080e1c] border-white/10 hover:border-cyan-500/40"
-                        : "bg-[#060a14]/60 border-white/5 opacity-60"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="flex items-center space-x-2 min-w-0">
-                        <div className="p-1.5 rounded-lg bg-[#0c162d] border border-white/10 shrink-0">
-                          {getCategoryIcon(skill.category)}
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-white truncate font-mono">
-                            {skill.name}
-                          </h4>
-                          <span className="text-[10px] text-cyan-400 font-mono">
-                            {skill.slug}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center space-x-2 shrink-0">
-                        {!skill.isBuiltin && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSkill(skill.id, skill.name)}
-                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
-                            title="Delete custom skill"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={skill.isEnabled}
-                            onChange={() => handleToggleSkill(skill)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-8 h-4 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-500"></div>
-                        </label>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-slate-300 font-sans leading-relaxed mb-2.5">
-                      {skill.description}
-                    </p>
-
-                    <div className="flex flex-wrap gap-1">
-                      {skill.tags.map((tag, i) => (
-                        <span
-                          key={i}
-                          className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-white/5 text-slate-400 border border-white/5"
-                        >
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
+              {/* Skills Grid / Empty State */}
+              {filteredSkills.length === 0 ? (
+                <div className="p-8 rounded-xl bg-[#080e1c] border border-white/5 text-center space-y-3">
+                  <Sparkles className="w-8 h-8 text-cyan-400 mx-auto opacity-40 animate-pulse" />
+                  <div className="text-sm font-mono text-slate-300 font-bold">
+                    No Skills Found in "{skillCategoryFilter}"
                   </div>
-                ))}
-              </div>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    You can author a custom playbook manually or trigger an asynchronous AI Mentor upgrade to synthesize a complete competency module.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSkill(true)}
+                      className="px-3 py-1.5 rounded-lg bg-cyber-900 border border-cyan-500/40 text-cyan-300 text-xs font-mono hover:bg-cyan-950 cursor-pointer"
+                    >
+                      + Add Custom Skill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMentorUpgrade(true)}
+                      className="px-3 py-1.5 rounded-lg bg-purple-950/80 border border-purple-500/40 text-purple-300 text-xs font-mono hover:bg-purple-900 cursor-pointer"
+                    >
+                      Auto-Improve with Mentor
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {filteredSkills.map((skill) => (
+                    <div
+                      key={skill.id}
+                      className={`p-3.5 rounded-xl border transition-all ${
+                        skill.isEnabled
+                          ? "bg-[#080e1c] border-white/10 hover:border-cyan-500/40"
+                          : "bg-[#060a14]/60 border-white/5 opacity-60"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <div className="p-1.5 rounded-lg bg-[#0c162d] border border-white/10 shrink-0">
+                            {getCategoryIcon(skill.category)}
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-xs font-bold text-white truncate font-mono">
+                              {skill.name}
+                            </h4>
+                            <span className="text-[10px] text-cyan-400 font-mono">
+                              {skill.slug}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-2 shrink-0">
+                          {!skill.isBuiltin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSkill(skill.id, skill.name)}
+                              className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                              title="Delete custom skill"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={skill.isEnabled}
+                              onChange={() => handleToggleSkill(skill)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-8 h-4 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-500"></div>
+                          </label>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-300 font-sans leading-relaxed mb-2.5">
+                        {skill.description}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {getSourceBadge(skill)}
+                        {skill.tags.map((tag, i) => (
+                          <span
+                            key={i}
+                            className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-white/5 text-slate-400 border border-white/5"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             /* ═══════════════════════════════════════════════════════════════════════
