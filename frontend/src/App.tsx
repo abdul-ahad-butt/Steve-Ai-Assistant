@@ -172,16 +172,17 @@ export function App() {
         onOpenSkillsTools={() => setSkillsToolsOpen(true)}
       />
 
-      {/* Main Workspace Body — Only Chat or Builder (with pb-14 on mobile to accommodate thumb nav) */}
-      <main className="flex-1 w-full flex flex-col overflow-hidden pb-14 md:pb-0">
-        {activeTab === "chat" ? (
+      {/* Main Workspace Body — Both views stay mounted for zero-flicker handoff (with pb-14 below lg for bottom nav) */}
+      <main className="flex-1 w-full flex flex-col overflow-hidden pb-14 lg:pb-0">
+        <div className={activeTab === "chat" ? "flex-1 w-full flex flex-col overflow-hidden" : "hidden"}>
           <ChatView
             systemPromptOverride={systemPrompt}
             onUpdateSystemPrompt={setSystemPrompt}
           />
-        ) : (
+        </div>
+        <div className={activeTab === "builder" ? "flex-1 w-full flex flex-col overflow-hidden" : "hidden"}>
           <ProjectBuilderTab />
-        )}
+        </div>
       </main>
 
       {/* Autonomous Skills & Tools Hub Modal */}

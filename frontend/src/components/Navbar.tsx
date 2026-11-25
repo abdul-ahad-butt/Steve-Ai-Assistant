@@ -83,10 +83,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <>
       {/* ── TOP HEADER BAR (Mobile, Tablet, Desktop & TV) ─────────────── */}
-      <header className="h-14 sm:h-16 bg-[#060913]/90 backdrop-blur-xl border-b border-white/10 sticky top-0 z-30 px-3 sm:px-6 overflow-hidden w-full max-w-full flex items-center pt-safe">
+      <header className="h-14 sm:h-16 bg-[#060913]/90 backdrop-blur-xl border-b border-white/10 sticky top-0 z-30 px-3 sm:px-5 overflow-hidden w-full max-w-full flex items-center pt-safe">
         <div className="w-full max-w-7xl mx-auto flex items-center justify-between gap-2 min-w-0">
           {/* Left: Branding & Status */}
-          <div className="flex items-center space-x-2 sm:space-x-2.5 shrink-0">
+          <div className="flex items-center space-x-2 shrink-0">
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl overflow-hidden border border-cyan-500/50 bg-[#060913] shadow-glow-cyan shrink-0 relative">
               <img
                 src="/steve/steve_portrait.png"
@@ -95,24 +95,24 @@ export const Navbar: React.FC<NavbarProps> = ({
               />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center space-x-1.5 sm:space-x-2">
+              <div className="flex items-center space-x-1.5">
                 <span className="text-sm sm:text-base font-black tracking-wider text-white font-mono">
                   STEVE
                 </span>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-glow-sm" title="Agent Online" />
-                <span className="text-[10px] font-mono text-slate-400 bg-cyber-900/90 px-2 py-0.5 rounded-full border border-cyber-border hidden lg:inline">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-glow-sm shrink-0" title="Agent Online" />
+                <span className="text-[10px] font-mono text-slate-400 bg-cyber-900/90 px-2 py-0.5 rounded-full border border-cyber-border hidden xl:inline whitespace-nowrap">
                   Autonomous Engineering Agent
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Center: Desktop/Tablet Segmented Navigation Bar (Hidden on Mobile <768px, shown on Tablet/Desktop/TV) */}
-          <nav className="hidden md:flex items-center space-x-1 bg-[#090f20]/90 p-1 rounded-xl border border-white/10 shrink min-w-0 font-mono text-xs">
+          {/* Center: Desktop Segmented Navigation Bar (>=1024px so split-screen/tablet never overlaps right pills) */}
+          <nav className="hidden lg:flex items-center space-x-1 bg-[#090f20]/90 p-1 rounded-xl border border-white/10 shrink min-w-0 font-mono text-xs overflow-hidden">
             <button
               type="button"
               onClick={() => onSelectTab("chat")}
-              className={`px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                 activeTab === "chat"
                   ? "bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-bold shadow-glow-cyan"
                   : "text-slate-400 hover:text-white"
@@ -125,7 +125,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={() => onSelectTab("builder")}
-              className={`px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                 activeTab === "builder"
                   ? "bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-bold shadow-glow-cyan"
                   : "text-slate-400 hover:text-white"
@@ -138,7 +138,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={handleSkillsTools}
-              className={`px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                 activeTab === "skills"
                   ? "bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-bold shadow-glow-cyan"
                   : "text-slate-400 hover:text-white"
@@ -149,7 +149,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>Skills & Tools</span>
             </button>
 
-            <div className="w-px h-4 bg-white/10 mx-0.5" />
+            <div className="w-px h-4 bg-white/10 mx-0.5 shrink-0" />
 
             {/* Collapsible History Toggle */}
             <button
@@ -164,7 +164,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
 
           {/* Right Side: Dual-Brain Status Pill, Voice Room & Settings */}
-          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+          <div className="flex items-center space-x-1.5 shrink-0 min-w-0">
             {/* Live Dual-Brain Status Indicator */}
             <DualBrainStatusPills onOpenConfig={onOpenBrainConfig} />
 
@@ -172,7 +172,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={handleVoiceRoom}
-              className="px-2 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600/30 to-emerald-600/30 border border-cyan-500/40 hover:border-cyan-400 text-cyan-200 font-mono text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-cyan-400"
+              className="px-2 sm:px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600/30 to-emerald-600/30 border border-cyan-500/40 hover:border-cyan-400 text-cyan-200 font-mono text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-cyan-400"
               title="Launch 3D Voice Room (Press 'v')"
             >
               <PhoneCall className="w-3.5 h-3.5 text-cyan-400" />
@@ -202,8 +202,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </header>
 
-      {/* ── MOBILE BOTTOM NAVIGATION BAR (<768px for Android & iOS Thumb Ergonomics) ── */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#060913]/95 backdrop-blur-2xl border-t border-white/10 px-2 py-1.5 pb-safe flex items-center justify-around font-mono text-[10px]">
+      {/* ── MOBILE & TABLET BOTTOM NAVIGATION BAR (<1024px so split-screen/tablet never crowds header) ── */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#060913]/95 backdrop-blur-2xl border-t border-white/10 px-2 py-1.5 pb-safe flex items-center justify-around font-mono text-[10px]">
         <button
           type="button"
           onClick={() => onSelectTab("chat")}

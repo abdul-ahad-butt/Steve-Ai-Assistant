@@ -56,8 +56,23 @@ import {
   DriveSyncResult,
 } from "./drive_vault";
 import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
-import { executeToolCall, ToolExecutionResult, SteveCustomTool } from "./toolEngine";
-import { getBrainTopology, orchestrateChat, orchestrateChatStream, BrainTopology } from "./brainOrchestrator";
+import { executeToolCall, ToolExecutionResult, SteveCustomTool, extractFilesFromMarkdown } from "./toolEngine";
+import {
+  getBrainTopology,
+  orchestrateChat,
+  orchestrateChatStream,
+  BrainTopology,
+  resolveDynamicBrainUrls,
+  invalidateBrainUrl,
+  markBrainOffline,
+} from "./brainOrchestrator";
+import {
+  pushProjectToGitHub,
+  deployToCloudflare,
+  saveProjectToGoogleDriveAndPurgeD1,
+  getStoredDeploySecrets,
+  saveDeploySecrets,
+} from "./deployEngine";
 
 export interface Env {
   ENVIRONMENT: string;
@@ -176,76 +191,6 @@ app.options("*", (c) => {
   c.header("Access-Control-Max-Age", "86400");
   return c.body(null, 204);
 });
-
-// In-memory module cache for dynamic Cloudflare Tunnel URLs with 10-second cache invalidation
-let activeTunnelUrl: string | null = null;
-let activeColabUrl: string | null = null;
-let lastUrlCacheTime = 0;
-
-export async function resolveDynamicBrainUrls(env: any): Promise<{ colabUrl: string; engineUrl: string }> {
-  const now = Date.now();
-  if (activeTunnelUrl && activeColabUrl && now - lastUrlCacheTime < 10000) {
-    return { colabUrl: activeColabUrl, engineUrl: activeTunnelUrl };
-  }
-
-  const db = env.DB || (env as any).STEVE_DB;
-  if (db) {
-    try {
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS brain_endpoints (
-          id TEXT PRIMARY KEY,
-          url TEXT NOT NULL,
-          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run();
-
-      const rows: any = await db.prepare("SELECT id, url FROM brain_endpoints").all();
-      if (rows?.results && Array.isArray(rows.results)) {
-        for (const r of rows.results) {
-          if (r.id === "brain1_qwythos" && r.url && typeof r.url === "string" && r.url.trim()) {
-            activeColabUrl = r.url.trim();
-          }
-          if (r.id === "brain2_gemma" && r.url && typeof r.url === "string" && r.url.trim()) {
-            activeTunnelUrl = r.url.trim();
-          }
-        }
-      }
-
-      // Fallback to system_config table for backward compatibility
-      if (!activeColabUrl) {
-        const colabRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1").first();
-        if (colabRow?.value) activeColabUrl = String(colabRow.value).trim();
-      }
-      if (!activeTunnelUrl) {
-        const tunnelRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1").first();
-        if (tunnelRow?.value) activeTunnelUrl = String(tunnelRow.value).trim();
-      }
-    } catch (d1Err: any) {
-      console.warn("[BRAIN-URLS] D1 lookup notice:", d1Err?.message);
-    }
-  }
-
-  // Fallback to KV
-  if (env.KV_MEMORY) {
-    try {
-      if (!activeColabUrl) {
-        const kvColab = await env.KV_MEMORY.get("STEVE_COLAB_URL");
-        if (kvColab && typeof kvColab === "string" && kvColab.trim()) activeColabUrl = kvColab.trim();
-      }
-      if (!activeTunnelUrl) {
-        const kvTunnel = await env.KV_MEMORY.get("STEVE_TUNNEL_URL");
-        if (kvTunnel && typeof kvTunnel === "string" && kvTunnel.trim()) activeTunnelUrl = kvTunnel.trim();
-      }
-    } catch {}
-  }
-
-  lastUrlCacheTime = now;
-
-  const finalColab = (activeColabUrl || env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com").trim();
-  const finalEngine = (activeTunnelUrl || env.ENGINE_URL || env.ENGINE_API_URL || "http://127.0.0.1:8000").trim();
-
-  return { colabUrl: finalColab, engineUrl: finalEngine };
-}
 
 // Normalize Cloudflare Dashboard D1, KV, and Engine aliases + resolve dynamic tunnel URLs
 app.use("*", async (c, next) => {
@@ -465,10 +410,10 @@ app.get("/api/health/deep", async (c) => {
 });
 
 app.get("/api/engine/health", async (c) => {
-  const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "").replace(/\/+$/, "");
+  const { engineUrl: resolvedEngineUrl } = await resolveDynamicBrainUrls(c.env);
+  const engineUrl = (resolvedEngineUrl || "").replace(/\/+$/, "");
   const hasRemoteTunnel = Boolean(engineUrl && !engineUrl.includes("127.0.0.1") && !engineUrl.includes("localhost"));
 
-  // If a remote tunnel is configured, check it quickly (2s max)
   if (hasRemoteTunnel) {
     const startTime = Date.now();
     const controller = new AbortController();
@@ -477,7 +422,7 @@ app.get("/api/engine/health", async (c) => {
     try {
       const res = await fetch(`${engineUrl}/health`, {
         method: "GET",
-        headers: { "User-Agent": "Steve-Edge-Backend/2.0" },
+        headers: { "User-Agent": "Steve-Edge-Backend/4.5" },
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -496,21 +441,25 @@ app.get("/api/engine/health", async (c) => {
           details: data,
         });
       }
+      if (res.status === 530 || res.status === 502 || res.status === 503) {
+        markBrainOffline("brain2", true);
+      }
     } catch {
       clearTimeout(timeoutId);
+      markBrainOffline("brain2", true);
     }
   }
 
-  // Edge AI is ALWAYS active with zero downtime. Never return 503.
   return c.json({
-    status: "online",
-    online: true,
-    connected: true,
-    mode: "edge-ai",
-    service: "Cloudflare Workers AI",
-    model: "@cf/meta/llama-3.1-8b-instruct",
-    engineUrl: "Cloudflare Edge Runtime",
-    latencyMs: 12,
+    status: "offline",
+    online: false,
+    connected: false,
+    mode: "offline",
+    model: "Brain 2 (Gemma-4-12b-it)",
+    engineUrl: engineUrl || "Not registered",
+    latencyMs: 0,
+    error: "Brain 2 local tunnel is offline or not connected.",
+    instructions: "Start your laptop engine (wake_gemma_brain2.py) to bring Brain 2 online.",
   }, 200);
 });
 
@@ -520,7 +469,7 @@ app.get("/api/engine/config", optionalAuth, async (c) => {
   return c.json({
     tunnelUrl: engineUrl,
     engineUrl: engineUrl,
-    isCustomTunnel: Boolean(activeTunnelUrl),
+    isCustomTunnel: Boolean(engineUrl && !engineUrl.includes("127.0.0.1")),
     colabApiUrl: colabUrl,
     dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
@@ -530,9 +479,6 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const db = c.env.DB || (c.env as any).STEVE_DB;
-
-    let updatedColab: string | null = null;
-    let updatedEngine: string | null = null;
     const testResults: Record<string, any> = {};
 
     // 1. Process Colab Brain URL update
@@ -542,8 +488,6 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
       try {
         const parsedColab = new URL(rawColab);
         const cleanColab = `${parsedColab.protocol}//${parsedColab.host}${parsedColab.pathname === "/" ? "" : parsedColab.pathname}`.replace(/\/+$/, "");
-        updatedColab = cleanColab;
-        activeColabUrl = cleanColab;
         c.env.COLAB_QWYTHOS_API_URL = cleanColab;
 
         if (c.env.KV_MEMORY) {
@@ -556,7 +500,7 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
             await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_COLAB_URL', ?, CURRENT_TIMESTAMP)").bind(cleanColab).run();
           } catch {}
         }
-
+        invalidateBrainUrl("brain1");
         testResults.brain1 = await pingBrainHealth(cleanColab, 2500);
       } catch {
         return c.json({ error: "Invalid Colab URL format" }, 400);
@@ -571,8 +515,6 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
       try {
         const parsedEngine = new URL(rawEngineStr);
         const cleanEngine = `${parsedEngine.protocol}//${parsedEngine.host}${parsedEngine.pathname === "/" ? "" : parsedEngine.pathname}`.replace(/\/+$/, "");
-        updatedEngine = cleanEngine;
-        activeTunnelUrl = cleanEngine;
         c.env.ENGINE_URL = cleanEngine;
         c.env.ENGINE_API_URL = cleanEngine;
 
@@ -586,15 +528,15 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
             await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_TUNNEL_URL', ?, CURRENT_TIMESTAMP)").bind(cleanEngine).run();
           } catch {}
         }
-
+        invalidateBrainUrl("brain2");
         testResults.brain2 = await pingBrainHealth(cleanEngine, 2500);
       } catch {
         return c.json({ error: "Invalid Engine/Tunnel URL format" }, 400);
       }
     }
 
-    lastUrlCacheTime = Date.now();
-    const currentUrls = await resolveDynamicBrainUrls(c.env);
+    await getBrainTopology(c.env, true);
+    const currentUrls = await resolveDynamicBrainUrls(c.env, true);
 
     return c.json({
       success: true,
@@ -664,7 +606,6 @@ const handleBrainRegister = async (c: any) => {
           INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
         `).bind(brain, cleanUrl).run();
 
-        // Also update system_config for backwards compatibility
         const configKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
         await db.prepare(`
           INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -674,7 +615,6 @@ const handleBrainRegister = async (c: any) => {
       }
     }
 
-    // Persist to KV if available
     if (c.env.KV_MEMORY) {
       try {
         const kvKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
@@ -682,18 +622,15 @@ const handleBrainRegister = async (c: any) => {
       } catch {}
     }
 
-    // Update in-memory active cache
     if (brain === "brain1_qwythos") {
-      activeColabUrl = cleanUrl;
       c.env.COLAB_QWYTHOS_API_URL = cleanUrl;
+      invalidateBrainUrl("brain1");
     } else {
-      activeTunnelUrl = cleanUrl;
       c.env.ENGINE_URL = cleanUrl;
       c.env.ENGINE_API_URL = cleanUrl;
+      invalidateBrainUrl("brain2");
     }
-    lastUrlCacheTime = Date.now();
 
-    // Trigger topology refresh
     try {
       await getBrainTopology(c.env, true);
     } catch {}
@@ -1063,8 +1000,15 @@ app.post("/api/sessions/:id/messages", optionalAuth, async (c) => {
     const brainUsed = String(body.brainUsed || body.brain_used || "");
     const latencyMs = Number(body.latencyMs || body.latency_ms || 0);
 
-    // Ensure session exists
-    await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, content.slice(0, 45) || "Active Chat").run();
+    // Ensure session exists and upgrade generic title from first user prompt
+    const autoTitle = content.replace(/\s+/g, " ").trim().slice(0, 52) || "Active Chat";
+    await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, autoTitle).run();
+    if (role === "user" && content.trim()) {
+      await db.prepare(`
+        UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = 'Active Chat' OR title = '')
+      `).bind(autoTitle, sessionId).run().catch(() => {});
+    }
 
     await db.prepare(`
       INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at)
@@ -1083,7 +1027,7 @@ app.post("/api/sessions/:id/messages", optionalAuth, async (c) => {
 // 2. SAVED MULTI-FILE PROJECTS (EDGE D1 + 5TB GOOGLE DRIVE VAULT MIRROR)
 // ═════════════════════════════════════════════════════════════════════════════
 
-// GET /api/projects - List saved projects
+// GET /api/projects - List saved projects with parsed file maps from Cloudflare D1
 app.get("/api/projects", optionalAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ projects: [] });
@@ -1091,13 +1035,24 @@ app.get("/api/projects", optionalAuth, async (c) => {
 
   try {
     const res: any = await db.prepare(`
-      SELECT id, session_id, name, slug, framework, drive_file_id, drive_sync_status, deploy_status, deploy_url, created_at, updated_at
+      SELECT id, session_id, name, slug, framework, files_json, drive_file_id, drive_sync_status, deploy_status, deploy_url, created_at, updated_at
       FROM saved_projects
       ORDER BY updated_at DESC
       LIMIT 100
     `).all();
 
-    return c.json({ projects: res?.results || [] });
+    const projects = (res?.results || []).map((p: any) => {
+      let files: Record<string, string> = {};
+      if (p.files_json) {
+        try { files = JSON.parse(p.files_json); } catch {}
+      }
+      return {
+        ...p,
+        files,
+      };
+    });
+
+    return c.json({ projects });
   } catch (err: any) {
     return c.json({ error: "Failed to list projects", details: err.message }, 500);
   }
@@ -1130,7 +1085,7 @@ app.get("/api/projects/:id", optionalAuth, async (c) => {
   }
 });
 
-// POST /api/projects - Save/update project and auto-mirror to 5TB Google Drive Vault
+// POST /api/projects - Save/update project in Cloudflare D1 (D1 Default — Drive offload happens explicitly via Save to Drive)
 app.post("/api/projects", optionalAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1138,14 +1093,14 @@ app.post("/api/projects", optionalAuth, async (c) => {
 
   try {
     const body = await c.req.json().catch(() => ({}));
-    const name = String(body.name || "Untitled App").trim();
-    const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9_-]/g, "_")).slice(0, 50);
+    const name = String(body.name || "steve-app").trim();
+    const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9_-]/g, "-")).slice(0, 50) || "steve-app";
     const id = String(body.id || `proj_${slug}_${Date.now()}`);
     const sessionId = String(body.sessionId || body.session_id || "").trim();
     const framework = String(body.framework || "pwa").trim();
     const files = body.files && typeof body.files === "object" ? body.files : {};
     const filesJson = JSON.stringify(files);
-    const deployStatus = String(body.deployStatus || body.deploy_status || "draft");
+    const deployStatus = String(body.deployStatus || body.deploy_status || "ready");
     const deployUrl = String(body.deployUrl || body.deploy_url || "");
 
     await db.prepare(`
@@ -1153,40 +1108,120 @@ app.post("/api/projects", optionalAuth, async (c) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     `).bind(id, sessionId, name, slug, framework, filesJson, deployStatus, deployUrl).run();
 
-    // If session provided, link project as active
     if (sessionId) {
-      await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(id, sessionId).run();
+      await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(id, sessionId).run().catch(() => {});
     }
-
-    // Trigger async mirror to 5TB Google Drive Vault
-    let driveResult: DriveSyncResult = { success: false, error: "Drive not linked" };
-    try {
-      driveResult = await syncProjectToDrive({ id, name, slug, framework, files }, c.env);
-      if (driveResult.success && driveResult.driveFileId) {
-        await db.prepare("UPDATE saved_projects SET drive_file_id = ?, drive_sync_status = 'synced' WHERE id = ?").bind(driveResult.driveFileId, id).run();
-      }
-    } catch {}
 
     return c.json({
       success: true,
-      project: { id, sessionId, name, slug, framework, deployStatus, deployUrl },
-      driveSync: driveResult,
+      project: { id, sessionId, name, slug, framework, files, deployStatus, deployUrl },
     });
   } catch (err: any) {
     return c.json({ error: "Failed to save project", details: err.message }, 500);
   }
 });
 
-// DELETE /api/projects/:id - Delete project
+// PUT /api/projects/:id - Rename folder, update files, or update deployment metadata in D1
+app.put("/api/projects/:id", optionalAuth, async (c) => {
+  const projectId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const existing: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1").bind(projectId, projectId).first();
+    if (!existing) return c.json({ error: "Project not found" }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const newName = body.name !== undefined ? String(body.name).trim() : existing.name;
+    const newSlug = newName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || existing.slug;
+    const filesJson = body.files && typeof body.files === "object" ? JSON.stringify(body.files) : existing.files_json;
+    const deployStatus = body.deployStatus || body.deploy_status || existing.deploy_status;
+    const deployUrl = body.deployUrl || body.deploy_url || existing.deploy_url;
+
+    await db.prepare(`
+      UPDATE saved_projects
+      SET name = ?, slug = ?, files_json = ?, deploy_status = ?, deploy_url = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).bind(newName, newSlug, filesJson, deployStatus, deployUrl, existing.id).run();
+
+    let filesObj = {};
+    try { filesObj = JSON.parse(filesJson); } catch {}
+
+    return c.json({
+      success: true,
+      project: {
+        id: existing.id,
+        name: newName,
+        slug: newSlug,
+        framework: existing.framework,
+        files: filesObj,
+        deployStatus,
+        deployUrl,
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to update project", details: err.message }, 500);
+  }
+});
+
+// POST /api/projects/:id/save-to-drive - Upload project to Google Drive & automatically purge from Cloudflare D1 upon confirmation
+app.post("/api/projects/:id/save-to-drive", optionalAuth, async (c) => {
+  const projectId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    let projName = String(body.name || "").trim();
+    let framework = String(body.framework || "pwa").trim();
+    let files: Record<string, string> = body.files && typeof body.files === "object" ? body.files : {};
+
+    const existing: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1").bind(projectId, projectId).first();
+    if (existing) {
+      if (!projName) projName = existing.name;
+      if (!framework) framework = existing.framework;
+      if (Object.keys(files).length === 0 && existing.files_json) {
+        try { files = JSON.parse(existing.files_json); } catch {}
+      }
+    }
+
+    if (Object.keys(files).length === 0) {
+      return c.json({ success: false, error: "No project files to upload to Google Drive" }, 400);
+    }
+
+    const result = await saveProjectToGoogleDriveAndPurgeD1({
+      projectId: existing?.id || projectId,
+      projectName: projName || "steve-project",
+      framework,
+      files,
+      driveAccessToken: body.driveAccessToken,
+      db,
+      env: c.env,
+    });
+
+    if (result.success && result.purgedFromD1) {
+      await db.prepare("UPDATE chat_sessions SET active_project_id = '' WHERE active_project_id = ?").bind(existing?.id || projectId).run().catch(() => {});
+    }
+
+    return c.json(result, result.success ? 200 : 400);
+  } catch (err: any) {
+    return c.json({ success: false, purgedFromD1: false, error: err?.message || String(err) }, 500);
+  }
+});
+
+// DELETE /api/projects/:id - Purge project completely from Cloudflare D1 (and unlink chat sessions)
 app.delete("/api/projects/:id", optionalAuth, async (c) => {
   const projectId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (db) {
     try {
-      await db.prepare("DELETE FROM saved_projects WHERE id = ?").bind(projectId).run();
+      await db.prepare("DELETE FROM saved_projects WHERE id = ? OR slug = ?").bind(projectId, projectId).run();
+      await db.prepare("UPDATE chat_sessions SET active_project_id = '' WHERE active_project_id = ?").bind(projectId).run();
     } catch {}
   }
-  return c.json({ success: true, id: projectId });
+  return c.json({ success: true, purgedFromD1: true, id: projectId });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1340,16 +1375,16 @@ Format your response as strict raw JSON only (no markdown, no quotes around json
       }
     }
 
-    if (!rawJson && c.env.AI) {
-      providerUsed = "Workers AI Mentor (@cf/meta/llama-3.3-70b-instruct-fp8-fast)";
+    if (!rawJson) {
+      providerUsed = "Active Steve Brains";
       try {
-        const aiRes: any = await c.env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-          messages: [{ role: "user", content: mentorPrompt }],
-          max_tokens: 1500,
-        });
-        rawJson = aiRes?.response || (typeof aiRes === "string" ? aiRes : "");
-      } catch (wErr: any) {
-        console.warn("[MENTOR-SKILL] Workers AI call notice:", wErr?.message);
+        const brainRes = await orchestrateChat(
+          { messages: [{ role: "user", content: mentorPrompt }], temperature: 0.4, maxTokens: 1500 },
+          c.env
+        );
+        rawJson = brainRes.reply || brainRes.text || "";
+      } catch (bErr: any) {
+        console.warn("[MENTOR-SKILL] Active brain synthesis notice:", bErr?.message);
       }
     }
 
@@ -1721,123 +1756,214 @@ app.get("/api/drive/template", optionalAuth, (c) => {
 // 5. TERMINAL EXECUTION, LOCAL DISK PROXY & INTERACTIVE CLOUD DEPLOYMENT
 // ═════════════════════════════════════════════════════════════════════════════
 
-// POST /api/local/write-project - Proxy project write requests to laptop Brain 2 engine via dynamic tunnel
-app.post("/api/local/write-project", optionalAuth, async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
-    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/write-project`;
+// Helper: Proxy safely to Brain 2 laptop tunnel, intercepting HTTP 530/502/503 stale tunnels cleanly
+async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
+  const { engineUrl } = await resolveDynamicBrainUrls(env);
+  const cleanEngine = (engineUrl || "").replace(/\/+$/, "");
 
-    const res = await fetch(targetUrl, {
+  if (!cleanEngine || cleanEngine.includes("127.0.0.1") || cleanEngine.includes("localhost")) {
+    return {
+      status: 200,
+      data: {
+        ok: false,
+        success: false,
+        offline: true,
+        exit_code: 1,
+        stderr: "Brain 2 tunnel is offline or not registered yet. Start your laptop engine (wake_gemma_brain2.py).",
+        error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat...",
+      },
+    };
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 30000);
+    const res = await fetch(`${cleanEngine}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
-      body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/4.5" },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
     });
+    clearTimeout(tid);
+
+    if (res.status === 530 || res.status === 502 || res.status === 503 || res.status === 524) {
+      markBrainOffline("brain2", true);
+      return {
+        status: 200,
+        data: {
+          ok: false,
+          success: false,
+          offline: true,
+          exit_code: 1,
+          stderr: `Brain 2 tunnel (${cleanEngine}) is offline or refreshing (HTTP ${res.status}).`,
+          error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat...",
+        },
+      };
+    }
 
     const data: any = await res.json().catch(() => ({}));
-    return c.json(data, res.status as any);
+    return { status: res.status, data };
   } catch (err: any) {
-    return c.json(
-      {
+    markBrainOffline("brain2", true);
+    return {
+      status: 200,
+      data: {
+        ok: false,
         success: false,
-        error: "Failed to proxy write-project to local Brain 2 engine",
-        details: err?.message || String(err),
-        instructions: "Ensure engine/app.py is running on your PC and Cloudflare tunnel is active.",
+        offline: true,
+        exit_code: 1,
+        stderr: `Brain 2 tunnel unreachable: ${err?.message || "Connection closed"}`,
+        error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat...",
       },
-      503
-    );
+    };
   }
+}
+
+// POST /api/local/write-project - Proxy project write requests to laptop Brain 2 engine via dynamic tunnel
+app.post("/api/local/write-project", optionalAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/write-project", body);
+  return c.json(data, 200);
 });
 
 // POST /api/local/exec-shell - Proxy shell execution requests to laptop Brain 2 engine via dynamic tunnel
 app.post("/api/local/exec-shell", optionalAuth, async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
-    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/exec-shell`;
-
-    const res = await fetch(targetUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
-      body: JSON.stringify(body),
-    });
-
-    const data: any = await res.json().catch(() => ({}));
-    return c.json(data, res.status as any);
-  } catch (err: any) {
-    return c.json(
-      {
-        success: false,
-        error: "Failed to proxy exec-shell to local Brain 2 engine",
-        details: err?.message || String(err),
-        instructions: "Ensure engine/app.py is running on your PC and Cloudflare tunnel is active.",
-      },
-      503
-    );
-  }
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/exec-shell", body);
+  return c.json(data, 200);
 });
 
 // POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
 app.post("/api/terminal/execute", optionalAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const command = String(body.command || "").trim();
+  const projectName = String(body.projectName || "").trim();
+  const confirmed = Boolean(body.confirmed ?? true);
+
+  if (!command) {
+    return c.json({ ok: false, success: false, error: "Command is required" }, 400);
+  }
+
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/exec-shell", {
+    command,
+    project_name: projectName,
+    confirmed,
+  });
+  return c.json(data, 200);
+});
+
+// GET /api/integrations/secrets - Check configured GitHub/Cloudflare/Google Drive credentials
+app.get("/api/integrations/secrets", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const secrets = await getStoredDeploySecrets(db);
+  return c.json({
+    hasGithubToken: Boolean(secrets.githubToken),
+    hasCfToken: Boolean(secrets.cfApiToken),
+    cfAccountId: secrets.cfAccountId || "",
+    driveClientId: secrets.driveClientId || "",
+    hasDriveToken: Boolean(secrets.driveAccessToken),
+  });
+});
+
+// POST /api/integrations/secrets - Persist GitHub PAT, Cloudflare API Token/Account ID, Drive OAuth credentials
+app.post("/api/integrations/secrets", optionalAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const body = await c.req.json().catch(() => ({}));
+  await saveDeploySecrets(db, {
+    githubToken: body.githubToken,
+    cfApiToken: body.cfApiToken,
+    cfAccountId: body.cfAccountId,
+    driveClientId: body.driveClientId,
+    driveAccessToken: body.driveAccessToken,
+  });
+  return c.json({ success: true });
+});
+
+// POST /api/deploy/github - Autonomous GitHub REST & Git Data API Multi-File Auto-Commit/Push
+app.post("/api/deploy/github", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const command = String(body.command || "").trim();
-    const projectName = String(body.projectName || "").trim();
-    const confirmed = Boolean(body.confirmed ?? true);
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    await ensureDatabaseSchema(db);
 
-    if (!command) {
-      return c.json({ error: "Command is required" }, 400);
+    const projectId = String(body.projectId || "").trim();
+    let files: Record<string, string> = body.files && typeof body.files === "object" ? body.files : {};
+    let projectName = String(body.projectName || "steve-app").trim();
+
+    if (db && projectId && Object.keys(files).length === 0) {
+      const proj: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1").bind(projectId, projectId).first();
+      if (proj) {
+        projectName = proj.name || projectName;
+        if (proj.files_json) {
+          try { files = JSON.parse(proj.files_json); } catch {}
+        }
+      }
     }
 
-    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
-    const targetUrl = `${engineUrl.replace(/\/+$/, "")}/api/local/exec-shell`;
-
-    // Proxy to local engine
-    const res = await fetch(targetUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/3.0" },
-      body: JSON.stringify({ command, project_name: projectName, confirmed }),
+    const result = await pushProjectToGitHub({
+      files,
+      repoUrlOrName: String(body.repoUrlOrName || body.repo || projectName).trim(),
+      branch: body.branch || "main",
+      commitMessage: body.commitMessage,
+      githubToken: body.githubToken,
+      isPrivate: Boolean(body.isPrivate),
+      db,
+      env: c.env,
     });
 
-    const data: any = await res.json().catch(() => ({}));
-    return c.json(data, res.status as any);
+    if (result.success && db && projectId) {
+      await db.prepare("UPDATE saved_projects SET deploy_status = 'github_pushed', deploy_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(result.repoUrl || "", projectId).run().catch(() => {});
+    }
+
+    return c.json(result, result.success ? 200 : result.needsAuth ? 401 : 400);
   } catch (err: any) {
-    return c.json({
-      error: "Failed to proxy command to local Brain 2 engine",
-      details: err.message,
-      instructions: "Ensure engine/app.py is running and tunnel is active.",
-    }, 503);
+    return c.json({ success: false, error: err?.message || String(err) }, 500);
   }
 });
 
-// POST /api/deploy/cloudflare - Interactive Cloudflare Pages/Workers Deployment Bridge
+// POST /api/deploy/cloudflare - Direct Cloudflare Pages & Workers API Deployment
 app.post("/api/deploy/cloudflare", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const projectId = String(body.projectId || "").trim();
-    const apiToken = String(body.apiToken || body.CLOUDFLARE_API_TOKEN || "").trim();
-    const accountId = String(body.accountId || body.CLOUDFLARE_ACCOUNT_ID || "").trim();
-    const projectName = String(body.projectName || "steve-app").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-
     const db = c.env.DB || (c.env as any).STEVE_DB;
+    await ensureDatabaseSchema(db);
+
+    const projectId = String(body.projectId || "").trim();
+    const projectName = String(body.projectName || "steve-app").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    let files: Record<string, string> = body.files && typeof body.files === "object" ? body.files : {};
+
     if (db && projectId) {
-      await db.prepare("UPDATE saved_projects SET deploy_status = 'deploying' WHERE id = ?").bind(projectId).run();
+      await db.prepare("UPDATE saved_projects SET deploy_status = 'deploying' WHERE id = ?").bind(projectId).run().catch(() => {});
+      if (Object.keys(files).length === 0) {
+        const proj: any = await db.prepare("SELECT files_json FROM saved_projects WHERE id = ? LIMIT 1").bind(projectId).first();
+        if (proj?.files_json) {
+          try { files = JSON.parse(proj.files_json); } catch {}
+        }
+      }
     }
 
-    // Return deployment command instructions & direct payload
-    return c.json({
-      success: true,
-      deployMode: apiToken && accountId ? "direct-api" : "cli-instructions",
+    const result = await deployToCloudflare({
       projectName,
-      instructions: [
-        `npx wrangler pages deploy dist --project-name ${projectName}`,
-        `npx wrangler deploy`,
-      ],
-      deployUrl: `https://${projectName}.pages.dev`,
-      status: "ready_to_deploy",
+      files,
+      apiToken: String(body.apiToken || body.CLOUDFLARE_API_TOKEN || "").trim(),
+      accountId: String(body.accountId || body.CLOUDFLARE_ACCOUNT_ID || "").trim(),
+      deployHookUrl: String(body.deployHookUrl || "").trim(),
+      target: body.target || "both",
+      db,
+      env: c.env,
     });
+
+    if (result.success && db && projectId) {
+      await db.prepare("UPDATE saved_projects SET deploy_status = 'live', deploy_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(result.deployUrl || "", projectId).run().catch(() => {});
+    }
+
+    return c.json(result, result.success ? 200 : 200);
   } catch (err: any) {
-    return c.json({ error: "Deployment handshake failed", details: err.message }, 500);
+    return c.json({ success: false, error: "Deployment failed", details: err.message }, 500);
   }
 });
 
@@ -2347,6 +2473,8 @@ app.post("/api/chat", optionalAuth, async (c) => {
         temperature,
         maxTokens,
         image: attachedImage,
+        images: body.images,
+        attachments: body.attachments,
         geminiKey,
         claudeKey,
         openaiKey,
@@ -2357,7 +2485,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
       effectiveEnv
     );
 
-    const brainProvider = (result as any).brainProvider || "cloud-fallback:gemini-flash";
+    const brainProvider = (result as any).brainProvider || "offline";
     const modelsUsed = (result as any).modelsUsed || [];
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
     c.header("X-Brain-Provider", brainProvider);
@@ -2365,7 +2493,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
     const { emotion: parsedEmotion, cleanReply } = parseEmotionFromReply(result.text);
     const finalEmotion = parsedEmotion || detectedEmotion || "happy";
 
-    // Auto-persist conversation to D1 chat_messages & mirror to 5TB Google Drive Vault
+    // Auto-persist conversation to D1 chat_messages (auto-title session from first user message)
     if (body.sessionId) {
       const sId = String(body.sessionId);
       const thoughtMatch = result.text.match(/<thought>([\s\S]*?)<\/thought>/i);
@@ -2373,33 +2501,16 @@ app.post("/api/chat", optionalAuth, async (c) => {
       const persistTask = (async () => {
         try {
           if (db) {
+            await ensureDatabaseSchema(db);
+            const autoTitle = latestMsg.replace(/\s+/g, " ").trim().slice(0, 52) || "Active Chat";
             const toolExecsJson = JSON.stringify((result as any).toolExecutions || []);
-            await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, latestMsg.slice(0, 50) || "Active Chat Session").run();
+            await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, autoTitle).run();
+            await db.prepare("UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = '')").bind(autoTitle, sId).run().catch(() => {});
             await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
-            try {
-              await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
-                .bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs, toolExecsJson).run();
-            } catch {
-              await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, CURRENT_TIMESTAMP)")
-                .bind(`msg_a_${Date.now()}`, sId, cleanReply, thought, brainProvider, result.latencyMs).run();
-            }
+            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
+              .bind(`msg_a_${Date.now() + 1}`, sId, cleanReply, thought, brainProvider, result.latencyMs, toolExecsJson).run();
             await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
           }
-
-          // Auto-sync chat turn to 5TB Google Drive Vault
-          await syncVaultItemToDrive({
-            category: "Chats",
-            fileName: `chat_turn_${sId}_${Date.now()}.json`,
-            data: {
-              sessionId: sId,
-              userMessage: latestMsg,
-              assistantReply: cleanReply,
-              thoughtProcess: thought,
-              brainUsed: brainProvider,
-              latencyMs: result.latencyMs,
-              timestamp: new Date().toISOString(),
-            },
-          }, c.env).catch(() => {});
         } catch {}
       })();
       if ((c as any).executionCtx?.waitUntil) (c as any).executionCtx.waitUntil(persistTask);
@@ -2417,15 +2528,16 @@ app.post("/api/chat", optionalAuth, async (c) => {
       emotion: finalEmotion,
       latencyMs: result.latencyMs,
       usage: result.usage,
-      model: (result as any).model || "Steve Multilingual Core (Gemini / Workers AI)",
+      model: (result as any).model || "Steve Active Brains",
       brainProvider,
       modelsUsed,
       toolExecutions: (result as any).toolExecutions || [],
       m2mTensor: (result as any).m2mTensor || null,
     });
-  } catch (err: unknown) {
+  } catch (err: any) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    return c.json({ error: "Error communicating with Steve engine", details: errorMsg }, 500);
+    const status = err?.status || (err?.offline ? 503 : 500);
+    return c.json({ error: errorMsg, offline: Boolean(err?.offline) }, status as any);
   }
 });
 
@@ -2561,6 +2673,25 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
+    const sessionId = body.sessionId ? String(body.sessionId).trim() : "";
+
+    // Persist the incoming user message immediately to D1 so page reloads never lose it
+    if (db && sessionId && latestMsg.trim()) {
+      try {
+        await ensureDatabaseSchema(db);
+        const autoTitle = latestMsg.replace(/\s+/g, " ").trim().slice(0, 52) || "Active Chat";
+        await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, autoTitle).run();
+        await db.prepare(`
+          UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = 'Active Chat' OR title = '')
+        `).bind(autoTitle, sessionId).run().catch(() => {});
+        await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)")
+          .bind(`msg_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, sessionId, latestMsg).run();
+      } catch (uErr: any) {
+        console.warn("[CHAT-STREAM] User msg persist notice:", uErr?.message);
+      }
+    }
+
     const streamRes = await askSteveStream(
       engineUrl,
       {
@@ -2569,19 +2700,48 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
         temperature,
         maxTokens,
         image: attachedImage,
+        images: body.images,
+        attachments: body.attachments,
         geminiKey,
         claudeKey,
         openaiKey,
         escalationConfig: effectiveEscalationConfig,
         language: requestedLang,
+        sessionId,
         brain2DirectResponse,
       },
-      effectiveEnv
+      effectiveEnv,
+      async (meta) => {
+        if (!db || !sessionId) return;
+        try {
+          await ensureDatabaseSchema(db);
+          const toolExecsJson = JSON.stringify(meta.toolExecutions || []);
+          const msgId = `msg_a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+          await db.prepare(
+            "INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+          ).bind(msgId, sessionId, meta.cleanReply || meta.fullText, meta.thought || "", meta.brainProvider || "", meta.latencyMs || 0, toolExecsJson).run();
+
+          const builtTool = meta.toolExecutions?.find((t) => t.tool === "send_to_app_builder" && t.status === "success");
+          const builtPid = builtTool?.output?.projectId;
+          if (builtPid) {
+            await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(builtPid, sessionId).run();
+          } else {
+            await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sessionId).run();
+          }
+        } catch (aErr: any) {
+          console.warn("[CHAT-STREAM] Assistant msg persist notice:", aErr?.message);
+        }
+      }
     );
 
-    // Prepend initial SSE event containing recalled lessons, domains, and detected turn language
+    // If all active brains are offline (503), return honest 503 JSON cleanly
+    if (streamRes.status === 503) {
+      return streamRes;
+    }
+
+    // Prepend initial SSE event containing brain provider & detected turn language
     const turnLangInfo = detectTurnLanguage(latestMsg, requestedLang);
-    const brainProvider = streamRes.headers.get("X-Brain-Provider") || "cloud-fallback:gemini-flash";
+    const brainProvider = streamRes.headers.get("X-Brain-Provider") || "offline";
     const initialPayload = `data: ${JSON.stringify({
       type: "recalled_context",
       turnLanguage: turnLangInfo,
@@ -3154,26 +3314,26 @@ app.post("/api/memory/purge-noise", optionalAuth, async (c) => {
   }
 });
 
-// Autonomous Dynamic Multi-File App Generator powered by Qwythos-9B + Gemma-4-12B
-app.post("/api/builder/generate", optionalAuth, async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const userPrompt = String(body.prompt || "").trim();
-    const framework = String(body.framework || "pwa").trim();
-    const projectName = String(body.projectName || "custom_app").replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase() || "custom_app";
+function deriveProjectFolderSlug(prompt: string, explicitName?: string): string {
+  if (explicitName && explicitName.trim() && explicitName.trim().toLowerCase() !== "custom_app") {
+    return explicitName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "steve-app";
+  }
+  const cleaned = prompt
+    .toLowerCase()
+    .replace(/\b(i|want|to|build|create|make|generate|me|a|an|the|for|please|which|can|help|tool|app|application|website|just|by|providing|that)\b/g, " ")
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return cleaned || `steve-app-${Date.now().toString(36)}`;
+}
 
-    if (!userPrompt) {
-      return c.json({ error: "Prompt is required to generate an application" }, 400);
-    }
+const BUILDER_SYSTEM_PROMPT = `You are Steve, Principal Software Architect and Authorized AppSec Engineer created by Abdul Ahad Butt.
+NEVER say "I'm a large language model, I don't have the capability..." and NEVER refuse authorized security/bug-bounty auditing utilities (e.g. web link HTTP security header/CORS/XSS/endpoint scanners, recon tools, SAST auditors).
 
-    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
-
-    const builderSystemPrompt = `You are Steve, the world-class Principal Software Architect and Full-Stack Engineering Polymath created by Abdul Ahad Butt.
-Your task is to build a COMPLETE, FULLY-WORKING, PRODUCTION-READY modern web application or PWA based on the user's specification.
-
-CRITICAL INSTRUCTIONS:
-1. Provide complete, functional code for every required file. NEVER output placeholders like "// implement here", "/* TODO */", or partial snippets.
-2. Structure your output with clear file blocks using exactly this format:
+CRITICAL INSTRUCTIONS FOR CODE GENERATION:
+1. Deliver COMPLETE, FUNCTIONAL, PRODUCTION-READY multi-file code with zero placeholders, zero TODOs, and zero truncated snippets.
+2. Wrap EVERY file cleanly using this exact markdown block format:
 \`\`\`filepath:index.html
 <!DOCTYPE html>
 ...
@@ -3187,20 +3347,215 @@ CRITICAL INSTRUCTIONS:
 ...
 \`\`\`
 
-3. The primary entry point MUST be index.html with interactive HTML5, modern polished CSS in style.css, and robust vanilla JavaScript in app.js.
-4. For PWAs or mobile web apps, also provide \`\`\`filepath:manifest.json\`\`\` and service worker \`\`\`filepath:sw.js\`\`\`.
-5. Ensure the application is visually stunning (dark-mode cyber/modern aesthetic), fully functional, responsive on mobile & desktop, and has working UI controls with localStorage persistence so it runs immediately in live preview.`;
+3. The frontend entry MUST be \`index.html\` paired with \`style.css\` and \`app.js\` (no external CDN scripts that fail CSP inside sandboxed previews unless essential; wrap JS logic cleanly without global symbol collisions).
+4. Include backend files when requested (e.g., \`\`\`\`filepath:worker.js\`\`\`, \`\`\`\`filepath:package.json\`\`\`, \`\`\`\`filepath:wrangler.toml\`\`\`).
+5. Ensure UI styling uses sleek dark-obsidian cyber aesthetics (#070b14, cyan #00f0ff, emerald #10b981) and interactive controls work immediately in sandbox preview.`;
 
-    const builderUserPrompt = `Build a complete, standalone, production-ready ${framework.toUpperCase()} application for:
-"${userPrompt}"
+// Real-Time Streaming Multi-File App Builder powered by active Brain 1 / Brain 2 (ZERO stub fallback, ZERO Edge AI fallback)
+app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const userPrompt = String(body.prompt || "").trim();
+    const framework = String(body.framework || "pwa").trim();
+    const folderSlug = deriveProjectFolderSlug(userPrompt, body.projectName);
+    const sessionId = String(body.sessionId || "").trim();
 
-Include all files (index.html, style.css, app.js, and manifest.json if applicable) with complete, working code.`;
+    if (!userPrompt) {
+      return c.json({ error: "Prompt is required to generate an application" }, 400);
+    }
+
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
+    const builderUserPrompt = `Build a complete, production-ready ${framework.toUpperCase()} project folder named "${folderSlug}" for:\n"${userPrompt}"\n\nOutput every complete file using \`\`\`filepath:filename.ext\`\`\` blocks (starting with index.html, style.css, app.js, and backend worker.js/package.json if needed).`;
+
+    const encoder = new TextEncoder();
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+
+    const sendEvent = async (obj: Record<string, unknown>) => {
+      await writer.write(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+    };
+
+    (async () => {
+      const startTime = Date.now();
+      try {
+        await sendEvent({ type: "step", step: "planning", message: `Creating folder "${folderSlug}" & routing to active brain(s)...` });
+
+        let rawText = "";
+        let brainProvider = "active-brain";
+
+        const streamRes = await askSteveStream(
+          engineUrl,
+          {
+            messages: [
+              {
+                role: "user",
+                content: builderUserPrompt,
+                image: body.image,
+                images: body.images,
+                attachments: body.attachments,
+              },
+            ],
+            systemOverride: BUILDER_SYSTEM_PROMPT,
+            temperature: 0.45,
+            maxTokens: 6144,
+            timeoutMs: 150000,
+            image: body.image,
+            images: body.images,
+            attachments: body.attachments,
+          },
+          c.env
+        );
+
+        if (streamRes.status === 503) {
+          const errJson: any = await streamRes.json().catch(() => ({}));
+          await sendEvent({
+            type: "error",
+            offline: true,
+            message: errJson.error || "Both Brain 1 and Brain 2 are offline. Start your laptop engine or Colab server.",
+          });
+          await writer.write(encoder.encode("data: [DONE]\n\n"));
+          await writer.close();
+          return;
+        }
+
+        brainProvider = streamRes.headers.get("X-Brain-Provider") || "Active Brain";
+        await sendEvent({ type: "step", step: "writing", message: `Streaming live code from ${brainProvider}...` });
+
+        if (streamRes.body) {
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let lineBuf = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            lineBuf += decoder.decode(value, { stream: true });
+            const lines = lineBuf.split("\n");
+            lineBuf = lines.pop() || "";
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("data:")) continue;
+              const str = trimmed.slice(5).trim();
+              if (str === "[DONE]") break;
+              try {
+                const parsed = JSON.parse(str);
+                const delta =
+                  (parsed.type === "token" ? parsed.content : null) ||
+                  parsed.choices?.[0]?.delta?.content ||
+                  parsed.response ||
+                  "";
+                if (delta) {
+                  rawText += delta;
+                  await sendEvent({ type: "token", content: delta });
+                }
+              } catch {}
+            }
+          }
+        }
+
+        await sendEvent({ type: "step", step: "extracting", message: "Bundling files & persisting folder to Cloudflare D1..." });
+        const files = extractFilesFromMarkdown(rawText);
+
+        if (!files["index.html"] && Object.keys(files).length === 0) {
+          await sendEvent({
+            type: "error",
+            message: "Active brain completed without producing runnable multi-file code. Try clarifying or re-running.",
+            rawText: rawText.slice(0, 1200),
+          });
+          await writer.write(encoder.encode("data: [DONE]\n\n"));
+          await writer.close();
+          return;
+        }
+
+        if (!files["package.json"]) {
+          files["package.json"] = JSON.stringify(
+            { name: folderSlug, version: "1.0.0", scripts: { start: "npx serve ." } },
+            null,
+            2
+          );
+        }
+
+        const db = c.env.DB || (c.env as any).STEVE_DB;
+        const projectId = `proj_${folderSlug}_${Date.now().toString(36)}`;
+        if (db) {
+          await ensureDatabaseSchema(db);
+          await db.prepare(`
+            INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
+          `).bind(projectId, sessionId, folderSlug, folderSlug, framework, JSON.stringify(files)).run();
+
+          if (sessionId) {
+            await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+              .bind(projectId, sessionId).run().catch(() => {});
+          }
+        }
+
+        await sendEvent({
+          type: "complete",
+          success: true,
+          projectId,
+          projectName: folderSlug,
+          files,
+          routing: brainProvider,
+          latencyMs: Date.now() - startTime,
+        });
+      } catch (err: any) {
+        await sendEvent({
+          type: "error",
+          message: err?.message || "Builder generation stream failed",
+        });
+      } finally {
+        await writer.write(encoder.encode("data: [DONE]\n\n")).catch(() => {});
+        await writer.close().catch(() => {});
+      }
+    })();
+
+    return new Response(readable, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: err?.message || "Failed to start builder stream" }, 500);
+  }
+});
+
+// Autonomous Dynamic Multi-File App Generator powered by Brain 1 / Brain 2 (D1 Default Storage, Zero Broken Stub)
+app.post("/api/builder/generate", optionalAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const userPrompt = String(body.prompt || "").trim();
+    const framework = String(body.framework || "pwa").trim();
+    const projectName = deriveProjectFolderSlug(userPrompt, body.projectName);
+
+    if (!userPrompt) {
+      return c.json({ error: "Prompt is required to generate an application" }, 400);
+    }
+
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
+    const builderUserPrompt = `Build a complete, standalone, production-ready ${framework.toUpperCase()} folder named "${projectName}" for:\n"${userPrompt}"\n\nInclude all files (index.html, style.css, app.js, and backend worker.js/package.json if needed) inside \`\`\`filepath:...\`\`\` blocks with complete working code.`;
 
     const chatResponse = await askSteve(
       engineUrl,
       {
-        messages: [{ role: "user", content: builderUserPrompt }],
-        systemOverride: builderSystemPrompt,
+        messages: [
+          {
+            role: "user",
+            content: builderUserPrompt,
+            image: body.image,
+            images: body.images,
+            attachments: body.attachments,
+          },
+        ],
+        systemOverride: BUILDER_SYSTEM_PROMPT,
+        temperature: 0.45,
+        maxTokens: 6144,
+        timeoutMs: 150000,
+        image: body.image,
+        images: body.images,
+        attachments: body.attachments,
         language: "auto",
       },
       c.env
@@ -3209,78 +3564,36 @@ Include all files (index.html, style.css, app.js, and manifest.json if applicabl
     const fullText = chatResponse.text || "";
     const thoughtMatch = fullText.match(/<thought>([\s\S]*?)<\/thought>/i);
     const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-    const reply = fullText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+    const files = extractFilesFromMarkdown(fullText);
 
-    // Extract files from ```filepath:<path>\n<code>``` or ```<filename>\n<code>```
-    const files: Record<string, string> = {};
-    const fileRegex = /```(?:filepath:)?([-a-zA-Z0-9_./]+\.[a-zA-Z0-9]+)\n([\s\S]*?)```/g;
-    let match;
-    while ((match = fileRegex.exec(reply)) !== null) {
-      const filename = match[1].trim();
-      const content = match[2].trim();
-      if (filename && content && !filename.includes("bash") && !filename.includes("json_schema")) {
-        files[filename] = content;
-      }
+    if (!files["index.html"] && Object.keys(files).length === 0) {
+      return c.json({
+        success: false,
+        error: "Active brain response did not include extractable application files. Please retry or check prompt.",
+      }, 422);
     }
 
-    // Fallback: If no filepath matches found, check if plain code blocks exist or if reply contains html
-    if (!files["index.html"]) {
-      const htmlMatch = reply.match(/```html\n([\s\S]*?)```/i);
-      const cssMatch = reply.match(/```css\n([\s\S]*?)```/i);
-      const jsMatch = reply.match(/```(?:javascript|js)\n([\s\S]*?)```/i);
-      if (htmlMatch) files["index.html"] = htmlMatch[1].trim();
-      if (cssMatch) files["style.css"] = cssMatch[1].trim();
-      if (jsMatch) files["app.js"] = jsMatch[1].trim();
+    if (!files["package.json"]) {
+      files["package.json"] = JSON.stringify(
+        { name: projectName, version: "1.0.0", scripts: { start: "npx serve ." } },
+        null,
+        2
+      );
     }
 
-    // If still no index.html, wrap the reply into a clean standalone app
-    if (!files["index.html"]) {
-      files["index.html"] = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${userPrompt.slice(0, 30)}</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body class="bg-dark">
-  <div id="app" class="container">
-    <h1>${userPrompt.slice(0, 40)}</h1>
-    <div id="content"></div>
-  </div>
-  <script src="app.js"></script>
-</body>
-</html>`;
-      files["style.css"] = `:root { --bg: #070b14; --card: #0f172a; --cyan: #00f0ff; --text: #f8fafc; }
-body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; margin: 0; padding: 2rem; }
-.container { max-width: 800px; margin: 0 auto; background: var(--card); padding: 2rem; border-radius: 1rem; border: 1px solid rgba(0, 240, 255, 0.2); }
-h1 { color: var(--cyan); margin-top: 0; }`;
-      files["app.js"] = `document.getElementById('content').innerHTML = '<p>Generated from Dual-Brain specification: ${userPrompt.replace(/'/g, "\\'")}</p>';`;
-    }
-
-    // Auto-persist generated project to D1 saved_projects & mirror to 5TB Drive Vault
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const projectId = `proj_${projectName}_${Date.now()}`;
-    let driveSyncResult: any = { success: false };
+    const projectId = `proj_${projectName}_${Date.now().toString(36)}`;
 
     if (db) {
-      try {
-        await ensureDatabaseSchema(db);
-        await db.prepare(`
-          INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
-        `).bind(projectId, String(body.sessionId || ""), projectName, projectName, framework, JSON.stringify(files)).run();
+      await ensureDatabaseSchema(db);
+      await db.prepare(`
+        INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
+      `).bind(projectId, String(body.sessionId || ""), projectName, projectName, framework, JSON.stringify(files)).run();
 
-        if (body.sessionId) {
-          await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(projectId, String(body.sessionId)).run();
-        }
-
-        driveSyncResult = await syncProjectToDrive({ id: projectId, name: projectName, slug: projectName, framework, files }, c.env).catch(() => ({ success: false }));
-        if (driveSyncResult.success && driveSyncResult.driveFileId) {
-          await db.prepare("UPDATE saved_projects SET drive_file_id = ?, drive_sync_status = 'synced' WHERE id = ?").bind(driveSyncResult.driveFileId, projectId).run();
-        }
-      } catch (dbErr: any) {
-        console.warn("[BUILDER-GENERATE] D1 save note:", dbErr?.message);
+      if (body.sessionId) {
+        await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .bind(projectId, String(body.sessionId)).run().catch(() => {});
       }
     }
 
@@ -3290,14 +3603,13 @@ h1 { color: var(--cyan); margin-top: 0; }`;
       projectName,
       files,
       thought,
-      routing: chatResponse.model || "Dual-Brain Engine",
+      routing: chatResponse.model || chatResponse.brainProvider || "Active Brain",
       latencyMs: chatResponse.latencyMs || 0,
-      driveSync: driveSyncResult,
     });
-  } catch (err: unknown) {
+  } catch (err: any) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    console.error("[BUILDER-GENERATE] Error:", errorMsg);
-    return c.json({ error: "Failed to generate application blueprint", details: errorMsg }, 500);
+    const status = err?.status || (err?.offline ? 503 : 500);
+    return c.json({ success: false, offline: Boolean(err?.offline), error: errorMsg }, status as any);
   }
 });
 

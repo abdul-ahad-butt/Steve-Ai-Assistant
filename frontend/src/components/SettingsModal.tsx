@@ -104,7 +104,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // ── Brain endpoints state (from BrainConfigModal) ────────────────
   const [colabUrl, setColabUrl] = useState<string>("https://supplemental-admit-rough-downloads.trycloudflare.com");
-  const [engineUrl, setEngineUrl] = useState<string>("http://127.0.0.1:8000");
+  const [engineUrl, setEngineUrl] = useState<string>("");
+
+  // ── GitHub, Cloudflare & Google Drive Integration Credentials ────
+  const [githubPat, setGithubPat] = useState<string>("");
+  const [cfApiToken, setCfApiToken] = useState<string>("");
+  const [cfAccountId, setCfAccountId] = useState<string>("");
+  const [driveAccessToken, setDriveAccessToken] = useState<string>("");
+  const [secretStatus, setSecretStatus] = useState<{ hasGithubToken: boolean; hasCfToken: boolean; hasDriveToken: boolean }>({
+    hasGithubToken: false,
+    hasCfToken: false,
+    hasDriveToken: false,
+  });
+  const [savingSecrets, setSavingSecrets] = useState(false);
+  const [secretsSavedMsg, setSecretsSavedMsg] = useState<string | null>(null);
   const [testingBrain1, setTestingBrain1] = useState(false);
   const [testResult1, setTestResult1] = useState<{ online: boolean; latencyMs?: number; error?: string } | null>(null);
   const [testingBrain2, setTestingBrain2] = useState(false);
@@ -166,6 +179,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDriveWebhookUrl(fallback);
     });
     api.getDriveTemplate().then((code) => setDriveTemplateCode(code)).catch(() => {});
+    api.getIntegrationSecrets().then((sec) => {
+      setSecretStatus({
+        hasGithubToken: sec.hasGithubToken,
+        hasCfToken: sec.hasCfToken,
+        hasDriveToken: sec.hasDriveToken,
+      });
+      if (sec.cfAccountId) setCfAccountId(sec.cfAccountId);
+    }).catch(() => {});
   }, [isOpen, systemPrompt]);
 
   if (!isOpen) return null;
@@ -194,8 +215,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTestResult2(null);
     try {
       if (trimmed.includes("127.0.0.1") || trimmed.includes("localhost")) {
-        const localCheck = await api.checkLocalhostDirect();
-        setTestResult2(localCheck);
+        setTestResult2({
+          online: false,
+          error: "Paste your Cloudflare Tunnel URL (https://xxxx.trycloudflare.com); laptop engine auto-registers on startup.",
+        });
       } else {
         const res = await api.testBrainEndpoint(trimmed);
         setTestResult2(res);
@@ -473,7 +496,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Use <code>http://127.0.0.1:8000</code> when working on this PC, or paste your Cloudflare tunnel URL for remote mobile / Telegram access:
+                  Your laptop engine (<code>wake_gemma_brain2.py</code>) automatically registers its live Cloudflare Tunnel URL on startup, or paste it below:
                 </p>
 
                 <div className="space-y-2">
@@ -484,7 +507,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="text"
                         value={engineUrl}
                         onChange={(e) => setEngineUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:8000 or https://xxxx.trycloudflare.com"
+                        placeholder="https://xxxx.trycloudflare.com"
                         className="w-full bg-transparent text-xs text-emerald-200 placeholder-slate-600 outline-none font-mono"
                       />
                     </div>
@@ -496,17 +519,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       {testingBrain2 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
                       <span>{testingBrain2 ? "Pinging..." : "Test"}</span>
-                    </button>
-                  </div>
-
-                  {/* Quick Presets */}
-                  <div className="flex items-center space-x-2">
-                    <button
-                      type="button"
-                      onClick={() => setEngineUrl("http://127.0.0.1:8000")}
-                      className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#131e33] border border-[#213352] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition-colors cursor-pointer"
-                    >
-                      💻 Use Localhost (http://127.0.0.1:8000)
                     </button>
                   </div>
 
@@ -1140,6 +1152,124 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <pre className="p-3 rounded-lg bg-[#050811] border border-[#1b263b] text-[10px] font-mono text-slate-300 max-h-48 overflow-y-auto leading-tight">
                         {driveTemplateCode}
                       </pre>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* ── GitHub Auto-Push & Cloudflare Deploy Credentials ─── */}
+              <div className="glass-panel p-4 rounded-xl border border-purple-500/40 space-y-3 bg-[#0d1424]">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-purple-200 uppercase tracking-wider font-mono">
+                    🚀 Autonomous GitHub & Cloudflare Deploy Keys
+                  </span>
+                  <span className="text-[10px] font-mono text-emerald-300">
+                    Stored in D1 Vault
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 text-xs font-mono">
+                  <div>
+                    <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
+                      <span>GitHub Personal Access Token (PAT):</span>
+                      <span className={secretStatus.hasGithubToken ? "text-emerald-400" : "text-slate-500"}>
+                        {secretStatus.hasGithubToken ? "✓ Saved" : "Not configured"}
+                      </span>
+                    </label>
+                    <input
+                      type="password"
+                      value={githubPat}
+                      onChange={(e) => setGithubPat(e.target.value)}
+                      placeholder="ghp_... (repo + workflow scope)"
+                      className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
+                        <span>Cloudflare API Token:</span>
+                        <span className={secretStatus.hasCfToken ? "text-emerald-400" : "text-slate-500"}>
+                          {secretStatus.hasCfToken ? "✓ Saved" : "Not set"}
+                        </span>
+                      </label>
+                      <input
+                        type="password"
+                        value={cfApiToken}
+                        onChange={(e) => setCfApiToken(e.target.value)}
+                        placeholder="Cloudflare Pages/Workers Token"
+                        className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-300 mb-1 block text-[11px]">
+                        Cloudflare Account ID:
+                      </label>
+                      <input
+                        type="text"
+                        value={cfAccountId}
+                        onChange={(e) => setCfAccountId(e.target.value)}
+                        placeholder="32-char Cloudflare Account ID"
+                        className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
+                      <span>Google Drive OAuth Access Token (Optional):</span>
+                      <span className={secretStatus.hasDriveToken ? "text-emerald-400" : "text-slate-500"}>
+                        {secretStatus.hasDriveToken ? "✓ Connected" : "Using 5TB Apps Script"}
+                      </span>
+                    </label>
+                    <input
+                      type="password"
+                      value={driveAccessToken}
+                      onChange={(e) => setDriveAccessToken(e.target.value)}
+                      placeholder="ya29.... (leave empty to use 5TB Vault Webhook)"
+                      className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSecrets}
+                    onClick={async () => {
+                      setSavingSecrets(true);
+                      setSecretsSavedMsg(null);
+                      try {
+                        await api.saveIntegrationSecrets({
+                          githubToken: githubPat.trim() || undefined,
+                          cfApiToken: cfApiToken.trim() || undefined,
+                          cfAccountId: cfAccountId.trim() || undefined,
+                          driveAccessToken: driveAccessToken.trim() || undefined,
+                        });
+                        const sec = await api.getIntegrationSecrets();
+                        setSecretStatus({
+                          hasGithubToken: sec.hasGithubToken,
+                          hasCfToken: sec.hasCfToken,
+                          hasDriveToken: sec.hasDriveToken,
+                        });
+                        setGithubPat("");
+                        setCfApiToken("");
+                        setDriveAccessToken("");
+                        setSecretsSavedMsg("Integration credentials saved to D1!");
+                        setTimeout(() => setSecretsSavedMsg(null), 3000);
+                      } catch (err: any) {
+                        setSecretsSavedMsg(`Failed: ${err?.message || "error"}`);
+                      } finally {
+                        setSavingSecrets(false);
+                      }
+                    }}
+                    className="w-full px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-600 hover:brightness-110 text-white font-bold text-xs flex items-center justify-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {savingSecrets ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>Save Deploy & Drive Credentials</span>
+                  </button>
+
+                  {secretsSavedMsg && (
+                    <div className="p-2 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-[11px]">
+                      {secretsSavedMsg}
                     </div>
                   )}
                 </div>

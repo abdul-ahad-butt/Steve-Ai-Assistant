@@ -21,11 +21,17 @@ import {
   Loader2,
   Save,
   Rocket,
+  Cloud,
+  Pencil,
+  StopCircle,
+  ExternalLink,
 } from "lucide-react";
 import { downloadZip } from "../lib/zip";
-import { api, type SavedProjectItem } from "../lib/api";
+import { api, type SavedProjectItem, type AttachmentItem } from "../lib/api";
 import { DeploymentActionCard } from "./DeploymentActionCard";
 import { TerminalDrawer } from "./TerminalDrawer";
+import { AttachmentButtons, AttachmentPreviewList } from "./AttachmentBar";
+import { extractClipboardAttachments, processFileList } from "../lib/attachments";
 
 // Pre-packaged Starter Templates
 const STARTER_TEMPLATES: Record<
@@ -43,6 +49,7 @@ const STARTER_TEMPLATES: Record<
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0a0f1d">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="manifest" href="manifest.json">
   <title>Expense Tracker</title>
@@ -341,13 +348,52 @@ export const ProjectBuilderTab: React.FC = () => {
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
 
-  // Cloudflare D1 & 5TB Google Drive persistence states
+  // Cloudflare D1 & Google Drive lifecycle states
   const [savedProjects, setSavedProjects] = useState<SavedProjectItem[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string>("");
   const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [isUploadingToDrive, setIsUploadingToDrive] = useState<boolean>(false);
+  const [isDeletingProject, setIsDeletingProject] = useState<boolean>(false);
+  const [isRenamingFolder, setIsRenamingFolder] = useState<boolean>(false);
+  const [renameDraft, setRenameDraft] = useState<string>("");
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<{ text: string; url?: string } | null>(null);
   const [showDeploymentPanel, setShowDeploymentPanel] = useState<boolean>(false);
+  const [deployModalTab, setDeployModalTab] = useState<"github" | "cloudflare" | "firebase">("github");
   const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
+  const [builderAttachments, setBuilderAttachments] = useState<AttachmentItem[]>([]);
+  const [isDraggingBuilder, setIsDraggingBuilder] = useState<boolean>(false);
+  const [brainMode, setBrainMode] = useState<"dual" | "brain1_only" | "brain2_only" | "offline">("offline");
+  const builderAbortRef = React.useRef<AbortController | null>(null);
+
+  // Track live Brain 1 / Brain 2 topology dynamically for CTA label
+  useEffect(() => {
+    const syncBrains = async () => {
+      try {
+        const st = await api.getLiveBrainStatus();
+        const b1 = Boolean(st?.primaryBrain?.online);
+        const b2 = Boolean(st?.secondaryBrain?.online);
+        setBrainMode(b1 && b2 ? "dual" : b1 ? "brain1_only" : b2 ? "brain2_only" : "offline");
+      } catch {}
+    };
+    syncBrains();
+    const t = setInterval(syncBrains, 12000);
+    window.addEventListener("steve:brain-endpoints-updated", syncBrains);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("steve:brain-endpoints-updated", syncBrains);
+    };
+  }, []);
+
+  // Listen for quick-option deploy/Drive triggers from Chat
+  useEffect(() => {
+    const handleOpenDeploy = (e: Event) => {
+      const custom = e as CustomEvent<{ mode?: "github" | "cloudflare" | "firebase" }>;
+      if (custom.detail?.mode) setDeployModalTab(custom.detail.mode);
+      setShowDeploymentPanel(true);
+    };
+    window.addEventListener("steve:open-deploy-modal", handleOpenDeploy);
+    return () => window.removeEventListener("steve:open-deploy-modal", handleOpenDeploy);
+  }, []);
 
   // Auto-restore previous project from Cloudflare D1 or ?project=<id> URL parameter on mount
   useEffect(() => {
@@ -449,12 +495,12 @@ export const ProjectBuilderTab: React.FC = () => {
     if (proj.framework) setAppFramework(proj.framework);
   };
 
-  const handleSaveToCloudAndDrive = async () => {
+  const handleSaveToD1 = async () => {
     setIsSavingProject(true);
     setSaveSuccessMsg(null);
     try {
       const res = await api.saveProject({
-        id: currentProjectId || `proj_${Date.now()}`,
+        id: currentProjectId || `proj_${projectName}_${Date.now()}`,
         name: projectName,
         files,
         framework: appFramework,
@@ -462,58 +508,191 @@ export const ProjectBuilderTab: React.FC = () => {
       if (res.success && res.project) {
         setCurrentProjectId(res.project.id);
         localStorage.setItem("steve_active_project_id", res.project.id);
-        setSaveSuccessMsg("Project persisted to Cloudflare D1 & mirrored to 5TB Drive Vault!");
+        setSaveSuccessMsg({ text: `Folder "${projectName}" saved to Cloudflare D1.` });
         setTimeout(() => setSaveSuccessMsg(null), 4000);
         const updated = await api.getSavedProjects();
         if (updated.projects) setSavedProjects(updated.projects);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      alert(`Failed to save project: ${msg}`);
+      alert(`Failed to save project to D1: ${msg}`);
     } finally {
       setIsSavingProject(false);
     }
   };
 
+  // Upload entire project folder to Google Drive AND automatically delete from D1 upon HTTP 200 confirmation
+  const handleSaveToGoogleDriveAndPurge = async () => {
+    if (!Object.keys(files).length) return;
+    setIsUploadingToDrive(true);
+    setSaveSuccessMsg(null);
+    try {
+      const pid = currentProjectId || `proj_${projectName}_${Date.now()}`;
+      const res = await api.saveProjectToDrive(pid, {
+        name: projectName,
+        framework: appFramework,
+        files,
+      });
+      if (res.success) {
+        if (res.purgedFromD1) {
+          setSavedProjects((prev) => prev.filter((p) => p.id !== pid));
+          if (currentProjectId === pid) {
+            setCurrentProjectId("");
+            localStorage.removeItem("steve_active_project_id");
+          }
+        }
+        setSaveSuccessMsg({
+          text: res.purgedFromD1
+            ? `Saved "${projectName}" to Google Drive & automatically deleted from Cloudflare D1!`
+            : `Saved "${projectName}" to Google Drive!`,
+          url: res.driveViewUrl,
+        });
+      } else {
+        alert(`Google Drive upload failed (project kept safely in D1): ${res.error || "Check Drive settings"}`);
+      }
+    } catch (err: any) {
+      alert(`Google Drive upload error (project kept safely in D1): ${err?.message || String(err)}`);
+    } finally {
+      setIsUploadingToDrive(false);
+    }
+  };
+
+  useEffect(() => {
+    const onDriveTrigger = () => {
+      handleSaveToGoogleDriveAndPurge();
+    };
+    window.addEventListener("steve:trigger-save-to-drive", onDriveTrigger);
+    return () => window.removeEventListener("steve:trigger-save-to-drive", onDriveTrigger);
+  }, [currentProjectId, projectName, appFramework, files]);
+
+  // Inline Rename Project Folder (updates Cloudflare D1 immediately)
+  const handleConfirmRenameFolder = async () => {
+    const clean = renameDraft.trim().replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    setIsRenamingFolder(false);
+    if (!clean || clean === projectName) return;
+    setProjectName(clean);
+    if (currentProjectId) {
+      try {
+        await api.renameProject(currentProjectId, clean);
+        const updated = await api.getSavedProjects();
+        if (updated.projects) setSavedProjects(updated.projects);
+        setSaveSuccessMsg({ text: `Renamed folder to "${clean}" in D1.` });
+        setTimeout(() => setSaveSuccessMsg(null), 3000);
+      } catch {}
+    }
+  };
+
+  // Delete entire project (immediately purges Cloudflare D1)
+  const handleDeleteProjectFromD1 = async () => {
+    if (!confirm(`Delete project "${projectName}" and purge its code & metadata from Cloudflare D1 immediately?`)) {
+      return;
+    }
+    setIsDeletingProject(true);
+    try {
+      const pidToDelete = currentProjectId;
+      if (pidToDelete) {
+        await api.deleteProject(pidToDelete);
+      }
+      const nextList = savedProjects.filter((p) => p.id !== pidToDelete);
+      setSavedProjects(nextList);
+      localStorage.removeItem("steve_active_project_id");
+
+      if (nextList.length > 0 && nextList[0].files) {
+        const nextProj = nextList[0];
+        setCurrentProjectId(nextProj.id);
+        setProjectName(nextProj.name);
+        setFiles(nextProj.files || {});
+        const firstF = Object.keys(nextProj.files || {})[0] || "index.html";
+        setActiveFile(firstF);
+        setEditorContent((nextProj.files && nextProj.files[firstF]) || "");
+      } else {
+        setCurrentProjectId("");
+        const fallbackTmpl = STARTER_TEMPLATES["pwa_expense_tracker"];
+        setProjectName("mobile-expense-tracker");
+        setFiles(fallbackTmpl.files);
+        setActiveFile("index.html");
+        setEditorContent(fallbackTmpl.files["index.html"]);
+      }
+
+      setSaveSuccessMsg({ text: `Purged "${projectName}" cleanly from Cloudflare D1.` });
+      setTimeout(() => setSaveSuccessMsg(null), 4000);
+    } catch (err: any) {
+      alert(`Failed to delete project: ${err?.message || String(err)}`);
+    } finally {
+      setIsDeletingProject(false);
+    }
+  };
+
+  const handleStopGeneration = () => {
+    builderAbortRef.current?.abort("Cancelled by user");
+    builderAbortRef.current = null;
+    setIsGenerating(false);
+    setGenerationStatus("Generation cancelled.");
+  };
+
   const handleGenerateCustomApp = async () => {
     const trimmed = customPrompt.trim();
-    if (!trimmed) return;
+    if (!trimmed && builderAttachments.length === 0) return;
+
+    const currentAtts = [...builderAttachments];
+    const imageUrls: string[] = [];
+    for (const a of currentAtts) {
+      if (a.dataUrl) imageUrls.push(a.dataUrl);
+      if (a.frames) imageUrls.push(...a.frames);
+    }
+
+    const ctrl = new AbortController();
+    builderAbortRef.current = ctrl;
+
     setIsGenerating(true);
-    setGenerationStatus("🧠 Brain 1 (Qwythos-9B) & Brain 2 (Gemma-4-12B) synthesizing full stack architecture...");
+    setGenerationStatus(`Connecting to active brain(s) & creating project folder...`);
+
+    let streamedRaw = "";
+
     try {
-      const res = await api.generateApp(trimmed, appFramework);
+      const res = await api.generateAppStream(trimmed || "Build app based on attached files/screenshots", appFramework, {
+        sessionId: localStorage.getItem("steve_active_session_id") || undefined,
+        attachments: currentAtts,
+        images: imageUrls,
+        signal: ctrl.signal,
+        onEvent: (event) => {
+          if (event.type === "step") {
+            setGenerationStatus(event.message);
+          } else if (event.type === "token") {
+            streamedRaw += event.content;
+            // Live stream output in editor while building
+            setEditorContent(streamedRaw.slice(-12000));
+          }
+        },
+      });
+
       if (res.success && res.files && Object.keys(res.files).length > 0) {
         setFiles(res.files);
         const firstFile = res.files["index.html"] ? "index.html" : Object.keys(res.files)[0];
         setActiveFile(firstFile);
         setEditorContent(res.files[firstFile] || "");
-        const pName = res.projectName || "custom_app";
+        const pName = res.projectName || "steve-app";
         setProjectName(pName);
-        setGenerationStatus(`Architecture generated successfully by ${res.routing || "Dual-Brain Engine"} (${res.latencyMs || 0}ms).`);
-        setTimeout(() => setGenerationStatus(null), 5000);
+        if (res.projectId) {
+          setCurrentProjectId(res.projectId);
+          localStorage.setItem("steve_active_project_id", res.projectId);
+        }
+        setBuilderAttachments([]);
+        setGenerationStatus(`Built "${pName}" (${Object.keys(res.files).length} files) via ${res.routing || "Active Brain"} (${res.latencyMs || 0}ms). Saved in D1.`);
+        setTimeout(() => setGenerationStatus(null), 6000);
 
-        // Auto-save generated project to Cloudflare D1 & 5TB Google Drive Vault
-        api.saveProject({
-          name: pName,
-          files: res.files,
-          framework: appFramework,
-        }).then((saveRes) => {
-          if (saveRes.project) {
-            setCurrentProjectId(saveRes.project.id);
-            localStorage.setItem("steve_active_project_id", saveRes.project.id);
-            api.getSavedProjects().then((pRes) => {
-              if (pRes.projects) setSavedProjects(pRes.projects);
-            });
-          }
+        api.getSavedProjects().then((pRes) => {
+          if (pRes.projects) setSavedProjects(pRes.projects);
         }).catch(() => {});
       } else {
         setGenerationStatus(res.error || "Generation complete");
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setGenerationStatus(`Generation failed: ${msg}`);
+      setGenerationStatus(msg.includes("aborted") ? "Generation cancelled." : `Generation failed: ${msg}`);
     } finally {
       setIsGenerating(false);
+      builderAbortRef.current = null;
     }
   };
 
@@ -557,21 +736,26 @@ export const ProjectBuilderTab: React.FC = () => {
     setActiveFile(cleanName);
   };
 
-  // Delete current file
-  const handleDeleteFile = (fileName: string) => {
+  // Delete current file (and sync deletion to D1 if project is persisted)
+  const handleDeleteFile = async (fileName: string) => {
     if (Object.keys(files).length <= 1) {
       alert("Cannot delete the only file in the project.");
       return;
     }
-    if (confirm(`Are you sure you want to delete ${fileName}?`)) {
-      setFiles((prev) => {
-        const next = { ...prev };
-        delete next[fileName];
-        return next;
-      });
-      const remaining = Object.keys(files).filter((k) => k !== fileName);
-      if (activeFile === fileName) {
-        setActiveFile(remaining[0]);
+    if (!confirm(`Are you sure you want to delete ${fileName}?`)) return;
+
+    const next = { ...files };
+    delete next[fileName];
+    setFiles(next);
+    const remaining = Object.keys(next);
+    if (activeFile === fileName && remaining.length > 0) {
+      setActiveFile(remaining[0]);
+    }
+    if (currentProjectId && currentProjectId !== "active-builder") {
+      try {
+        await api.updateProjectFiles(currentProjectId, next);
+      } catch (err) {
+        console.warn("D1 file delete sync warning:", err);
       }
     }
   };
@@ -628,48 +812,80 @@ export const ProjectBuilderTab: React.FC = () => {
 })();
 </script>`;
 
-    // Inline style.css and app.js into index.html so the browser never fetches /style.css or /app.js from pages.dev
+    // Inline style.css and app.js into index.html using function replacers ($-safe) and isolated IIFE scope
+    const safeStyleBlock = css ? `<style>\n${css}\n</style>` : "";
+    const safeJsBlock = js
+      ? `<script>\n(function(){\n'use strict';\n${js}\n})();\n</script>`
+      : "";
+
+    let cssInjected = false;
+    let jsInjected = false;
+    let shimInjected = false;
     let bundled = html;
+
     bundled = bundled.replace(
       /<link[^>]*href=["']\.?\/?style\.css["'][^>]*>/gi,
-      css ? `<style>\n${css}\n</style>` : ""
+      () => {
+        if (!css || cssInjected) return "";
+        cssInjected = true;
+        return safeStyleBlock;
+      }
     );
     bundled = bundled.replace(
       /<script[^>]*src=["']\.?\/?app\.js["'][^>]*><\/script>/gi,
-      js ? `${storageShim}\n<script>\n${js}\n</script>` : ""
+      () => {
+        if (jsInjected) return "";
+        jsInjected = true;
+        if (!shimInjected) {
+          shimInjected = true;
+          return js ? `${storageShim}\n${safeJsBlock}` : storageShim;
+        }
+        return safeJsBlock;
+      }
     );
 
-    // If style.css or app.js wasn't linked via tag, inject them into head/body
-    if (css && !bundled.includes(css)) {
+    // If style.css or app.js wasn't linked via tag, inject each at most once into head/body
+    if (css && !cssInjected) {
+      cssInjected = true;
       if (bundled.includes("</head>")) {
-        bundled = bundled.replace("</head>", `<style>\n${css}\n</style></head>`);
+        bundled = bundled.replace("</head>", () => `${safeStyleBlock}</head>`);
       } else {
-        bundled = `<style>\n${css}\n</style>${bundled}`;
+        bundled = `${safeStyleBlock}${bundled}`;
       }
     }
-    if (!bundled.includes(storageShim)) {
+    if (!shimInjected) {
+      shimInjected = true;
       if (bundled.includes("<head>")) {
-        bundled = bundled.replace("<head>", `<head>\n${storageShim}`);
+        bundled = bundled.replace("<head>", () => `<head>\n${storageShim}`);
       } else {
         bundled = `${storageShim}\n${bundled}`;
       }
     }
-    if (js && !bundled.includes(js)) {
+    if (js && !jsInjected) {
+      jsInjected = true;
       if (bundled.includes("</body>")) {
-        bundled = bundled.replace("</body>", `<script>\n${js}\n</script></body>`);
+        bundled = bundled.replace("</body>", () => `${safeJsBlock}</body>`);
       } else {
-        bundled = `${bundled}\n<script>\n${js}\n</script>`;
+        bundled = `${bundled}\n${safeJsBlock}`;
       }
     }
     return bundled;
   }, [files]);
+
+  const previewKey = useMemo(() => {
+    let hash = 0;
+    for (let i = 0; i < livePreviewHtml.length; i++) {
+      hash = (hash * 31 + livePreviewHtml.charCodeAt(i)) | 0;
+    }
+    return `${currentProjectId || "local"}-${livePreviewHtml.length}-${hash}`;
+  }, [livePreviewHtml, currentProjectId]);
 
   // Download Project (.zip)
   const handleDownloadZip = () => {
     downloadZip(files, `${projectName}.zip`);
   };
 
-  // Write Project to local disk via Cloudflare Worker proxy or local engine
+  // Write Project to local disk via Cloudflare Worker proxy (never loopback from browser)
   const handleWriteToLocalDisk = async () => {
     setIsWritingToDisk(true);
     setWriteDiskResult(null);
@@ -682,21 +898,11 @@ export const ProjectBuilderTab: React.FC = () => {
       if (data && data.success) {
         detailMsg = `Successfully wrote ${data.written_count} files into ${data.project_path}`;
         success = true;
+      } else if (data && (data as { error?: string }).error) {
+        detailMsg = (data as { error?: string }).error || "";
       }
-    } catch {
-      // Fallback if running on laptop direct
-      try {
-        const res = await fetch("http://127.0.0.1:8000/api/local/write-project", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ project_name: projectName, files }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          detailMsg = `Successfully wrote ${data.written_count} files into ${data.project_path}`;
-          success = true;
-        }
-      } catch {}
+    } catch (err) {
+      detailMsg = err instanceof Error ? err.message : "";
     }
 
     setIsWritingToDisk(false);
@@ -704,12 +910,13 @@ export const ProjectBuilderTab: React.FC = () => {
       setWriteDiskResult(detailMsg);
     } else {
       setWriteDiskResult(
-        "Could not connect to laptop engine. Ensure Brain 2 is online on your PC."
+        detailMsg ||
+          "Brain 2 laptop engine is offline. Projects are safely stored in Cloudflare D1 until Brain 2 reconnects."
       );
     }
   };
 
-  // Run command in PowerShell via Cloudflare Worker proxy or local engine
+  // Run command in PowerShell via Cloudflare Worker proxy (never loopback from browser)
   const handleRunPowerShell = async () => {
     setIsExecutingShell(true);
     setShellOutput(null);
@@ -718,33 +925,25 @@ export const ProjectBuilderTab: React.FC = () => {
 
     try {
       const data = await api.execShellCommand(shellCommand, projectName);
-      if (data && data.success !== false) {
+      if (data && data.success !== false && !(data as { offline?: boolean }).offline) {
         setShellOutput({
           stdout: data.stdout,
           stderr: data.stderr,
           exitCode: data.exit_code,
         });
         completed = true;
-      }
-    } catch {
-      // Fallback if running on laptop direct
-      try {
-        const res = await fetch("http://127.0.0.1:8000/api/local/exec-shell", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ command: shellCommand, project_name: projectName, confirmed: true }),
+      } else if (data && ((data as { stderr?: string; error?: string }).stderr || (data as { error?: string }).error)) {
+        setShellOutput({
+          stdout: "",
+          stderr:
+            (data as { stderr?: string }).stderr ||
+            (data as { error?: string }).error ||
+            "Brain 2 laptop engine is offline.",
+          exitCode: 1,
         });
-        if (res.ok) {
-          const data = await res.json();
-          setShellOutput({
-            stdout: data.stdout,
-            stderr: data.stderr,
-            exitCode: data.exit_code,
-          });
-          completed = true;
-        }
-      } catch {}
-    }
+        completed = true;
+      }
+    } catch {}
 
     setIsExecutingShell(false);
     if (!completed) {
@@ -820,16 +1019,40 @@ export const ProjectBuilderTab: React.FC = () => {
             <option value="portfolio_website">🌐 Modern Portfolio Website</option>
           </select>
 
-          {/* Persist to D1 and 5TB Drive Vault */}
+          {/* Save to D1 */}
           <button
             type="button"
-            onClick={handleSaveToCloudAndDrive}
-            disabled={isSavingProject}
+            onClick={handleSaveToD1}
+            disabled={isSavingProject || isUploadingToDrive || isDeletingProject}
             className="px-3 py-1.5 rounded-xl bg-purple-950/80 border border-purple-500/50 hover:bg-purple-900/80 text-purple-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
-            title="Persist to Cloudflare D1 & Mirror to 5TB Google Drive Vault"
+            title="Save project folder to Cloudflare D1 Database"
           >
             {isSavingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            <span>{isSavingProject ? "Saving..." : "Save to Cloud & Drive"}</span>
+            <span>{isSavingProject ? "Saving D1..." : "Save to D1"}</span>
+          </button>
+
+          {/* Upload Folder to Google Drive & Purge D1 */}
+          <button
+            type="button"
+            onClick={handleSaveToGoogleDriveAndPurge}
+            disabled={isUploadingToDrive || isSavingProject || isDeletingProject}
+            className="px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 hover:bg-emerald-900/80 text-emerald-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
+            title="Upload project folder to Google Drive Vault & clean up D1 storage"
+          >
+            {isUploadingToDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+            <span>{isUploadingToDrive ? "Uploading Drive..." : "Save to Drive"}</span>
+          </button>
+
+          {/* Delete Project from D1 */}
+          <button
+            type="button"
+            onClick={handleDeleteProjectFromD1}
+            disabled={isDeletingProject}
+            className="px-2.5 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 hover:bg-rose-900/80 text-rose-200 font-semibold text-xs flex items-center space-x-1 transition-all cursor-pointer disabled:opacity-50"
+            title="Delete current project permanently from D1"
+          >
+            {isDeletingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+            <span className="hidden xl:inline">Delete Project</span>
           </button>
 
           {/* Toggle Deployment Card */}
@@ -887,12 +1110,23 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Save Success Banner */}
+      {/* Save / Drive / Status Success Banner */}
       {saveSuccessMsg && (
         <div className="px-4 py-2 bg-emerald-950/80 border-b border-emerald-500/40 text-xs font-mono text-emerald-200 flex items-center justify-between animate-fade-in shrink-0">
-          <span className="flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            <span>{saveSuccessMsg}</span>
+          <span className="flex items-center space-x-2 flex-wrap gap-y-1">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{typeof saveSuccessMsg === "string" ? saveSuccessMsg : saveSuccessMsg.text}</span>
+            {typeof saveSuccessMsg !== "string" && saveSuccessMsg.url && (
+              <a
+                href={saveSuccessMsg.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 hover:bg-emerald-500/30 transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Open in Drive</span>
+              </a>
+            )}
           </span>
           <button
             type="button"
@@ -911,6 +1145,7 @@ export const ProjectBuilderTab: React.FC = () => {
             projectId={currentProjectId || "active-builder"}
             projectName={projectName}
             files={files}
+            initialTab={deployModalTab}
             onFilesUpdated={(updated) => setFiles(updated)}
             onDownloadZip={handleDownloadZip}
           />
@@ -924,43 +1159,110 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
       )}
 
-      {/* Live Dual-Brain App Generator Prompt Bar (Qwythos-9B Primary + Gemma-4-12B Secondary) */}
-      <div className="bg-[#080e1b] border-b border-cyber-border/80 px-4 py-2.5 flex flex-wrap items-center gap-2.5 shrink-0">
-        <div className="flex items-center space-x-1.5 text-xs font-mono text-purple-300 shrink-0">
-          <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" />
-          <span className="font-bold">Dual-Brain Architect:</span>
+      {/* Live Active-Brain App Generator Prompt Bar (Real-Time Streaming + Multimodal Attachments) */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDraggingBuilder) setIsDraggingBuilder(true);
+        }}
+        onDragLeave={() => setIsDraggingBuilder(false)}
+        onDrop={async (e) => {
+          e.preventDefault();
+          setIsDraggingBuilder(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            const added = await processFileList(e.dataTransfer.files, false);
+            if (added.length > 0) setBuilderAttachments((prev) => [...prev, ...added]);
+          }
+        }}
+        className={`border-b px-4 py-2.5 flex flex-col gap-2 shrink-0 transition-colors ${
+          isDraggingBuilder ? "bg-cyan-950/25 border-cyan-400" : "bg-[#080e1b] border-cyber-border/80"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center space-x-1.5 text-xs font-mono text-purple-300 shrink-0">
+            <Sparkles className="w-4 h-4 text-purple-400 animate-pulse" />
+            <span className="font-bold">
+              {brainMode === "dual"
+                ? "Dual-Brain Architect:"
+                : brainMode === "brain1_only"
+                ? "Brain 1 Architect:"
+                : brainMode === "brain2_only"
+                ? "Brain 2 Architect:"
+                : "Architect (Offline):"}
+            </span>
+          </div>
+          <div className="flex-1 min-w-[260px] flex items-center gap-1.5 bg-[#050914] border border-[#1e2d44] focus-within:border-cyan-500/70 rounded-xl px-2.5 py-1 shadow-inner">
+            <AttachmentButtons
+              compact
+              onAddAttachments={(items) => setBuilderAttachments((prev) => [...prev, ...items])}
+            />
+            <input
+              type="text"
+              value={customPrompt}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !isGenerating) handleGenerateCustomApp();
+              }}
+              onPaste={async (e) => {
+                const pasted = await extractClipboardAttachments(e.clipboardData);
+                if (pasted.length > 0) {
+                  setBuilderAttachments((prev) => [...prev, ...pasted]);
+                }
+              }}
+              placeholder="Describe any app/security suite or paste/drop screenshots, videos, or folders..."
+              className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none font-mono py-0.5"
+            />
+          </div>
+          <select
+            value={appFramework}
+            onChange={(e) => setAppFramework(e.target.value)}
+            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
+          >
+            <option value="pwa">📱 PWA / Mobile Web</option>
+            <option value="spa">🌐 Single Page App</option>
+            <option value="cybersecurity">🛡️ Security Dashboard</option>
+            <option value="react">⚛️ React / Modern UI</option>
+          </select>
+          {isGenerating ? (
+            <button
+              type="button"
+              onClick={handleStopGeneration}
+              className="px-4 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white font-bold text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
+              title="Stop active generation stream"
+            >
+              <StopCircle className="w-3.5 h-3.5 animate-pulse" />
+              <span>Halt Build</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleGenerateCustomApp}
+              disabled={!customPrompt.trim() && builderAttachments.length === 0}
+              className={`px-4 py-1.5 rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50 ${
+                brainMode === "offline"
+                  ? "bg-slate-800 border border-rose-500/40 text-rose-300"
+                  : "bg-gradient-to-r from-purple-600 via-indigo-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white shadow-glow-purple"
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>
+                {brainMode === "dual"
+                  ? "Build with Dual Brains"
+                  : brainMode === "brain1_only"
+                  ? "Build with Brain 1"
+                  : brainMode === "brain2_only"
+                  ? "Build with Brain 2"
+                  : "Brains Offline"}
+              </span>
+            </button>
+          )}
         </div>
-        <div className="flex-1 min-w-[280px] flex items-center bg-[#050914] border border-[#1e2d44] focus-within:border-cyan-500/70 rounded-xl px-3 py-1.5 shadow-inner">
-          <input
-            type="text"
-            value={customPrompt}
-            onChange={(e) => setCustomPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !isGenerating) handleGenerateCustomApp();
-            }}
-            placeholder="Describe any web app, dashboard, mobile PWA, or cybersecurity tool for Qwythos-9B + Gemma-4-12B to build..."
-            className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none font-mono"
-          />
-        </div>
-        <select
-          value={appFramework}
-          onChange={(e) => setAppFramework(e.target.value)}
-          className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
-        >
-          <option value="pwa">📱 PWA / Mobile Web</option>
-          <option value="spa">🌐 Single Page App</option>
-          <option value="cybersecurity">🛡️ Security Dashboard</option>
-          <option value="react">⚛️ React / Modern UI</option>
-        </select>
-        <button
-          type="button"
-          onClick={handleGenerateCustomApp}
-          disabled={isGenerating || !customPrompt.trim()}
-          className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-purple cursor-pointer disabled:opacity-50"
-        >
-          {isGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-          <span>{isGenerating ? "Synthesizing Architecture..." : "⚡ Build with Dual Brains"}</span>
-        </button>
+        <AttachmentPreviewList
+          attachments={builderAttachments}
+          onRemoveAttachment={(idx) =>
+            setBuilderAttachments((prev) => prev.filter((_, i) => i !== idx))
+          }
+        />
       </div>
 
       {/* Generation Status Banner */}
@@ -1021,19 +1323,77 @@ export const ProjectBuilderTab: React.FC = () => {
       <div className="flex-1 w-full flex flex-col lg:flex-row overflow-hidden">
         {/* Left: File Explorer Tree */}
         <div className={`w-full lg:w-60 border-r border-cyber-border bg-[#080d19] flex-col shrink-0 ${mobileTab === "files" ? "flex" : "hidden lg:flex"}`}>
-          <div className="p-3 border-b border-cyber-border/70 flex items-center justify-between text-xs font-mono text-slate-400">
-            <span className="flex items-center space-x-1.5 font-bold uppercase tracking-wider text-slate-300">
-              <Folder className="w-4 h-4 text-cyan-400" />
-              <span>Project Files</span>
-            </span>
-            <button
-              type="button"
-              onClick={handleAddFile}
-              className="p-1 rounded hover:bg-cyan-950/60 text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
-              title="Add New File"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+          <div className="p-3 border-b border-cyber-border/70 flex items-center justify-between gap-1.5 text-xs font-mono text-slate-400">
+            {isRenamingFolder ? (
+              <div className="flex items-center space-x-1 flex-1 min-w-0">
+                <Folder className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <input
+                  type="text"
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleConfirmRenameFolder();
+                    if (e.key === "Escape") setIsRenamingFolder(false);
+                  }}
+                  autoFocus
+                  className="w-full min-w-0 bg-[#040812] border border-cyan-500/60 rounded px-1.5 py-0.5 text-xs text-slate-100 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleConfirmRenameFolder()}
+                  className="text-emerald-400 hover:text-emerald-300 px-1 cursor-pointer shrink-0"
+                  title="Confirm folder rename"
+                >
+                  ✓
+                </button>
+              </div>
+            ) : (
+              <span className="flex items-center space-x-1.5 font-bold uppercase tracking-wider text-slate-300 min-w-0">
+                <Folder className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span className="truncate" title={projectName}>{projectName}</span>
+              </span>
+            )}
+            <div className="flex items-center space-x-0.5 shrink-0">
+              {!isRenamingFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameDraft(projectName);
+                    setIsRenamingFolder(true);
+                  }}
+                  className="p-1 rounded hover:bg-cyan-950/60 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                  title="Rename Project Folder"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveToGoogleDriveAndPurge}
+                disabled={isUploadingToDrive}
+                className="p-1 rounded hover:bg-emerald-950/60 text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
+                title="Save Folder to Google Drive"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteProjectFromD1}
+                disabled={isDeletingProject}
+                className="p-1 rounded hover:bg-rose-950/60 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-40"
+                title="Delete Project from D1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleAddFile}
+                className="p-1 rounded hover:bg-cyan-950/60 text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
+                title="Add New File"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 p-2 space-y-1 overflow-y-auto">
@@ -1199,6 +1559,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 </div>
                 {/* Live Sandbox Iframe */}
                 <iframe
+                  key={`mobile-${previewKey}`}
                   title="Mobile Preview"
                   srcDoc={livePreviewHtml}
                   sandbox="allow-scripts allow-forms allow-modals"
@@ -1213,6 +1574,7 @@ export const ProjectBuilderTab: React.FC = () => {
                 {/* Hole punch camera */}
                 <div className="absolute top-2 left-1/2 transform -translate-x-1/2 w-3.5 h-3.5 bg-black rounded-full z-20 ring-1 ring-slate-800" />
                 <iframe
+                  key={`android-${previewKey}`}
                   title="Android Preview"
                   srcDoc={livePreviewHtml}
                   sandbox="allow-scripts allow-forms allow-modals"
@@ -1223,6 +1585,7 @@ export const ProjectBuilderTab: React.FC = () => {
               // Desktop Viewport
               <div className="w-full h-full rounded-xl border border-cyber-border overflow-hidden bg-white shadow-xl flex flex-col">
                 <iframe
+                  key={`desktop-${previewKey}`}
                   title="Desktop Preview"
                   srcDoc={livePreviewHtml}
                   sandbox="allow-scripts allow-forms allow-modals"

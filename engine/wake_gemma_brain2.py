@@ -38,8 +38,10 @@ CLOUDFLARED_EXE = os.path.join(ENGINE_DIR, "cloudflared.exe")
 CLOUDFLARED_DOWNLOAD_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
 
 REGISTER_ENDPOINTS = [
-    os.getenv("STEVE_REGISTER_URL", "https://steve-ai-assistant.pages.dev/api/brain/register"),
-    "https://steve-backend.abdulahadbutt.workers.dev/api/brain/register",
+    os.getenv("STEVE_REGISTER_URL", "https://steve-ai-assistant.pages.dev/api/system/register-brain"),
+    "https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain",
+    "https://steve-ai-assistant.pages.dev/api/brain/register",
+    "https://steve-ai-assistant.ahad35738.workers.dev/api/brain/register",
 ]
 SYNC_KEY = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
 LOCAL_HEALTH_URL = "http://127.0.0.1:8000/health"
@@ -205,6 +207,7 @@ def run_wake_loop():
 
     # Step 4: Keepalive & Health Watchdog
     logger.info("Entering daemon watchdog loop. Monitoring engine and tunnel health...")
+    last_sync_at = time.time()
     while True:
         try:
             time.sleep(15)
@@ -241,8 +244,20 @@ def run_wake_loop():
                             tunnel_url = new_url
                             last_registered_url = new_url
                             logger.info(f"New tunnel URL detected: {tunnel_url}")
+                            with open(INFO_FILE, "w", encoding="utf-8") as f:
+                                json.dump({
+                                    "tunnel_url": tunnel_url,
+                                    "local_url": "http://127.0.0.1:8000",
+                                    "registered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                }, f, indent=2)
                             register_tunnel_with_edge(tunnel_url)
+                            last_sync_at = time.time()
                         break
+
+            # Periodic 30s heartbeat re-registration so Cloudflare Edge D1/KV never loses sync
+            if tunnel_url and (time.time() - last_sync_at >= 30):
+                register_tunnel_with_edge(tunnel_url)
+                last_sync_at = time.time()
 
         except KeyboardInterrupt:
             logger.info("Shutdown requested. Cleaning up child processes...")

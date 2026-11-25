@@ -12,10 +12,23 @@ export interface User {
   exp?: number;
 }
 
+export interface AttachmentItem {
+  name: string;
+  kind: "image" | "video" | "file" | "folder";
+  mimeType?: string;
+  size?: number;
+  content?: string;
+  dataUrl?: string;
+  frames?: string[];
+  relativePath?: string;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
   image?: string; // Optional base64 snapshot
+  images?: string[];
+  attachments?: AttachmentItem[];
   toolExecutions?: ToolExecutionItem[];
   model?: string;
   latencyMs?: number;
@@ -48,13 +61,15 @@ export interface TurnLanguageInfo {
 export type StreamEvent =
   | { type: "thought"; content: string; step?: number }
   | { type: "tool_call"; tool: string; args: Record<string, unknown>; step?: number }
-  | { type: "tool_result"; tool: string; result: unknown; success?: boolean; step?: number }
+  | { type: "tool_result"; tool: string; result: unknown; formattedSummary?: string; success?: boolean; step?: number }
   | { type: "brain_status"; mode?: string; activeBrain?: string; provider?: string; models?: string[]; phase?: string }
+  | { type: "step"; step: string; message: string }
+  | { type: "complete"; success?: boolean; projectId?: string; projectName?: string; files?: Record<string, string>; routing?: string; latencyMs?: number }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
   | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; brainProvider?: string }
   | { type: "done"; status?: string; classification?: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; offline?: boolean };
 
 export type SteveEmotion = "happy" | "focused" | "empathetic" | "excited" | "vigilant" | "calm";
 
@@ -270,12 +285,19 @@ async function createLocalFallbackSession(username: string): Promise<string> {
 export async function fetchWithRetry(
   endpoint: string,
   options: RequestInit = {},
-  maxRetries = 3
+  maxRetries = 3,
+  timeoutMs?: number
 ): Promise<Response> {
   const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
 
-  // When on pages.dev or localhost, 100% of requests route through same-origin (/api/...)
-  // backed by the Cloudflare Pages proxy (functions/api/[[path]].ts) to eliminate QUIC protocol errors!
+  const isLongOp =
+    cleanEndpoint.includes("/builder/generate") ||
+    cleanEndpoint.includes("/stream") ||
+    cleanEndpoint.includes("/deploy/");
+
+  const effectiveTimeout = timeoutMs ?? (isLongOp ? 180000 : 45000);
+  const effectiveRetries = cleanEndpoint.includes("/stream") ? 1 : maxRetries;
+
   const isPagesDevOrLocal =
     typeof window !== "undefined" &&
     (window.location.hostname.endsWith("pages.dev") ||
@@ -290,11 +312,11 @@ export async function fetchWithRetry(
   const uniqueUrls = Array.from(new Set(urlsToTry));
   let lastError: any = null;
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
+  for (let attempt = 0; attempt < effectiveRetries; attempt++) {
     const targetUrl = uniqueUrls[attempt % uniqueUrls.length];
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const timeoutId = setTimeout(() => controller.abort("Request timed out"), effectiveTimeout);
 
       const res = await fetch(targetUrl, {
         ...options,
@@ -302,14 +324,18 @@ export async function fetchWithRetry(
       });
       clearTimeout(timeoutId);
 
-      if (res.ok || res.status < 500) {
+      // Return immediately on success, 4xx, or explicit offline 503 diagnostic (never retry offline brains)
+      if (res.ok || res.status < 500 || res.headers.get("X-Steve-Offline") === "true" || res.status === 503) {
         return res;
       }
       lastError = new Error(`HTTP ${res.status}: ${res.statusText}`);
     } catch (err: any) {
       lastError = err;
-      if (attempt < maxRetries - 1) {
-        await new Promise((r) => setTimeout(r, 200 * Math.pow(2, attempt)));
+      if (options.signal?.aborted) {
+        throw err;
+      }
+      if (attempt < effectiveRetries - 1) {
+        await new Promise((r) => setTimeout(r, 250 * Math.pow(2, attempt)));
       }
     }
   }
@@ -506,80 +532,28 @@ export const api = {
     }
   },
 
-  async checkLocalhostDirect(): Promise<{ online: boolean; latencyMs?: number; model?: string }> {
+  async checkLocalhostDirect(): Promise<{ online: boolean; latencyMs?: number; model?: string; error?: string }> {
+    // Strictly routed via Edge Worker (/api/engine/health) — NEVER hit browser 127.0.0.1 loopback
     try {
-      const start = Date.now();
-      const ctrl = new AbortController();
-      const timeoutId = setTimeout(() => ctrl.abort(), 1800);
-      const res = await fetch("http://127.0.0.1:8000/health", {
-        method: "GET",
-        signal: ctrl.signal,
-        mode: "cors",
-      });
-      clearTimeout(timeoutId);
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}));
-        return { online: true, latencyMs: Date.now() - start, model: data?.model || "Gemma-4-12b-it (Local Core)" };
-      }
-    } catch {}
-    return { online: false };
+      const h = await this.getEngineHealth();
+      return {
+        online: Boolean(h.online || h.connected),
+        latencyMs: h.latencyMs,
+        model: h.model,
+        error: h.error,
+      };
+    } catch {
+      return { online: false, error: "Engine tunnel offline" };
+    }
   },
 
   async isLocal17GbEngineOnline(): Promise<boolean> {
-    const localCheck = await this.checkLocalhostDirect();
-    return localCheck.online;
+    const check = await this.checkLocalhostDirect();
+    return check.online;
   },
 
-  /**
-   * Direct Browser-to-Localhost Inference Bridge for Brain 2 (Gemma-4-12B).
-   * Bypasses Cloudflare Worker entirely when the user is on their laptop.
-   * Chrome Private Network Access headers must be set by engine/app.py.
-   */
-  async queryBrain2Direct(
-    messages: ChatMessage[],
-    systemPrompt?: string,
-    temperature = 0.7,
-    maxTokens = 2048
-  ): Promise<{ reply: string; latencyMs: number; model: string } | null> {
-    try {
-      const start = Date.now();
-      const ctrl = new AbortController();
-      const timeoutId = setTimeout(() => ctrl.abort(), 30000);
-
-      const oaiMessages = [
-        ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
-        ...messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content })),
-      ];
-
-      const res = await fetch("http://127.0.0.1:8000/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: oaiMessages,
-          temperature,
-          max_tokens: maxTokens,
-        }),
-        signal: ctrl.signal,
-        mode: "cors",
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        const reply =
-          data.choices?.[0]?.message?.content ||
-          data.reply ||
-          data.response ||
-          "";
-        if (reply && reply.trim()) {
-          return {
-            reply: reply.trim(),
-            latencyMs: Date.now() - start,
-            model: "Gemma-4-12b-it (Local Direct)",
-          };
-        }
-      }
-    } catch {}
+  async queryBrain2Direct(): Promise<{ reply: string; latencyMs: number; model: string } | null> {
+    // Disabled browser-to-localhost loopback fetches to eliminate Chrome CORS errors
     return null;
   },
 
@@ -638,19 +612,11 @@ export const api = {
     maxTokens = 2048,
     image?: string,
     language?: string,
-    sessionId?: string
+    sessionId?: string,
+    images?: string[],
+    attachments?: AttachmentItem[]
   ): Promise<ChatResponse> {
-    // Check if Brain 2 is online locally (Direct Browser-to-Localhost Bridge)
-    let brain2DirectResponse: string | undefined = undefined;
-    try {
-      const localDirect = await this.checkLocalhostDirect();
-      if (localDirect.online) {
-        const res = await this.queryBrain2Direct(messages, systemOverride, temperature, maxTokens);
-        if (res?.reply) brain2DirectResponse = res.reply;
-      }
-    } catch {}
-
-    // Route directly to Cloudflare Worker Edge Gemma / Llama / Gemini / Native Brain
+    // Route 100% through Cloudflare Worker Edge Orchestrator (Brain 1 &/or Brain 2)
     const keys = getActiveApiKeys();
     const geminiKey = keys.gemini;
     const claudeKey = keys.claude;
@@ -677,6 +643,8 @@ export const api = {
         temperature,
         maxTokens,
         image,
+        images,
+        attachments,
         geminiKey,
         claudeKey,
         openaiKey,
@@ -686,7 +654,6 @@ export const api = {
         mentorKeys,
         language,
         sessionId,
-        brain2DirectResponse,
       }),
     });
   },
@@ -702,6 +669,8 @@ export const api = {
       temperature?: number;
       maxTokens?: number;
       image?: string;
+      images?: string[];
+      attachments?: AttachmentItem[];
       signal?: AbortSignal;
       onEvent?: (event: StreamEvent) => void;
       escalationConfig?: EscalationConfig;
@@ -712,9 +681,6 @@ export const api = {
   ): Promise<{ latencyMs: number; fullText: string }> {
     const startTime = Date.now();
     window.dispatchEvent(new CustomEvent("steve:stream-start"));
-
-    // Direct stream to backend orchestrator (zero delay)
-    const brain2DirectResponse = options.brain2DirectResponse;
 
     const token = this.getToken();
 
@@ -742,34 +708,40 @@ export const api = {
     }
 
     try {
-      const response = await fetchWithRetry("/api/chat/stream", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          messages,
-          systemOverride: options.systemOverride,
-          temperature: options.temperature ?? 0.7,
-          maxTokens: options.maxTokens ?? 2048,
-          image: options.image,
-          geminiKey,
-          claudeKey,
-          openaiKey,
-          deepseekKey,
-          geminiApiKey: geminiKey,
-          claudeApiKey: claudeKey,
-          mentorKeys,
-          escalationConfig: {
-            allowEscalation: Boolean(claudeKey || openaiKey),
-            anthropicApiKey: claudeKey,
-            openaiApiKey: openaiKey,
-            ...options.escalationConfig,
-          },
-          language: options.language,
-          sessionId: options.sessionId,
-          brain2DirectResponse,
-        }),
-        signal: options.signal,
-      });
+      const response = await fetchWithRetry(
+        "/api/chat/stream",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            messages,
+            systemOverride: options.systemOverride,
+            temperature: options.temperature ?? 0.7,
+            maxTokens: options.maxTokens ?? 4096,
+            image: options.image,
+            images: options.images,
+            attachments: options.attachments,
+            geminiKey,
+            claudeKey,
+            openaiKey,
+            deepseekKey,
+            geminiApiKey: geminiKey,
+            claudeApiKey: claudeKey,
+            mentorKeys,
+            escalationConfig: {
+              allowEscalation: Boolean(claudeKey || openaiKey),
+              anthropicApiKey: claudeKey,
+              openaiApiKey: openaiKey,
+              ...options.escalationConfig,
+            },
+            language: options.language,
+            sessionId: options.sessionId,
+          }),
+          signal: options.signal,
+        },
+        1,
+        150000
+      );
 
     if (response.status === 401) {
       this.clearToken();
@@ -1264,11 +1236,98 @@ export const api = {
     return this.request("/api/health/brains", { method: "GET" });
   },
 
-  async generateApp(prompt: string, framework = "pwa", projectName?: string, sessionId?: string): Promise<GenerateAppResponse> {
+  async generateApp(
+    prompt: string,
+    framework = "pwa",
+    projectName?: string,
+    sessionId?: string,
+    attachments?: AttachmentItem[],
+    images?: string[]
+  ): Promise<GenerateAppResponse> {
     return this.request<GenerateAppResponse>("/api/builder/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, framework, projectName, sessionId }),
+      body: JSON.stringify({ prompt, framework, projectName, sessionId, attachments, images, image: images?.[0] }),
     });
+  },
+
+  async generateAppStream(
+    prompt: string,
+    framework = "pwa",
+    options: {
+      projectName?: string;
+      sessionId?: string;
+      attachments?: AttachmentItem[];
+      images?: string[];
+      signal?: AbortSignal;
+      onEvent?: (event: StreamEvent) => void;
+    } = {}
+  ): Promise<GenerateAppResponse> {
+    const token = this.getToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetchWithRetry(
+      "/api/builder/generate/stream",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt,
+          framework,
+          projectName: options.projectName,
+          sessionId: options.sessionId,
+          attachments: options.attachments,
+          images: options.images,
+          image: options.images?.[0],
+        }),
+        signal: options.signal,
+      },
+      1,
+      180000
+    );
+
+    if (!res.ok || !res.body) {
+      const errJson: any = await res.json().catch(() => ({}));
+      throw new Error(errJson.error || `Builder stream failed (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalResult: GenerateAppResponse | null = null;
+    let streamError = "";
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const str = trimmed.slice(5).trim();
+          if (str === "[DONE]") break;
+          try {
+            const parsed = JSON.parse(str);
+            if (options.onEvent) options.onEvent(parsed as StreamEvent);
+            if (parsed.type === "complete" && parsed.files) {
+              finalResult = parsed as GenerateAppResponse;
+            }
+            if (parsed.type === "error") {
+              streamError = parsed.message || "Builder generation error";
+            }
+          } catch {}
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (finalResult) return finalResult;
+    throw new Error(streamError || "No project blueprint was generated.");
   },
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1330,9 +1389,33 @@ export const api = {
     });
   },
 
-  async deleteProject(id: string): Promise<{ success: boolean; id: string }> {
-    return this.request<{ success: boolean; id: string }>(`/api/projects/${encodeURIComponent(id)}`, {
+  async deleteProject(id: string): Promise<{ success: boolean; purgedFromD1?: boolean; id: string }> {
+    return this.request<{ success: boolean; purgedFromD1?: boolean; id: string }>(`/api/projects/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    });
+  },
+
+  async renameProject(id: string, name: string): Promise<{ success: boolean; project: SavedProjectItem }> {
+    return this.request<{ success: boolean; project: SavedProjectItem }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ name }),
+    });
+  },
+
+  async updateProjectFiles(id: string, files: Record<string, string>, name?: string): Promise<{ success: boolean; project: SavedProjectItem }> {
+    return this.request<{ success: boolean; project: SavedProjectItem }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ files, name }),
+    });
+  },
+
+  async saveProjectToDrive(
+    id: string,
+    payload: { name: string; framework: string; files: Record<string, string>; driveAccessToken?: string }
+  ): Promise<{ success: boolean; purgedFromD1: boolean; driveViewUrl?: string; driveFolderId?: string; mode?: string; error?: string }> {
+    return this.request(`/api/projects/${encodeURIComponent(id || "unsaved")}/save-to-drive`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
 
@@ -1396,10 +1479,68 @@ export const api = {
     });
   },
 
-  async deployCloudflare(params: { projectId: string; apiToken?: string; accountId?: string; projectName?: string }): Promise<CloudflareDeployResponse> {
+  async deployCloudflare(params: {
+    projectId: string;
+    apiToken?: string;
+    accountId?: string;
+    projectName?: string;
+    files?: Record<string, string>;
+    target?: "pages" | "worker" | "both";
+    deployHookUrl?: string;
+  }): Promise<CloudflareDeployResponse> {
     return this.request<CloudflareDeployResponse>("/api/deploy/cloudflare", {
       method: "POST",
       body: JSON.stringify(params),
+    });
+  },
+
+  async deployToGithub(params: {
+    projectId?: string;
+    projectName?: string;
+    files: Record<string, string>;
+    repoUrlOrName: string;
+    branch?: string;
+    commitMessage?: string;
+    githubToken?: string;
+    isPrivate?: boolean;
+  }): Promise<GitHubDeployResponse> {
+    const token = this.getToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetchWithRetry(
+      "/api/deploy/github",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(params),
+      },
+      1,
+      60000
+    );
+    return (await res.json()) as GitHubDeployResponse;
+  },
+
+  async getIntegrationSecrets(): Promise<{
+    hasGithubToken: boolean;
+    hasCfToken: boolean;
+    cfAccountId: string;
+    driveClientId: string;
+    hasDriveToken: boolean;
+  }> {
+    return this.request("/api/integrations/secrets", { method: "GET" });
+  },
+
+  async saveIntegrationSecrets(secrets: {
+    githubToken?: string;
+    cfApiToken?: string;
+    cfAccountId?: string;
+    driveClientId?: string;
+    driveAccessToken?: string;
+  }): Promise<{ success: boolean }> {
+    return this.request("/api/integrations/secrets", {
+      method: "POST",
+      body: JSON.stringify(secrets),
     });
   },
 
@@ -1474,11 +1615,37 @@ export interface TerminalExecResponse {
 
 export interface CloudflareDeployResponse {
   success: boolean;
+  needsAuth?: boolean;
   deployMode: string;
+  projectName?: string;
+  instructions?: string[];
+  deployUrl?: string;
+  workerUrl?: string;
+  status?: string;
+  error?: string;
+}
+
+export interface GitHubDeployResponse {
+  success: boolean;
+  needsAuth?: boolean;
+  repoUrl?: string;
+  owner?: string;
+  repo?: string;
+  branch?: string;
+  commitSha?: string;
+  pushedFiles?: number;
+  error?: string;
+}
+
+export interface GenerateAppResponse {
+  success: boolean;
+  projectId?: string;
   projectName: string;
-  instructions: string[];
-  deployUrl: string;
-  status: string;
+  files: Record<string, string>;
+  thought?: string;
+  routing?: string;
+  latencyMs?: number;
+  offline?: boolean;
   error?: string;
 }
 
@@ -1510,16 +1677,6 @@ export interface LiveBrainStatusResponse {
   mode?: "dual" | "brain1_only" | "brain2_only" | "offline";
   lastChecked?: number;
   timestamp: string;
-}
-
-export interface GenerateAppResponse {
-  success: boolean;
-  projectName: string;
-  files: Record<string, string>;
-  thought?: string;
-  routing?: string;
-  latencyMs?: number;
-  error?: string;
 }
 
 export async function startKnowledgeDistillation(

@@ -1,18 +1,16 @@
 /**
  * Steve Dual-Brain Real-Time Orchestration Engine
- * 
- * Provides:
- * 1. Fast parallel health probing (<1500ms timeout) with in-memory TTL caching (15s) -> <5ms lookup.
- * 2. Instant fast single-brain routing when only 1 brain is online (zero timeout waiting for offline brain).
- * 3. True parallel collaboration when both brains are online (smart task routing + concurrent synthesis).
- * 4. Mid-flight automatic failover with zero user error flash.
- * 5. Universal SSE token streaming for both brains.
- * 6. 100% parity across skills, tools, and <quick_options>.
- * 7. Zero canned robotic fallback text.
+ *
+ * Guarantees:
+ * 1. ZERO Cloudflare Edge AI (@cf/meta/...) chat or code-generation hijacking.
+ * 2. Strict Active-Brain Execution: Brain 1 (Colab Qwythos-9B) and/or Brain 2 (Local Gemma-12B).
+ * 3. Instant single-brain routing when 1 brain is online; parallel collaboration when both are online.
+ * 4. Clean SSE delta extraction + autonomous tool calling + auto App Builder handoff.
+ * 5. Dead-tunnel cache invalidation on HTTP 530 / 502 / 503.
  */
 
-import { ChatMessage, SteveChatOptions } from "./types";
-import { BUILTIN_SKILLS, buildMasterSystemPrompt, analyzeUserIntent } from "./skillsRegistry";
+import { AttachmentItem, ChatMessage, SteveChatOptions } from "./types";
+import { BUILTIN_SKILLS, buildMasterSystemPrompt } from "./skillsRegistry";
 import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
 
 export type BrainId = "brain1" | "brain2";
@@ -45,6 +43,7 @@ export interface OrchestratedChatResult {
   modelsUsed: string[];
   toolExecutions: ToolExecutionResult[];
   topologyMode: BrainTopologyMode;
+  offline?: boolean;
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;
@@ -58,18 +57,34 @@ let activeColabUrl: string | null = null;
 let lastUrlCacheTime = 0;
 
 let cachedTopology: BrainTopology | null = null;
-const TOPOLOGY_CACHE_TTL_MS = 15000; // 15 seconds fast circuit-breaker cache
-const HEALTH_PROBE_TIMEOUT_MS = 1500; // Aggressive 1.5s probe timeout
-const INFERENCE_TIMEOUT_MS = 25000; // 25s max inference timeout per brain
+const TOPOLOGY_CACHE_TTL_MS = 10000; // 10s circuit-breaker cache
+const HEALTH_PROBE_TIMEOUT_MS = 2000; // 2s probe timeout
+const INFERENCE_TIMEOUT_MS = 150000; // 150s ceiling for multi-file app generation
+
+/**
+ * Invalidates cached URL when a tunnel returns 530/502/503 or dies.
+ */
+export function invalidateBrainUrl(brainId: BrainId): void {
+  if (brainId === "brain1") {
+    activeColabUrl = null;
+  } else {
+    activeTunnelUrl = null;
+  }
+  lastUrlCacheTime = 0;
+  cachedTopology = null;
+}
 
 /**
  * Resolves dynamic tunnel URLs from D1, KV, or Environment variables.
  */
-export async function resolveDynamicBrainUrls(env: any): Promise<{ colabUrl: string; engineUrl: string }> {
+export async function resolveDynamicBrainUrls(env: any, forceRefresh = false): Promise<{ colabUrl: string; engineUrl: string }> {
   const now = Date.now();
-  if (activeTunnelUrl && activeColabUrl && now - lastUrlCacheTime < 10000) {
+  if (!forceRefresh && activeTunnelUrl && activeColabUrl && now - lastUrlCacheTime < 10000) {
     return { colabUrl: activeColabUrl, engineUrl: activeTunnelUrl };
   }
+
+  let foundColab: string | null = null;
+  let foundEngine: string | null = null;
 
   const db = env?.DB || env?.STEVE_DB;
   if (db) {
@@ -86,22 +101,22 @@ export async function resolveDynamicBrainUrls(env: any): Promise<{ colabUrl: str
       if (rows?.results && Array.isArray(rows.results)) {
         for (const r of rows.results) {
           if (r.id === "brain1_qwythos" && r.url && typeof r.url === "string" && r.url.trim()) {
-            activeColabUrl = r.url.trim();
+            foundColab = r.url.trim();
           }
           if (r.id === "brain2_gemma" && r.url && typeof r.url === "string" && r.url.trim()) {
-            activeTunnelUrl = r.url.trim();
+            foundEngine = r.url.trim();
           }
         }
       }
 
-      // Fallback to system_config table for backward compatibility
-      if (!activeColabUrl) {
+      // Fallback to system_config table
+      if (!foundColab) {
         const colabRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1").first();
-        if (colabRow?.value) activeColabUrl = String(colabRow.value).trim();
+        if (colabRow?.value) foundColab = String(colabRow.value).trim();
       }
-      if (!activeTunnelUrl) {
+      if (!foundEngine) {
         const tunnelRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1").first();
-        if (tunnelRow?.value) activeTunnelUrl = String(tunnelRow.value).trim();
+        if (tunnelRow?.value) foundEngine = String(tunnelRow.value).trim();
       }
     } catch (d1Err: any) {
       console.warn("[BRAIN-ORCHESTRATOR] D1 endpoint lookup notice:", d1Err?.message);
@@ -111,35 +126,37 @@ export async function resolveDynamicBrainUrls(env: any): Promise<{ colabUrl: str
   // Fallback to KV
   if (env?.KV_MEMORY) {
     try {
-      if (!activeColabUrl) {
+      if (!foundColab) {
         const kvColab = await env.KV_MEMORY.get("STEVE_COLAB_URL");
-        if (kvColab && typeof kvColab === "string" && kvColab.trim()) activeColabUrl = kvColab.trim();
+        if (kvColab && typeof kvColab === "string" && kvColab.trim()) foundColab = kvColab.trim();
       }
-      if (!activeTunnelUrl) {
+      if (!foundEngine) {
         const kvTunnel = await env.KV_MEMORY.get("STEVE_TUNNEL_URL");
-        if (kvTunnel && typeof kvTunnel === "string" && kvTunnel.trim()) activeTunnelUrl = kvTunnel.trim();
+        if (kvTunnel && typeof kvTunnel === "string" && kvTunnel.trim()) foundEngine = kvTunnel.trim();
       }
     } catch {}
   }
 
+  activeColabUrl = foundColab;
+  activeTunnelUrl = foundEngine;
   lastUrlCacheTime = now;
 
-  const finalColab = (activeColabUrl || env?.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com").trim();
-  const finalEngine = (activeTunnelUrl || env?.ENGINE_URL || env?.ENGINE_API_URL || "http://127.0.0.1:8000").trim();
+  const finalColab = (activeColabUrl || env?.COLAB_QWYTHOS_API_URL || "").trim();
+  const finalEngine = (activeTunnelUrl || env?.ENGINE_URL || env?.ENGINE_API_URL || "").trim();
 
   return { colabUrl: finalColab, engineUrl: finalEngine };
 }
 
 /**
- * Pings an individual brain endpoint with an aggressive 1500ms timeout.
+ * Pings an individual brain endpoint with a fast 2000ms timeout.
  */
-async function probeSingleBrain(url: string, timeoutMs = HEALTH_PROBE_TIMEOUT_MS): Promise<{ online: boolean; latencyMs: number; error?: string }> {
+async function probeSingleBrain(url: string, timeoutMs = HEALTH_PROBE_TIMEOUT_MS): Promise<{ online: boolean; latencyMs: number; error?: string; status?: number }> {
   if (!url || !url.startsWith("http")) {
-    return { online: false, latencyMs: 9999, error: "No URL provided" };
+    return { online: false, latencyMs: 9999, error: "No URL configured" };
   }
   const clean = url.replace(/\/+$/, "");
   if (clean.includes("127.0.0.1") || clean.includes("localhost")) {
-    return { online: false, latencyMs: 9999, error: "Local loopback unreachable from Edge Worker without Cloudflare Tunnel" };
+    return { online: false, latencyMs: 9999, error: "Loopback URL requires active Cloudflare Tunnel" };
   }
 
   const start = Date.now();
@@ -149,15 +166,15 @@ async function probeSingleBrain(url: string, timeoutMs = HEALTH_PROBE_TIMEOUT_MS
   try {
     const res = await fetch(`${clean}/health`, {
       method: "GET",
-      headers: { "User-Agent": "Steve-BrainOrchestrator/4.0" },
+      headers: { "User-Agent": "Steve-BrainOrchestrator/4.5" },
       signal: ctrl.signal,
     });
     clearTimeout(t);
     const latencyMs = Date.now() - start;
     if (res.ok) {
-      return { online: true, latencyMs };
+      return { online: true, latencyMs, status: res.status };
     }
-    return { online: false, latencyMs, error: `HTTP ${res.status}` };
+    return { online: false, latencyMs, status: res.status, error: `HTTP ${res.status}` };
   } catch (err: any) {
     clearTimeout(t);
     return { online: false, latencyMs: Date.now() - start, error: err?.message || "Unreachable" };
@@ -166,7 +183,6 @@ async function probeSingleBrain(url: string, timeoutMs = HEALTH_PROBE_TIMEOUT_MS
 
 /**
  * Fast parallel health prober & circuit breaker.
- * Checks cache first (<5ms). If expired, probes both brains in parallel (<1500ms).
  */
 export async function getBrainTopology(env: any, forceRefresh = false): Promise<BrainTopology> {
   const now = Date.now();
@@ -174,9 +190,8 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
     return cachedTopology;
   }
 
-  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(env);
+  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(env, forceRefresh);
 
-  // Probe both brains in parallel with aggressive 1500ms timeout
   const [b1Result, b2Result] = await Promise.allSettled([
     probeSingleBrain(colabUrl, HEALTH_PROBE_TIMEOUT_MS),
     probeSingleBrain(engineUrl, HEALTH_PROBE_TIMEOUT_MS),
@@ -223,10 +238,12 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
 }
 
 /**
- * Mid-flight circuit-breaker invalidation: immediately marks a brain offline
- * so subsequent requests failover instantly without waiting.
+ * Mid-flight circuit-breaker invalidation.
  */
-export function markBrainOffline(brainId: BrainId): void {
+export function markBrainOffline(brainId: BrainId, clearCachedUrl = false): void {
+  if (clearCachedUrl) {
+    invalidateBrainUrl(brainId);
+  }
   if (!cachedTopology) return;
   if (brainId === "brain1") {
     cachedTopology.brain1.online = false;
@@ -246,8 +263,7 @@ export function markBrainOffline(brainId: BrainId): void {
 }
 
 /**
- * Fast task classification: detects if a query is a complex engineering/security task
- * vs a quick conversational or voice turn.
+ * Fast task classification.
  */
 export function isComplexTask(query: string): boolean {
   const clean = (query || "").trim().toLowerCase();
@@ -258,7 +274,7 @@ export function isComplexTask(query: string): boolean {
     "pwa", "audit", "security", "vuln", "cve", "recon", "terminal",
     "command", "exec", "tool", "script", "fullstack", "api", "docker",
     "deploy", "database", "sql", "bug bounty", "reverse engineer",
-    "jwt", "crypto", "exploit", "patch", "analyze code", "refactor"
+    "jwt", "crypto", "exploit", "patch", "analyze code", "refactor", "scanner"
   ];
 
   if (complexKeywords.some((kw) => clean.includes(kw))) return true;
@@ -267,16 +283,61 @@ export function isComplexTask(query: string): boolean {
 }
 
 /**
- * Normalizes messages into OpenAI format.
+ * Extracts attachment text/file trees & first image frame for Brain 1 / Brain 2 inference.
  */
-function buildOpenAiMessages(messages: ChatMessage[], systemPrompt: string): { role: string; content: string }[] {
-  const finalMessages: { role: string; content: string }[] = [{ role: "system", content: systemPrompt }];
-  for (const msg of messages) {
-    if (msg.role !== "system") {
-      finalMessages.push({ role: msg.role, content: msg.content });
+function prepareMessagesAndImages(
+  messages: ChatMessage[],
+  systemPrompt: string,
+  options: SteveChatOptions
+): { oaiMessages: { role: string; content: string }[]; primaryImage?: string; allImages: string[] } {
+  const allImages: string[] = [];
+  if (options.image) allImages.push(options.image);
+  if (Array.isArray(options.images)) allImages.push(...options.images);
+
+  const oaiMessages: { role: string; content: string }[] = [{ role: "system", content: systemPrompt }];
+
+  const formatAtts = (atts?: AttachmentItem[]): string => {
+    if (!atts || atts.length === 0) return "";
+    const parts: string[] = [];
+    for (const att of atts) {
+      if (att.dataUrl) allImages.push(att.dataUrl);
+      if (Array.isArray(att.frames)) allImages.push(...att.frames);
+      if (att.content) {
+        const label = att.relativePath || att.name;
+        parts.push(`\n--- ATTACHED FILE: ${label} (${att.kind}, ${att.size || att.content.length} bytes) ---\n${att.content.slice(0, 24000)}\n--- END ${label} ---`);
+      } else if (att.kind === "video") {
+        parts.push(`\n[Attached Video: ${att.name} (${att.mimeType || "video"}, extracted ${att.frames?.length || 0} keyframes for visual inspection)]`);
+      } else if (att.kind === "image") {
+        parts.push(`\n[Attached Screenshot/Image: ${att.name}]`);
+      }
     }
+    return parts.join("\n");
+  };
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === "system") continue;
+    if (msg.image) allImages.push(msg.image);
+    if (Array.isArray(msg.images)) allImages.push(...msg.images);
+
+    let combined = msg.content || "";
+    const msgAttText = formatAtts(msg.attachments);
+    if (msgAttText) combined += "\n" + msgAttText;
+
+    // Also attach top-level options.attachments to the final user turn
+    if (i === messages.length - 1 && msg.role === "user" && options.attachments?.length) {
+      combined += "\n" + formatAtts(options.attachments);
+    }
+
+    oaiMessages.push({ role: msg.role, content: combined });
   }
-  return finalMessages;
+
+  const dedupedImages = Array.from(new Set(allImages.filter(Boolean)));
+  return {
+    oaiMessages,
+    primaryImage: dedupedImages[0],
+    allImages: dedupedImages,
+  };
 }
 
 /**
@@ -292,25 +353,33 @@ async function queryBrain1(
   const cleanUrl = url.replace(/\/+$/, "");
   const startTime = Date.now();
   const ctrl = new AbortController();
-  const timeoutId = setTimeout(() => ctrl.abort(), INFERENCE_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs || INFERENCE_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => ctrl.abort("Inference timeout"), timeoutMs);
 
   if (signal) {
-    signal.addEventListener("abort", () => ctrl.abort());
+    signal.addEventListener("abort", () => ctrl.abort("Caller aborted"));
   }
 
   try {
-    const oaiMessages = buildOpenAiMessages(messages, systemPrompt);
+    const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.0" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
       body: JSON.stringify({
         messages: oaiMessages,
-        max_tokens: options.maxTokens ?? 2048,
-        temperature: options.temperature ?? 0.7,
+        max_tokens: options.maxTokens ?? 4096,
+        temperature: options.temperature ?? 0.65,
+        image: primaryImage,
+        images: allImages.slice(0, 4),
       }),
       signal: ctrl.signal,
     });
     clearTimeout(timeoutId);
+
+    if (res.status === 530 || res.status === 502 || res.status === 503) {
+      markBrainOffline("brain1", true);
+      throw new Error(`Brain 1 tunnel returned HTTP ${res.status}`);
+    }
 
     if (res.ok) {
       const data: any = await res.json();
@@ -322,13 +391,13 @@ async function queryBrain1(
     throw new Error(`Brain 1 returned HTTP ${res.status}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain1");
+    markBrainOffline("brain1", true);
     throw err;
   }
 }
 
 /**
- * Queries Brain 2 (Local Gemma-12B) via OpenAI-compatible or direct endpoint.
+ * Queries Brain 2 (Local Gemma-12B) via OpenAI-compatible or /api/chat endpoint.
  */
 async function queryBrain2(
   url: string,
@@ -340,43 +409,55 @@ async function queryBrain2(
   const cleanUrl = url.replace(/\/+$/, "");
   const startTime = Date.now();
   const ctrl = new AbortController();
-  const timeoutId = setTimeout(() => ctrl.abort(), INFERENCE_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs || INFERENCE_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => ctrl.abort("Inference timeout"), timeoutMs);
 
   if (signal) {
-    signal.addEventListener("abort", () => ctrl.abort());
+    signal.addEventListener("abort", () => ctrl.abort("Caller aborted"));
   }
 
   try {
-    const oaiMessages = buildOpenAiMessages(messages, systemPrompt);
-    // Try OpenAI-compatible /v1/chat/completions first
+    const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     let res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.0" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
       body: JSON.stringify({
         messages: oaiMessages,
-        max_tokens: options.maxTokens ?? 2048,
-        temperature: options.temperature ?? 0.7,
-        image: options.image,
+        max_tokens: options.maxTokens ?? 4096,
+        temperature: options.temperature ?? 0.65,
+        image: primaryImage,
+        images: allImages.slice(0, 4),
       }),
       signal: ctrl.signal,
     }).catch(() => null);
 
-    // Fallback to /api/chat if /v1/chat/completions failed
+    if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
+      markBrainOffline("brain2", true);
+      throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
+    }
+
+    // Fallback to /api/chat if /v1/chat/completions failed cleanly (404/405)
     if (!res || !res.ok) {
       res = await fetch(`${cleanUrl}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.0" },
+        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
         body: JSON.stringify({
           messages: oaiMessages,
-          max_tokens: options.maxTokens ?? 2048,
-          temperature: options.temperature ?? 0.7,
-          image: options.image,
+          max_tokens: options.maxTokens ?? 4096,
+          temperature: options.temperature ?? 0.65,
+          image: primaryImage,
+          images: allImages.slice(0, 4),
         }),
         signal: ctrl.signal,
       });
     }
 
     clearTimeout(timeoutId);
+
+    if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
+      markBrainOffline("brain2", true);
+      throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
+    }
 
     if (res && res.ok) {
       const data: any = await res.json();
@@ -388,14 +469,14 @@ async function queryBrain2(
     throw new Error(`Brain 2 returned HTTP ${res?.status || "error"}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain2");
+    markBrainOffline("brain2", true);
     throw err;
   }
 }
 
 /**
  * Universal Non-Streaming Chat Orchestrator.
- * Handles dual-brain parallel collaboration, single-brain fast routing, and mid-flight failover.
+ * Strictly routes to active Brain 1 / Brain 2 with ZERO Cloudflare Edge AI fallback.
  */
 export async function orchestrateChat(
   options: SteveChatOptions,
@@ -409,19 +490,18 @@ export async function orchestrateChat(
   const effectiveSystemPrompt = buildMasterSystemPrompt(
     BUILTIN_SKILLS,
     latestUserMsg,
-    systemPromptOverride || options.systemOverride
+    systemPromptOverride || options.systemOverride || ""
   );
 
   const isComplex = isComplexTask(latestUserMsg);
 
-  // Helper to finalize result with tool-calling execution loop
   const finalize = async (
     rawText: string,
     model: string,
     brainProvider: string,
     modelsUsed: string[]
   ): Promise<OrchestratedChatResult> => {
-    const toolRun = await runAutonomousToolLoop(rawText, env, env?.DB || env?.STEVE_DB, model);
+    const toolRun = await runAutonomousToolLoop(rawText, env, env?.DB || env?.STEVE_DB, model, latestUserMsg);
     const cleanReply = toolRun.finalText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
 
     return {
@@ -436,11 +516,8 @@ export async function orchestrateChat(
     };
   };
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // TOPOLOGY 1: BOTH BRAINS ACTIVE (DUAL-BRAIN MODE)
-  // ═══════════════════════════════════════════════════════════════════════════
+  // 1. DUAL-BRAIN MODE
   if (topology.mode === "dual") {
-    // 1A. Fast Conversational Turns -> Lowest Latency Primary with Instant Failover
     if (!isComplex) {
       const primaryBrainId: BrainId = topology.brain1.latencyMs <= topology.brain2.latencyMs ? "brain1" : "brain2";
       const fallbackBrainId: BrainId = primaryBrainId === "brain1" ? "brain2" : "brain1";
@@ -457,8 +534,7 @@ export async function orchestrateChat(
           [primaryRes.model]
         );
       } catch (primaryErr: any) {
-        console.warn(`[ORCHESTRATOR] Primary brain (${primaryBrainId}) failed, falling back to ${fallbackBrainId}:`, primaryErr?.message);
-        // Instant mid-flight failover to secondary brain
+        console.warn(`[ORCHESTRATOR] Primary brain (${primaryBrainId}) failed, failing over to ${fallbackBrainId}:`, primaryErr?.message);
         const fallbackRes = fallbackBrainId === "brain1"
           ? await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt)
           : await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt);
@@ -472,7 +548,7 @@ export async function orchestrateChat(
       }
     }
 
-    // 1B. Complex Engineering / Security Tasks -> True Parallel Specialist Synthesis
+    // Parallel Specialist Synthesis for complex tasks
     try {
       const [b1Result, b2Result] = await Promise.allSettled([
         queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt),
@@ -485,9 +561,10 @@ export async function orchestrateChat(
       if (b1Ok && b2Ok) {
         const b1 = b1Result.value;
         const b2 = b2Result.value;
+        const b1HasTools = b1.text.includes("<tool_call") || b1.text.includes("filepath:");
+        const b2HasTools = b2.text.includes("<tool_call") || b2.text.includes("filepath:");
+        const combinedText = (b1HasTools && !b2HasTools) || (!b2HasTools && b1.text.length >= b2.text.length) ? b1.text : b2.text;
 
-        // If Brain 1 produced complete code/response, use it enriched by any tool calls in Brain 2
-        const combinedText = b1.text.includes("```") || b1.text.length >= b2.text.length ? b1.text : b2.text;
         return await finalize(
           combinedText,
           "🧠 Dual-Brain: Qwythos-9B + Gemma-12B (Parallel Consensus)",
@@ -514,10 +591,8 @@ export async function orchestrateChat(
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // TOPOLOGY 2: ONLY BRAIN 1 ACTIVE (QWYTHOS-9B)
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (topology.mode === "brain1_only" || (topology.brain1.online && !topology.brain2.online)) {
+  // 2. ONLY BRAIN 1 ACTIVE (QWYTHOS-9B)
+  if (topology.mode === "brain1_only" || topology.brain1.online) {
     try {
       const res = await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt);
       return await finalize(
@@ -531,10 +606,8 @@ export async function orchestrateChat(
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // TOPOLOGY 3: ONLY BRAIN 2 ACTIVE (GEMMA-12B)
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (topology.mode === "brain2_only" || (topology.brain2.online && !topology.brain1.online)) {
+  // 3. ONLY BRAIN 2 ACTIVE (GEMMA-12B)
+  if (topology.mode === "brain2_only" || topology.brain2.online) {
     try {
       const res = await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt);
       return await finalize(
@@ -548,98 +621,130 @@ export async function orchestrateChat(
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // TOPOLOGY 4: OFFLINE / WORKERS AI FALLBACK
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (env?.AI) {
-    try {
-      const oaiMessages = buildOpenAiMessages(options.messages, effectiveSystemPrompt);
-      const aiRes: any = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-        messages: oaiMessages,
-        max_tokens: options.maxTokens ?? 2048,
-      });
-      const responseText = aiRes?.response || aiRes?.choices?.[0]?.message?.content || "";
-      if (responseText && responseText.trim()) {
-        return await finalize(
-          responseText.trim(),
-          "⚡ Cloudflare Workers AI (@cf/meta/llama-3.3-70b)",
-          "cloud-fallback:workers-ai",
-          ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"]
-        );
-      }
-    } catch (cfErr: any) {
-      console.warn("[ORCHESTRATOR] Workers AI fallback failed:", cfErr?.message);
-    }
-  }
+  // NO Cloudflare Edge AI fallback. Honest diagnostic error so caller returns clean 503.
+  const err: any = new Error(
+    "Both Brain 1 (Colab Qwythos-9B) and Brain 2 (Laptop Gemma-12B) are currently offline or unreachable. Turn on your laptop engine or Colab notebook to run live inference."
+  );
+  err.offline = true;
+  err.status = 503;
+  throw err;
+}
 
-  // Zero fake robotic fallback — honest diagnostics
-  throw new Error("Both Steve brains are currently offline. Please ensure Brain 1 (Colab Qwythos-9B) or Brain 2 (Local Engine Gemma-12B) is active.");
+/**
+ * Helper: Extract text deltas cleanly from an OpenAI/Steve SSE chunk line.
+ */
+function extractDeltaFromSseLine(line: string): { delta: string; done: boolean } {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.startsWith("data:")) return { delta: "", done: false };
+  const payloadStr = trimmed.slice(5).trim();
+  if (payloadStr === "[DONE]") return { delta: "", done: true };
+  try {
+    const parsed = JSON.parse(payloadStr);
+    const delta =
+      (parsed.type === "token" ? parsed.content : null) ||
+      parsed.choices?.[0]?.delta?.content ||
+      parsed.choices?.[0]?.text ||
+      parsed.response ||
+      parsed.token ||
+      "";
+    return { delta: typeof delta === "string" ? delta : "", done: false };
+  } catch {
+    return { delta: "", done: false };
+  }
+}
+
+export interface StreamCompletionMeta {
+  fullText: string;
+  thought: string;
+  cleanReply: string;
+  brainProvider: string;
+  latencyMs: number;
+  toolExecutions: ToolExecutionResult[];
 }
 
 /**
  * Creates a streaming Response for SSE token events.
+ * Strictly routes to active Brain 1 / Brain 2 with ZERO Cloudflare Edge AI fallback.
  */
 export async function orchestrateChatStream(
   options: SteveChatOptions,
   env: any,
-  systemPromptOverride?: string
+  systemPromptOverride?: string,
+  onComplete?: (meta: StreamCompletionMeta) => Promise<void> | void
 ): Promise<Response> {
+  const startTime = Date.now();
   const topology = await getBrainTopology(env);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const effectiveSystemPrompt = buildMasterSystemPrompt(
     BUILTIN_SKILLS,
     latestUserMsg,
-    systemPromptOverride || options.systemOverride
+    systemPromptOverride || options.systemOverride || ""
   );
 
   const isComplex = isComplexTask(latestUserMsg);
   const encoder = new TextEncoder();
+  const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(options.messages, effectiveSystemPrompt, options);
 
   // Helper to open upstream SSE stream to a given brain endpoint
   const openUpstreamStream = async (brainId: BrainId, url: string): Promise<Response | null> => {
+    if (!url || url.includes("127.0.0.1") || url.includes("localhost")) return null;
     const cleanUrl = url.replace(/\/+$/, "");
-    const oaiMessages = buildOpenAiMessages(options.messages, effectiveSystemPrompt);
 
     // Try /v1/chat/completions with stream: true
     try {
       const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.0" },
+        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
         body: JSON.stringify({
           messages: oaiMessages,
-          max_tokens: options.maxTokens ?? 2048,
-          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens ?? 4096,
+          temperature: options.temperature ?? 0.65,
           stream: true,
-          image: options.image,
+          image: primaryImage,
+          images: allImages.slice(0, 4),
         }),
       });
+      if (res.status === 530 || res.status === 502 || res.status === 503) {
+        markBrainOffline(brainId, true);
+        return null;
+      }
       if (res.ok && res.body) return res;
-    } catch {}
+    } catch {
+      markBrainOffline(brainId, true);
+    }
 
     // Fallback for Brain 2: /api/chat/stream
     if (brainId === "brain2") {
       try {
         const res = await fetch(`${cleanUrl}/api/chat/stream`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.0" },
+          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
           body: JSON.stringify({
             messages: oaiMessages,
-            max_tokens: options.maxTokens ?? 2048,
-            temperature: options.temperature ?? 0.7,
+            max_tokens: options.maxTokens ?? 4096,
+            temperature: options.temperature ?? 0.65,
+            image: primaryImage,
+            images: allImages.slice(0, 4),
           }),
         });
+        if (res.status === 530 || res.status === 502 || res.status === 503) {
+          markBrainOffline("brain2", true);
+          return null;
+        }
         if (res.ok && res.body) return res;
-      } catch {}
+      } catch {
+        markBrainOffline("brain2", true);
+      }
     }
 
     return null;
   };
 
-  // Determine target brain(s)
-  let targetBrainId: BrainId = "brain2";
-  let targetUrl = topology.brain2.url;
-  let activeModels = ["Gemma-4-12b-it"];
-  let providerName = "local:gemma-4-12b";
+  // Determine candidate brains based on live topology
+  let targetBrainId: BrainId | null = null;
+  let targetUrl = "";
+  let activeModels: string[] = [];
+  let providerName = "offline";
 
   if (topology.mode === "dual") {
     if (!isComplex) {
@@ -648,7 +753,6 @@ export async function orchestrateChatStream(
       activeModels = targetBrainId === "brain1" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"];
       providerName = `dual-fast:${targetBrainId}`;
     } else {
-      // Parallel consensus mode
       targetBrainId = "brain1";
       targetUrl = topology.brain1.url;
       activeModels = ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"];
@@ -666,30 +770,30 @@ export async function orchestrateChatStream(
     providerName = "local:gemma-4-12b";
   }
 
-  // Attempt stream from target brain with instant mid-flight failover
-  let upstream = await openUpstreamStream(targetBrainId, targetUrl);
+  let upstream: Response | null = null;
+  if (targetBrainId && targetUrl) {
+    upstream = await openUpstreamStream(targetBrainId, targetUrl);
 
-  if (!upstream && topology.mode === "dual") {
-    // Transparent failover to secondary brain
-    const failoverId: BrainId = targetBrainId === "brain1" ? "brain2" : "brain1";
-    const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
-    console.warn(`[ORCHESTRATOR-STREAM] Target brain ${targetBrainId} failed to open stream. Failing over to ${failoverId}...`);
-    markBrainOffline(targetBrainId);
-    upstream = await openUpstreamStream(failoverId, failoverUrl);
-    if (upstream) {
-      providerName = `dual-failover:${failoverId}`;
-      activeModels = failoverId === "brain1" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"];
+    if (!upstream && topology.mode === "dual") {
+      const failoverId: BrainId = targetBrainId === "brain1" ? "brain2" : "brain1";
+      const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
+      console.warn(`[ORCHESTRATOR-STREAM] ${targetBrainId} failed, failing over to ${failoverId}`);
+      upstream = await openUpstreamStream(failoverId, failoverUrl);
+      if (upstream) {
+        targetBrainId = failoverId;
+        providerName = failoverId === "brain1" ? "colab:qwythos-9b-claude-mythos" : "local:gemma-4-12b";
+        activeModels = failoverId === "brain1" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"];
+      }
     }
   }
 
-  // If live brains returned a valid upstream stream, pipe with live normalization
+  // If streaming succeeded on active brain(s)
   if (upstream && upstream.body) {
     const upstreamReader = upstream.body.getReader();
     const decoder = new TextDecoder("utf-8");
 
     const transformStream = new ReadableStream({
       async start(controller) {
-        // Emit initial brain topology event
         controller.enqueue(
           encoder.encode(
             `data: ${JSON.stringify({
@@ -702,35 +806,91 @@ export async function orchestrateChatStream(
           )
         );
 
-        let accumulated = "";
+        let rawLineBuffer = "";
+        let extractedText = "";
+
         try {
           while (true) {
             const { done, value } = await upstreamReader.read();
             if (done) break;
-            const chunk = decoder.decode(value, { stream: true });
-            accumulated += chunk;
-            controller.enqueue(encoder.encode(chunk));
+            const rawChunk = decoder.decode(value, { stream: true });
+            rawLineBuffer += rawChunk;
+            const lines = rawLineBuffer.split("\n");
+            rawLineBuffer = lines.pop() || "";
+
+            for (const line of lines) {
+              const { delta, done: isDoneLine } = extractDeltaFromSseLine(line);
+              if (delta) {
+                extractedText += delta;
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
+                );
+              }
+              if (isDoneLine) break;
+            }
+          }
+
+          if (rawLineBuffer.trim()) {
+            const { delta } = extractDeltaFromSseLine(rawLineBuffer);
+            if (delta) {
+              extractedText += delta;
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
+              );
+            }
           }
         } catch (pipeErr) {
           console.warn("[ORCHESTRATOR-STREAM] Stream pipe error:", pipeErr);
         } finally {
-          // If any tool calls occurred in accumulated text, run them
-          if (accumulated.includes("<tool_call")) {
+          let toolExecutions: ToolExecutionResult[] = [];
+          let finalText = extractedText;
+
+          // Execute autonomous tool calls & auto-promote multi-file app output
+          try {
+            const toolRun = await runAutonomousToolLoop(
+              extractedText,
+              env,
+              env?.DB || env?.STEVE_DB,
+              providerName,
+              latestUserMsg
+            );
+            finalText = toolRun.finalText;
+            toolExecutions = toolRun.toolExecutions;
+
+            for (const exec of toolExecutions) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    type: "tool_result",
+                    tool: exec.tool,
+                    result: exec.output,
+                    formattedSummary: exec.formattedSummary,
+                    success: exec.status === "success",
+                  })}\n\n`
+                )
+              );
+            }
+          } catch (toolErr) {
+            console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
+          }
+
+          const thoughtMatch = finalText.match(/<thought>([\s\S]*?)<\/thought>/i);
+          const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
+          const cleanReply = finalText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+          if (onComplete) {
             try {
-              const toolRun = await runAutonomousToolLoop(accumulated, env, env?.DB || env?.STEVE_DB, providerName);
-              for (const exec of toolRun.toolExecutions) {
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({
-                      type: "tool_result",
-                      tool: exec.tool,
-                      result: exec.output,
-                      success: exec.status === "success",
-                    })}\n\n`
-                  )
-                );
-              }
-            } catch {}
+              await onComplete({
+                fullText: finalText,
+                thought,
+                cleanReply: cleanReply || finalText,
+                brainProvider: providerName,
+                latencyMs: Date.now() - startTime,
+                toolExecutions,
+              });
+            } catch (cbErr) {
+              console.warn("[ORCHESTRATOR-STREAM] onComplete hook notice:", cbErr);
+            }
           }
 
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
@@ -751,46 +911,82 @@ export async function orchestrateChatStream(
     });
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // OFFLINE / WORKERS AI STREAM FALLBACK
-  // ═══════════════════════════════════════════════════════════════════════════
-  if (env?.AI) {
+  // Fallback to non-streaming query on whichever active brain is online (only if stream endpoint isn't implemented on a brain, NOT Workers AI!)
+  if (topology.mode !== "offline") {
     try {
-      const oaiMessages = buildOpenAiMessages(options.messages, effectiveSystemPrompt);
-      const stream = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-        messages: oaiMessages,
-        stream: true,
-        max_tokens: options.maxTokens ?? 2048,
+      const nonStreamRes = await orchestrateChat(options, env, systemPromptOverride);
+      const bodyStream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                type: "brain_status",
+                mode: topology.mode,
+                provider: nonStreamRes.brainProvider,
+                models: nonStreamRes.modelsUsed,
+              })}\n\n`
+            )
+          );
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ type: "token", content: nonStreamRes.text })}\n\n`)
+          );
+          for (const exec of nonStreamRes.toolExecutions) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: "tool_result",
+                  tool: exec.tool,
+                  result: exec.output,
+                  formattedSummary: exec.formattedSummary,
+                  success: exec.status === "success",
+                })}\n\n`
+              )
+            );
+          }
+          if (onComplete) {
+            const thoughtMatch = nonStreamRes.text.match(/<thought>([\s\S]*?)<\/thought>/i);
+            await onComplete({
+              fullText: nonStreamRes.text,
+              thought: thoughtMatch ? thoughtMatch[1].trim() : "",
+              cleanReply: nonStreamRes.reply,
+              brainProvider: nonStreamRes.brainProvider,
+              latencyMs: nonStreamRes.latencyMs,
+              toolExecutions: nonStreamRes.toolExecutions,
+            });
+          }
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        },
       });
 
-      return new Response(stream, {
+      return new Response(bodyStream, {
         headers: {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
-          "Connection": "keep-alive",
           "Access-Control-Allow-Origin": "*",
-          "X-Brain-Provider": "cloud-fallback:workers-ai",
+          "X-Brain-Provider": nonStreamRes.brainProvider,
+          "X-Brain-Topology": topology.mode,
         },
       });
-    } catch (cfErr) {
-      console.warn("[ORCHESTRATOR-STREAM] Workers AI fallback failed:", cfErr);
-    }
+    } catch {}
   }
 
-  // Zero robotic text — honest error event over SSE
-  const errorPayload = `data: ${JSON.stringify({
-    type: "error",
-    message: "Both Steve brains are currently offline. Please start Brain 1 (Colab Qwythos-9B) or Brain 2 (Local Engine Gemma-12B).",
-    topology,
-    retryable: true,
-  })}\n\n`;
-
-  return new Response(errorPayload, {
-    status: 503,
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "Access-Control-Allow-Origin": "*",
-    },
-  });
+  // ZERO Cloudflare Edge AI fallback — honest 503 diagnostic for offline brains
+  return new Response(
+    JSON.stringify({
+      error:
+        "Both Brain 1 (Colab Qwythos-9B) and Brain 2 (Laptop Gemma-12B) are currently offline. Please start your laptop engine or Colab server.",
+      offline: true,
+      topology,
+    }),
+    {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Steve-Offline": "true",
+        "X-Brain-Provider": "offline",
+        "Access-Control-Allow-Origin": "*",
+      },
+    }
+  );
 }

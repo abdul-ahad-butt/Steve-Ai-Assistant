@@ -28,7 +28,9 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { downloadZip } from "../lib/zip";
-import type { ChatMessage, ToolActivityItem, EscalationConfig, ToolExecutionItem } from "../lib/api";
+import type { ChatMessage, ToolActivityItem, EscalationConfig, ToolExecutionItem, AttachmentItem } from "../lib/api";
+import { AttachmentButtons, AttachmentPreviewList } from "./AttachmentBar";
+import { extractClipboardAttachments, processFileList } from "../lib/attachments";
 import { ToolExecutionCard } from "./ToolExecutionCard";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
@@ -291,11 +293,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }));
 
   const [isVoiceRoomOpen, setIsVoiceRoomOpen] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
+    try {
+      const urlSid = new URLSearchParams(window.location.search).get("session");
+      if (urlSid) return urlSid;
+    } catch {}
     return localStorage.getItem("steve_active_session_id") || `session_${Date.now()}`;
   });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [activeProject, setActiveProject] = useState<SavedProjectItem | null>(null);
+
+  // Sync active sessionId cleanly into localStorage and URL ?session=<id>
+  useEffect(() => {
+    if (!currentSessionId) return;
+    localStorage.setItem("steve_active_session_id", currentSessionId);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("session") !== currentSessionId) {
+        url.searchParams.set("session", currentSessionId);
+        window.history.replaceState({}, "", url.toString());
+      }
+    } catch {}
+  }, [currentSessionId]);
 
   // Listen for history drawer toggle event from top navbar
   useEffect(() => {
@@ -308,18 +329,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const initSession = async () => {
       try {
-        const stored = localStorage.getItem("steve_active_session_id");
+        const urlSid = new URLSearchParams(window.location.search).get("session");
+        const stored = urlSid || localStorage.getItem("steve_active_session_id");
         const res = await api.getChatSessions();
         const existing = res.sessions || [];
 
         const targetId = stored && existing.some((s) => s.id === stored)
           ? stored
-          : existing[0]?.id;
+          : stored || existing[0]?.id;
 
         if (targetId) {
           setCurrentSessionId(targetId);
           localStorage.setItem("steve_active_session_id", targetId);
-          const data = await api.getChatSession(targetId);
+          const data = await api.getChatSession(targetId).catch(() => null);
           if (data?.messages && data.messages.length > 0) {
             const formatted: DisplayMessage[] = data.messages.map((m: any) => ({
               id: m.id || `msg-${Date.now()}`,
@@ -329,6 +351,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               finalContent: m.content,
               latencyMs: m.latency_ms,
               brainProvider: m.brain_used,
+              toolExecutions: m.toolExecutions || [],
               timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             }));
             setMessages(formatted);
@@ -342,28 +365,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     initSession();
   }, []);
 
-  // Auto-detect Dual Brains (Brain 1 Colab & Brain 2 Local Gemma) on mount
+  // Auto-detect Dual Brains (Brain 1 Colab & Brain 2 Tunnel) strictly via Edge Worker
   useEffect(() => {
     const checkBrains = async () => {
       try {
         const status = await api.getLiveBrainStatus();
         setBrain1Online(Boolean(status?.primaryBrain?.online));
-        if (status?.secondaryBrain?.online) {
-          setBrain2Online(true);
-        } else {
-          const local = await api.checkLocalhostDirect();
-          setBrain2Online(local.online);
-        }
-      } catch {
-        try {
-          const local = await api.checkLocalhostDirect();
-          setBrain2Online(local.online);
-        } catch {}
-      }
+        setBrain2Online(Boolean(status?.secondaryBrain?.online));
+      } catch {}
     };
 
     checkBrains();
-    const interval = setInterval(checkBrains, 8000);
+    const interval = setInterval(checkBrains, 10000);
     window.addEventListener("steve:brain-endpoints-updated", checkBrains);
     window.addEventListener("steve:colab-url-changed", checkBrains);
     return () => {
@@ -604,10 +617,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleSend = async (textToSend?: string) => {
     const prompt = (textToSend || input).trim();
-    if ((!prompt && !lastSnapshot) || loading) return;
+    if ((!prompt && !lastSnapshot && attachments.length === 0) || loading) return;
 
-    // Stop speaking if new message is sent
     stopSpeaking();
+
+    const currentAtts = [...attachments];
+    const imageUrls: string[] = [];
+    if (lastSnapshot) imageUrls.push(lastSnapshot);
+    for (const a of currentAtts) {
+      if (a.dataUrl) imageUrls.push(a.dataUrl);
+      if (a.frames) imageUrls.push(...a.frames);
+    }
+
+    const attachmentNotice =
+      currentAtts.length > 0
+        ? `\n[Attachments: ${currentAtts.map((a) => a.relativePath || a.name).join(", ")}]`
+        : "";
 
     const userMessageId = `msg-${Date.now()}-user`;
     const asstMessageId = `msg-${Date.now()}-asst`;
@@ -615,14 +640,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const userMsg: DisplayMessage = {
       id: userMessageId,
       role: "user",
-      content: prompt || "Attached visual frame for inspection.",
-      finalContent: prompt || "Attached visual frame for inspection.",
-      image: lastSnapshot || undefined,
+      content: (prompt || "Inspect attached files / media.") + attachmentNotice,
+      finalContent: (prompt || "Inspect attached files / media.") + attachmentNotice,
+      image: imageUrls[0],
+      images: imageUrls,
+      attachments: currentAtts,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
-    const imageToSend = lastSnapshot || undefined;
+    const imageToSend = imageUrls[0];
     clearSnapshot();
+    setAttachments([]);
     setInput("");
 
     // Prepare assistant placeholder for SSE streaming
@@ -640,17 +668,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setMessages([...newHistory, asstPlaceholder]);
     setLoading(true);
 
-    // Expand thought accordion by default during active reasoning
     setExpandedThoughts((prev) => ({ ...prev, [asstMessageId]: true }));
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
     try {
-      const apiMessages: ChatMessage[] = newHistory.map((m) => ({
+      const apiMessages: ChatMessage[] = newHistory.map((m, idx) => ({
         role: m.role,
         content: m.content,
         image: m.image,
+        images: idx === newHistory.length - 1 ? imageUrls : m.images,
+        attachments: idx === newHistory.length - 1 ? currentAtts : m.attachments,
       }));
 
       let accumulated = "";
@@ -684,21 +713,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
           systemOverride: systemPromptOverride,
           temperature,
           image: imageToSend,
+          images: imageUrls,
+          attachments: currentAtts,
           signal: abortController.signal,
           escalationConfig,
           language: voiceLang || (typeof window !== "undefined" ? (localStorage.getItem("steve_voice_lang") || "auto") : "auto"),
           onEvent: (event) => {
-            if (event.type === "recalled_context") {
-              setMessages((prev) =>
-                prev.map((msg) =>
-                  msg.id === asstMessageId
-                    ? {
-                        ...msg,
-                        brainProvider: (event as any).brainProvider || msg.brainProvider,
-                      }
-                    : msg
-                )
-              );
+            if (event.type === "recalled_context" || event.type === "brain_status") {
+              const prov = (event as any).brainProvider || (event as any).provider;
+              if (prov) {
+                setMessages((prev) =>
+                  prev.map((msg) =>
+                    msg.id === asstMessageId
+                      ? {
+                          ...msg,
+                          brainProvider: prov,
+                        }
+                      : msg
+                  )
+                );
+              }
             } else if (event.type === "thought") {
               setMessages((prev) =>
                 prev.map((msg) =>
@@ -742,17 +776,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )
               );
             } else if (event.type === "tool_result") {
-              if (event.tool === "send_to_app_builder" && (event.result as any)?.files) {
+              const resObj = (event.result || {}) as any;
+              if (event.tool === "send_to_app_builder" && resObj?.files) {
+                const projName = resObj.projectName || resObj.folderName || resObj.title || "steve-app";
+                const projId = resObj.projectId;
+                setActiveProject({
+                  id: projId,
+                  name: projName,
+                  slug: projName,
+                  framework: "pwa",
+                  files: resObj.files,
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                });
+
+                // Dispatch project files AND auto-switch UI into live App Builder tab
                 window.dispatchEvent(
                   new CustomEvent("steve:load-app-builder-project", {
                     detail: {
-                      files: (event.result as any).files,
-                      name: (event.result as any).projectName,
-                      projectId: (event.result as any).projectId,
+                      files: resObj.files,
+                      name: projName,
+                      projectId: projId,
+                      framework: "pwa",
                     },
                   })
                 );
+                setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                }, 120);
               }
+
+              const newExecItem: ToolExecutionItem = {
+                callId: `exec-${Date.now()}-${event.tool}`,
+                tool: event.tool,
+                args: {},
+                status: event.success !== false ? "success" : "error",
+                output: resObj,
+                formattedSummary:
+                  (event as any).formattedSummary ||
+                  `Tool ${event.tool} completed.`,
+                latencyMs: 0,
+                executedAt: new Date().toISOString(),
+              };
+
               setMessages((prev) =>
                 prev.map((msg) => {
                   if (msg.id !== asstMessageId) return msg;
@@ -766,7 +832,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         }
                       : act
                   );
-                  return { ...msg, toolActivities: updatedActs };
+                  return {
+                    ...msg,
+                    toolActivities: updatedActs,
+                    toolExecutions: [...(msg.toolExecutions || []), newExecItem],
+                  };
                 })
               );
             } else if (event.type === "error") {
@@ -776,8 +846,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? {
                         ...msg,
                         finalContent: msg.finalContent
-                          ? `${msg.finalContent}\n\n⚠️ Error: ${event.message}`
-                          : `⚠️ Error: ${event.message}`,
+                          ? `${msg.finalContent}\n\n⚠️ ${event.message}`
+                          : `### 🔌 Active Brains Offline\n\n${event.message}`,
                       }
                     : msg
                 )
@@ -831,15 +901,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
         );
       } else {
         const errMsg = err instanceof Error ? err.message : "Stream error occurred.";
+        const lowerErr = errMsg.toLowerCase();
+        const isBrainsOffline = lowerErr.includes("brain 1") || lowerErr.includes("brain 2") || lowerErr.includes("offline");
         const isNetworkError =
-          errMsg.toLowerCase().includes("network") ||
-          errMsg.toLowerCase().includes("failed to fetch") ||
-          errMsg.toLowerCase().includes("load failed") ||
-          errMsg.toLowerCase().includes("unreachable") ||
-          errMsg.toLowerCase().includes("offline") ||
-          errMsg.toLowerCase().includes("cannot reach");
+          !isBrainsOffline &&
+          (lowerErr.includes("network") ||
+            lowerErr.includes("failed to fetch") ||
+            lowerErr.includes("load failed") ||
+            lowerErr.includes("unreachable") ||
+            lowerErr.includes("cannot reach"));
 
-        const diagnosticText = isNetworkError
+        const diagnosticText = isBrainsOffline
+          ? `### 🔌 Active Brains Offline\n\n${errMsg}\n\nTurn on your laptop (**Brain 2: Gemma-12B**) or Colab (**Brain 1: Qwythos-9B**) to run live inference.`
+          : isNetworkError
           ? "Neural link connection failed. Please check your network or refresh the session."
           : `### ❌ Request Error\n\n${errMsg}`;
 
@@ -1585,6 +1659,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           key={ci}
                           type="button"
                           onClick={() => {
+                            const lowerChip = chip.toLowerCase();
+                            if (lowerChip.includes("push to github")) {
+                              window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                              setTimeout(() => window.dispatchEvent(new CustomEvent("steve:open-deploy-modal", { detail: { mode: "github" } })), 80);
+                              return;
+                            }
+                            if (lowerChip.includes("deploy to cloudflare")) {
+                              window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                              setTimeout(() => window.dispatchEvent(new CustomEvent("steve:open-deploy-modal", { detail: { mode: "cloudflare" } })), 80);
+                              return;
+                            }
+                            if (lowerChip.includes("save to google drive")) {
+                              window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                              setTimeout(() => window.dispatchEvent(new CustomEvent("steve:trigger-save-to-drive")), 80);
+                              return;
+                            }
+                            if (lowerChip.includes("keep editing") || lowerChip.includes("add features")) {
+                              window.dispatchEvent(new CustomEvent("steve:open-app-builder"));
+                              return;
+                            }
                             setInput(chip);
                             setTimeout(() => handleSend(chip), 50);
                           }}
@@ -1598,26 +1692,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 })()}
 
                 {/* Dual-Brain Inference Telemetry Badge */}
-                {isSteve && !msg.isStreaming && msg.brainProvider && (
+                {isSteve && !msg.isStreaming && msg.brainProvider && msg.brainProvider !== "offline" && (
                   <div className="mt-2 flex items-center space-x-2">
-                    {msg.brainProvider?.includes("consensus") ? (
+                    {msg.brainProvider?.includes("consensus") || msg.brainProvider?.includes("dual") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-cyan-950/90 to-purple-950/90 border border-cyan-400/60 text-cyan-200 shadow-glow-cyan">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
                         <span>🧠 Dual-Brain: Qwythos-9B + Gemma-12B</span>
                       </span>
-                    ) : msg.brainProvider?.includes("colab") ? (
+                    ) : msg.brainProvider?.includes("colab") || msg.brainProvider?.includes("brain1") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-950/80 border border-purple-500/50 text-purple-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
                         <span>🧠 Brain 1: Qwythos-9B</span>
                       </span>
-                    ) : msg.brainProvider?.includes("local") ? (
+                    ) : (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/50 text-emerald-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>🧠 Brain 2: Gemma-4-12B</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyber-900 border border-cyber-border text-slate-400">
-                        <span>⚡ Cloudflare Edge AI</span>
+                        <span>🧠 Brain 2: Gemma-12B</span>
                       </span>
                     )}
                   </div>
@@ -1690,23 +1780,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
-        {/* Primary Input Bar */}
-        <div className="w-full relative flex items-center gap-2.5 bg-[#0b1320]/95 backdrop-blur-md border border-[#1e2d42] rounded-2xl p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all">
-          {/* Camera Snapshot Button */}
-          <button
-            type="button"
-            onClick={toggleCamera}
-            className={`p-2.5 rounded-xl transition-colors shrink-0 cursor-pointer ${
-              isCameraActive
-                ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
-                : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
-            }`}
-            title={isCameraActive ? "Close Vision Feed" : "Show Steve Camera Feed"}
-          >
-            <Camera className="w-5 h-5" />
-          </button>
+        {/* Multimodal Attachment Chips Above Input (Screenshots, Videos, Files, Folders) */}
+        <AttachmentPreviewList
+          attachments={attachments}
+          onRemoveAttachment={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+        />
 
-          {/* Auto-Resizing Textarea without Text Clipping */}
+        {/* Primary Input Bar (Supports Ctrl+V Paste & Drag-and-Drop) */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(true);
+          }}
+          onDragLeave={() => setIsDraggingFiles(false)}
+          onDrop={async (e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            if (e.dataTransfer?.files?.length) {
+              const processed = await processFileList(e.dataTransfer.files, false);
+              if (processed.length > 0) setAttachments((prev) => [...prev, ...processed]);
+            }
+          }}
+          className={`w-full relative flex items-center gap-2 bg-[#0b1320]/95 backdrop-blur-md border rounded-2xl p-2 sm:p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all ${
+            isDraggingFiles ? "border-cyan-400 ring-2 ring-cyan-400/50 bg-cyan-950/20" : "border-[#1e2d42]"
+          }`}
+        >
+          {/* Camera Snapshot & Multimodal Attachment Buttons */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={toggleCamera}
+              className={`p-2 rounded-xl transition-colors shrink-0 cursor-pointer ${
+                isCameraActive
+                  ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
+                  : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
+              }`}
+              title={isCameraActive ? "Close Vision Feed" : "Show Steve Camera Feed"}
+            >
+              <Camera className="w-5 h-5" />
+            </button>
+
+            <AttachmentButtons
+              onAddAttachments={(items) => setAttachments((prev) => [...prev, ...items])}
+            />
+          </div>
+
+          {/* Auto-Resizing Textarea with Ctrl+V Clipboard Paste */}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -1716,13 +1835,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               e.target.style.height = "auto";
               e.target.style.height = `${Math.max(48, Math.min(e.target.scrollHeight, 160))}px`;
             }}
+            onPaste={async (e) => {
+              const pasted = await extractClipboardAttachments(e.clipboardData);
+              if (pasted.length > 0) {
+                e.preventDefault();
+                setAttachments((prev) => [...prev, ...pasted]);
+              }
+            }}
             onKeyDown={handleKeyDown}
             placeholder={
               isListening
                 ? "Listening to voice transcription..."
-                : "Instruct Steve, ask for code review, or show camera frame (Enter to send, Shift+Enter for newline)..."
+                : "Instruct Steve, paste screenshot (Ctrl+V), or attach files/folder..."
             }
-            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-normal py-3 px-3 min-h-[48px] max-h-40 overflow-y-auto"
+            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-normal py-3 px-2 min-h-[48px] max-h-40 overflow-y-auto"
             style={{ minHeight: "48px" }}
           />
 
@@ -1801,7 +1927,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={() => handleSend()}
-              disabled={loading || (!input.trim() && !lastSnapshot)}
+              disabled={loading || (!input.trim() && !lastSnapshot && attachments.length === 0)}
               className="p-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
               title="Send Message"
             >

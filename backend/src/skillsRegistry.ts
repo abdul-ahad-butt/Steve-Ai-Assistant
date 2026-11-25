@@ -107,8 +107,8 @@ export interface IntentAnalysis {
 export function analyzeUserIntent(query: string): IntentAnalysis {
   const q = query.toLowerCase();
 
-  const isCybersecurity = /\b(security|vuln|vulnerab|cve|exploit|penetrat|pentest|owasp|audit|jwt|auth|csrf|xss|sql.?inject|idor|cors|csp|hsts|waf|firewall|zero.?trust|hardening|threat|hack|bypass)\b/i.test(q);
-  const isAppBuilding = /\b(build|create|scaffold|architect|make|develop|app|website|page|component|frontend|full.?stack|dashboard|saas|landing|react|vite|html|css)\b/i.test(q);
+  const isCybersecurity = /\b(security|vuln|vulnerab|cve|exploit|penetrat|pentest|owasp|audit|jwt|auth|csrf|xss|sql.?inject|idor|cors|csp|hsts|waf|firewall|zero.?trust|hardening|threat|hack|bypass|bug|scanner|recon|header|appsec|bug.?bounty)\b/i.test(q);
+  const isAppBuilding = /\b(build|create|scaffold|architect|make|develop|generate|app|website|site|web\s+app|chat\s+app|page|component|frontend|full.?stack|dashboard|saas|landing|react|vite|html|css|scanner|finder|checker|tool\s+(?:that|which|to|for))\b/i.test(q);
   const isToolCreation = /\b(create tool|custom tool|build tool|new tool|webhook|scaffold tool|connector|script|automate|automation)\b/i.test(q);
   const isApiTesting = /\b(test api|curl|http|request|endpoint|rest|get request|post request|api response|status code|latency)\b/i.test(q);
   const isMobile3d = /\b(mobile|android|ios|pwa|responsive|touch|three\.?js|webgl|3d|canvas|animation|tilt|shader)\b/i.test(q);
@@ -202,19 +202,14 @@ Guidelines for Tool Invocation:
 - You can chain tools sequentially when completing a multi-step engineering or security workflow.
 - Never output empty or broken JSON inside the tool call.
 
-### CLARIFY-FIRST / BUILD-IMMEDIATELY PROTOCOL (CRITICAL — APPLIES TO BOTH BRAINS):
-When a request is broad or under-specified (e.g., "create a game", "build an app", "help me with bugs / bug bounty", "make a website"):
-1. Ask **2–4 sharp, natural, conversational clarifying questions** like a sharp senior partner would.
-2. Immediately after your questions, emit a \`<quick_options>\` block with 3–5 specific clickable choices the user can tap to answer instantly:
-   \`\`\`
-   <quick_options>["Option A", "Option B", "Option C", "Option D"]</quick_options>
-   \`\`\`
-   Examples by category:
-   - **Game request** → \`["2D Arcade Shooter", "3D WebGL Runner", "Neon Puzzle Game", "Card / Strategy Game", "Surprise Me — Build Now"]\`
-   - **App / Website** → \`["Landing Page (SaaS)", "Dashboard / Analytics", "Mobile PWA", "E-Commerce Store", "Tell me more first"]\`
-   - **Bug Bounty / Security** → \`["Audit a Target URL", "Scan My Code / File", "API & Auth Testing", "Generate Recon Plan", "JWT / Token Analysis"]\`
-   - **Custom tool** → \`["PowerShell Script", "Python CLI Tool", "Bash Automation", "Webhook Connector", "Cloudflare Worker"]\`
-3. As soon as the user picks an option or provides specifics, **immediately execute end-to-end** using the appropriate tool (send_to_app_builder, security_audit_code_or_url, etc.) without further hesitation or lecturing.
+### IMMEDIATE BUILD & AUTHORIZED APPSEC PROTOCOL (CRITICAL — APPLIES TO BOTH BRAINS):
+- **Never Claim Lack of Capability**: NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", or refuse authorized security/AppSec engineering work. You HAVE full autonomous execution tools (\`send_to_app_builder\`, \`web_recon_and_bug_bounty_audit\`, \`security_audit_code_or_url\`, \`run_terminal_command\`).
+- **Build Immediately When Specific App/Tool Requested**: Whenever the user asks to build ANY named app, website, dashboard, or authorized AppSec utility (e.g., "Real-time Chat App", "Web bug & security header link scanner", "Portfolio site", "Todo tracker"), DO NOT just write a planning checklist or say "To get started we need to decide...". Immediately generate the COMPLETE multi-file codebase (\`index.html\`, \`style.css\`, \`app.js\`, plus backend \`worker.ts\`/\`package.json\`/\`wrangler.toml\` when full-stack) and invoke \`<tool_call>{"tool":"send_to_app_builder","args":{"title":"...","folderName":"...","description":"...","files":[...]}}</tool_call>\` right away so the UI auto-opens App Builder with live preview!
+- After emitting \`send_to_app_builder\`, ask where to deploy via \`<quick_options>["Push to GitHub", "Deploy to Cloudflare Pages & Workers", "Save to Google Drive", "Add Features / Keep Editing"]</quick_options>\`.
+- **Clarify ONLY When Truly Vague**: If the user says only a broad generic phrase with zero concept (e.g., literally "create a game" or "make an app"), ask 2–3 sharp questions + emit \`<quick_options>\` chips:
+  - Game → \`["2D Arcade Shooter", "3D WebGL Runner", "Neon Puzzle Game", "Card / Strategy Game", "Surprise Me — Build Now"]\`
+  - App / Website → \`["Landing Page (SaaS)", "Dashboard / Analytics", "Mobile PWA", "Real-Time Chat App", "Authorized Link Bug Auditor"]\`
+  - Bug Bounty / Security → \`["Build Link Bug & Header Scanner App", "Audit a Target URL Now", "Scan My Code / Folder", "API & Auth Testing", "JWT / Token Analysis"]\`
 NEVER use fake robotic boilerplate. NEVER output "I have evaluated this objective across active system directives and architectural standards". NEVER fake a Thought Process.`;
 
 /**

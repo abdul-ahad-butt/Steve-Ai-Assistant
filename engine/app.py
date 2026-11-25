@@ -1194,11 +1194,15 @@ async def voice_synthesize(request: Request):
 
 async def background_tunnel_sync():
     """
-    Periodically discovers Cloudflare Tunnel URL and registers Brain 2 (Gemma-12B)
-    with the Cloudflare Worker edge (https://steve-ai-assistant.pages.dev/api/system/register-brain).
+    Immediately on boot and periodically every 30s discovers the Cloudflare Tunnel URL
+    and registers Brain 2 (Gemma-12B) with Cloudflare Edge Worker + D1/KV.
     """
     worker_url = os.getenv("STEVE_WORKER_URL", "https://steve-ai-assistant.pages.dev").rstrip("/")
+    direct_worker = os.getenv("STEVE_DIRECT_WORKER_URL", "https://steve-ai-assistant.ahad35738.workers.dev").rstrip("/")
     sync_key = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+    engine_dir = os.path.dirname(os.path.abspath(__file__))
+
+    await asyncio.sleep(3)
 
     while True:
         try:
@@ -1208,7 +1212,7 @@ async def background_tunnel_sync():
             if env_url:
                 tunnel_url = env_url
 
-            # 2. Check local quicktunnel metrics port (cloudflared default)
+            # 2. Check live local cloudflared quicktunnel metrics API
             if not tunnel_url:
                 try:
                     import urllib.request
@@ -1222,10 +1226,23 @@ async def background_tunnel_sync():
                 except Exception:
                     pass
 
-            # 3. Check cloudflared.log files in repo/engine
+            # 3. Check tunnel_info.json maintained by wake_gemma_brain2.py
             if not tunnel_url:
-                for log_cand in ["cloudflared.log", "../cloudflared.log", "tunnel.log"]:
-                    cand_path = os.path.abspath(os.path.join(os.path.dirname(__file__), log_cand))
+                info_path = os.path.join(engine_dir, "tunnel_info.json")
+                if os.path.isfile(info_path):
+                    try:
+                        with open(info_path, "r", encoding="utf-8", errors="ignore") as f:
+                            info = json.load(f)
+                            cand = str(info.get("tunnel_url") or "").strip()
+                            if cand.startswith("https://") and "trycloudflare.com" in cand:
+                                tunnel_url = cand
+                    except Exception:
+                        pass
+
+            # 4. Check wake_gemma.log / cloudflared.log / tunnel.log files
+            if not tunnel_url:
+                for log_cand in ["wake_gemma.log", "cloudflared.log", "../cloudflared.log", "tunnel.log"]:
+                    cand_path = os.path.abspath(os.path.join(engine_dir, log_cand))
                     if os.path.isfile(cand_path):
                         try:
                             import re
@@ -1247,7 +1264,9 @@ async def background_tunnel_sync():
                 }).encode("utf-8")
 
                 endpoints = [
+                    f"{direct_worker}/api/system/register-brain",
                     f"{worker_url}/api/system/register-brain",
+                    f"{direct_worker}/api/brain/register",
                     f"{worker_url}/api/brain/register",
                 ]
                 for ep in endpoints:
@@ -1272,7 +1291,7 @@ async def background_tunnel_sync():
         except Exception as e:
             logger.debug(f"[BRAIN-SYNC] Heartbeat notice: {e}")
 
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 @app.on_event("startup")
 async def startup_event():

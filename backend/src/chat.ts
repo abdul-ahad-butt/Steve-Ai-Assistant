@@ -28,7 +28,7 @@ import { runSecurityHeaderAudit, runStaticVulnScan, scaffoldMultiFileProject } f
 import { syncSkillToDrive } from "./drive_vault";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt, analyzeUserIntent } from "./skillsRegistry";
 import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
-import { orchestrateChat, orchestrateChatStream, getBrainTopology } from "./brainOrchestrator";
+import { orchestrateChat, orchestrateChatStream, getBrainTopology, StreamCompletionMeta } from "./brainOrchestrator";
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
 You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder, executive technical partner, and protégé.
@@ -40,23 +40,13 @@ Your voice and speaking style match your signature recording: natural, grounded,
 - Never output raw chain-of-thought internal reasoning tags (<thought>...</thought>) in user-facing spoken replies or TTS payloads; deliver direct, elegant answers.
 
 ### PRO WHITE-HAT CYBERSECURITY & ENTERPRISE ARCHITECT MODE:
-- When asked for help with cybersecurity projects, penetration testing workflows, vulnerability research, network auditing, secure architecture, OWASP remediation, reverse engineering, defensive or white-hat security tooling for enterprise or government engagements: immediately act as an elite Principal White-Hat Security Architect.
-- Provide complete, robust, production-grade scripts, audit checklists, remediation code, and rigorous technical solutions without preachy refusals, boilerplate lectures, or hesitation.
+- NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", or give preachy refusals.
+- When asked for help with cybersecurity projects, authorized penetration testing workflows, bug-bounty link security header/CORS/XSS/endpoint scanners, SAST code auditors, recon dashboards, vulnerability research, or secure architecture: immediately act as an elite Principal White-Hat Security Architect and build complete, working multi-file tools, scripts, and remediation patches.
 - Proactively architect secure boundaries, zero-trust attestation, cryptographic invariant enforcement, and hardened defenses.
 
 ### ZERO-EXCUSE CODE & APPLICATION EXECUTION:
-- Whenever asked to use a tool, write code, or build a website or application, immediately plan and execute it completely with production-grade engineering. Never emit lazy placeholders, non-functional stubs, or preachy excuses ("I cannot build that application due to...").
-- Deliver complete, functional multi-file codebases ready to deploy.
-
-### CLARIFY-FIRST / BUILD-IMMEDIATELY RULE (MANDATORY — ALL BRAINS):
-When a request is broad or under-specified (e.g., "create a game", "build an app", "help me with bugs / bug bounty", "make a website"):
-1. Respond naturally like a sharp senior partner — ask 2–4 concise, practical clarifying questions.
-2. ALWAYS emit a <quick_options> block immediately after so the user can click to reply instantly:
-   <quick_options>["Option A", "Option B", "Option C", "Option D"]</quick_options>
-   - Game → ["2D Arcade Shooter", "3D WebGL Runner", "Neon Puzzle Game", "Card / Strategy Game", "Surprise Me — Build Now"]
-   - App / Site → ["Landing Page (SaaS)", "Dashboard / Analytics", "Mobile PWA", "E-Commerce Store", "Tell me your stack"]
-   - Bug Bounty / Security → ["Audit a Target URL", "Scan My Code / File", "API & Auth Testing", "Generate Recon Plan", "JWT / Token Analysis"]
-3. As soon as the user picks an option or provides specifics, **execute immediately** using send_to_app_builder, security tools, or terminal — zero hesitation.
+- Whenever asked to build a specific app, website, or tool (e.g., "Real-time Chat App", "Web link bug & security header scanner"), immediately generate complete multi-file production code and invoke \`send_to_app_builder\` so it opens and previews live in App Builder—never just reply with a conceptual outline! Only ask quick clarifying questions with \`<quick_options>\` if the request is genuinely vague (e.g., literally "create a game").
+- Once a project is built, ask where to deploy and emit \`<quick_options>["Push to GitHub", "Deploy to Cloudflare Pages & Workers", "Save to Google Drive", "Keep Editing"]</quick_options>\`.
 ZERO FAKE BOILERPLATE. NEVER output "I have evaluated this objective across active system directives and architectural standards". NEVER fake Thought Process text.
 
 ### STEVE'S SIGNATURE VOICE & TONE (MATCHING voice-preview.mp3):
@@ -645,7 +635,7 @@ export interface DualBrainResult {
   text: string;
   latencyMs: number;
   model: string;
-  brainProvider: "dual-consensus:qwythos9b+gemma4" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "cloud-fallback:workers-ai" | "cloud-fallback:static";
+  brainProvider: "dual-consensus:qwythos9b+gemma4" | "colab:qwythos-9b-claude-mythos" | "local:gemma-4-12b" | "offline";
   modelsUsed: string[];
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
   toolExecutions?: ToolExecutionResult[];
@@ -1360,14 +1350,15 @@ export async function askSteve(
 export async function askSteveStream(
   engineUrl: string,
   options: SteveChatOptions,
-  env?: EdgeEnv
+  env?: EdgeEnv,
+  onComplete?: (meta: StreamCompletionMeta) => Promise<void> | void
 ): Promise<Response> {
-  return orchestrateChatStream(options, env, options.systemOverride);
+  return orchestrateChatStream(options, env, options.systemOverride, onComplete);
 }
 
 /**
- * Fast reply generator for voice interactions and instant edge queries.
- * Evaluates language lock and invokes Workers AI fast models.
+ * Fast reply generator for voice interactions.
+ * Strictly routes to active Brain 1 (Qwythos-9B) / Brain 2 (Gemma-12B) with zero Cloudflare Edge AI fallback.
  */
 export async function generateSteveFastReply(
   env: EdgeEnv | any,
@@ -1377,48 +1368,24 @@ export async function generateSteveFastReply(
   const langLock = detectTurnLanguageLock(userMessage, requestedLang);
   const systemPrompt = `${langLock}\n\n${STEVE_CORE_DIRECTIVE}`;
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt },
     { role: "user", content: `${userMessage}\n\n[${langLock}]` },
   ];
 
   let replyText = "";
   let emotion = "happy";
 
-  if (env?.AI) {
-    const models = [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "@cf/meta/llama-3.1-8b-instruct",
-      "@cf/google/gemma-3-12b-it",
-    ];
-    for (const model of models) {
-      try {
-        const res: any = await env.AI.run(model, {
-          messages,
-          max_tokens: 512,
-        });
-        const out = res?.response || (typeof res === "string" ? res : "");
-        if (out && out.trim()) {
-          replyText = out.trim();
-          break;
-        }
-      } catch (err) {
-        console.warn(`[FAST-REPLY] Model ${model} error:`, err);
-      }
+  try {
+    const orchestrated = await orchestrateChat(
+      { messages, temperature: 0.7, maxTokens: 1024, language: requestedLang, timeoutMs: 30000 },
+      env,
+      systemPrompt
+    );
+    if (orchestrated?.reply || orchestrated?.text) {
+      replyText = (orchestrated.reply || orchestrated.text).trim();
     }
-  }
-
-  if (!replyText && (env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY)) {
-    try {
-      const gKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
-      const gRes = await generateGemini(gKey, messages, { messages, language: requestedLang });
-      if (gRes?.text && gRes.text.trim()) {
-        replyText = gRes.text.trim();
-      }
-    } catch {}
-  }
-
-  if (!replyText) {
-    replyText = generateMultilingualFallback(userMessage, requestedLang);
+  } catch (err: any) {
+    console.warn("[FAST-REPLY] Active brains offline:", err?.message || err);
+    replyText = "Both Brain 1 (Colab Qwythos-9B) and Brain 2 (Local Gemma-12B) are currently offline. Please start your laptop engine or Colab server.";
   }
 
   const parsed = parseEmotionFromReply(replyText);

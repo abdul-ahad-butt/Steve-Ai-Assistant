@@ -24,7 +24,7 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
   onEndpointsUpdated,
 }) => {
   const [colabUrl, setColabUrl] = useState<string>("https://supplemental-admit-rough-downloads.trycloudflare.com");
-  const [engineUrl, setEngineUrl] = useState<string>("http://127.0.0.1:8000");
+  const [engineUrl, setEngineUrl] = useState<string>("");
 
   const [testingBrain1, setTestingBrain1] = useState(false);
   const [testResult1, setTestResult1] = useState<{ online: boolean; latencyMs?: number; error?: string } | null>(null);
@@ -69,7 +69,7 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
     }
   };
 
-  // Test Brain 2 (Local Gemma-12B)
+  // Test Brain 2 (Local Gemma-12B via Edge Tunnel — zero browser loopback fetches)
   const handleTestBrain2 = async () => {
     const trimmed = engineUrl.trim();
     if (!trimmed) return;
@@ -77,8 +77,10 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
     setTestResult2(null);
     try {
       if (trimmed.includes("127.0.0.1") || trimmed.includes("localhost")) {
-        const localCheck = await api.checkLocalhostDirect();
-        setTestResult2(localCheck);
+        setTestResult2({
+          online: false,
+          error: "Paste your Cloudflare Tunnel URL (https://xxxx.trycloudflare.com); laptop engine auto-registers on boot.",
+        });
       } else {
         const res = await api.testBrainEndpoint(trimmed);
         setTestResult2(res);
@@ -234,7 +236,7 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Use <code>http://127.0.0.1:8000</code> when working on this PC, or paste your Cloudflare tunnel URL for remote mobile / Telegram access:
+              Your laptop engine (<code>wake_gemma_brain2.py</code>) automatically registers its Cloudflare Tunnel URL here on startup, or paste it manually:
             </p>
 
             <div className="space-y-2">
@@ -245,7 +247,7 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
                     type="text"
                     value={engineUrl}
                     onChange={(e) => setEngineUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8000 or https://xxxx.trycloudflare.com"
+                    placeholder="https://xxxx.trycloudflare.com"
                     className="w-full bg-transparent text-xs text-emerald-200 placeholder-slate-600 outline-none font-mono"
                   />
                 </div>
@@ -257,17 +259,6 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
                 >
                   {testingBrain2 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
                   <span>{testingBrain2 ? "Pinging..." : "Test"}</span>
-                </button>
-              </div>
-
-              {/* Quick Presets */}
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setEngineUrl("http://127.0.0.1:8000")}
-                  className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#131e33] border border-[#213352] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition-colors cursor-pointer"
-                >
-                  💻 Use Localhost (http://127.0.0.1:8000)
                 </button>
               </div>
 

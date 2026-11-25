@@ -4,6 +4,7 @@
  */
 
 import { runSecurityHeaderAudit, runStaticVulnScan } from "./tools";
+import { resolveDynamicBrainUrls, markBrainOffline } from "./brainOrchestrator";
 
 export interface ToolExecutionResult {
   callId: string;
@@ -92,15 +93,20 @@ export async function executeToolCall(
       // 1. send_to_app_builder
       // ═══════════════════════════════════════════════════════════════════════
       case "send_to_app_builder": {
-        const title = args.title || "Steve Generated App";
+        const title = String(args.title || args.folderName || "Steve Generated App").trim();
+        const rawFolder = String(args.folderName || title)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 48) || `steve-app-${Date.now()}`;
         const description = args.description || "Generated interactive application ready for live preview.";
         const rawFiles: Array<{ path: string; content: string }> = Array.isArray(args.files) ? args.files : [];
 
         // Build file map { "index.html": "...", "style.css": "..." }
         const filesMap: Record<string, string> = {};
         for (const f of rawFiles) {
-          if (f && typeof f.path === "string") {
-            filesMap[f.path] = f.content || "";
+          if (f && typeof f.path === "string" && typeof f.content === "string") {
+            filesMap[f.path.replace(/^\/+/, "")] = f.content;
           }
         }
 
@@ -108,23 +114,48 @@ export async function executeToolCall(
         if (args.files && typeof args.files === "object" && !Array.isArray(args.files)) {
           for (const [k, v] of Object.entries(args.files)) {
             if (typeof v === "string") {
-              filesMap[k] = v;
+              filesMap[k.replace(/^\/+/, "")] = v;
             }
           }
         }
 
-        // Guarantee at least minimal index.html if empty
-        if (!filesMap["index.html"] && Object.keys(filesMap).length === 0) {
-          filesMap["index.html"] = `<!DOCTYPE html>\n<html>\n<head>\n  <title>${title}</title>\n</head>\n<body style="background:#060913;color:#fff;font-family:sans-serif;padding:2rem;">\n  <h1>${title}</h1>\n  <p>${description}</p>\n</body>\n</html>`;
+        if (!filesMap["package.json"] && Object.keys(filesMap).length > 0) {
+          filesMap["package.json"] = JSON.stringify(
+            {
+              name: rawFolder,
+              version: "1.0.0",
+              description,
+              scripts: { start: "npx serve ." },
+            },
+            null,
+            2
+          );
         }
 
-        let projectId = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        let projectId = `proj_${rawFolder}_${Date.now().toString(36)}`;
         if (db) {
           try {
             await db.prepare(`
-              INSERT INTO saved_projects (id, name, slug, framework, files_json, updated_at)
-              VALUES (?, ?, ?, 'vanilla-pwa', ?, CURRENT_TIMESTAMP)
-            `).bind(projectId, title, title.toLowerCase().replace(/[^a-z0-9]+/g, "-"), JSON.stringify(filesMap)).run();
+              CREATE TABLE IF NOT EXISTS saved_projects (
+                id TEXT PRIMARY KEY,
+                session_id TEXT DEFAULT '',
+                name TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                framework TEXT DEFAULT 'vanilla-pwa',
+                files_json TEXT NOT NULL,
+                drive_file_id TEXT DEFAULT '',
+                drive_sync_status TEXT DEFAULT 'pending',
+                deploy_status TEXT DEFAULT 'draft',
+                deploy_url TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+              )
+            `).run();
+
+            await db.prepare(`
+              INSERT OR REPLACE INTO saved_projects (id, name, slug, framework, files_json, deploy_status, updated_at)
+              VALUES (?, ?, ?, 'pwa', ?, 'ready', CURRENT_TIMESTAMP)
+            `).bind(projectId, rawFolder, rawFolder, JSON.stringify(filesMap)).run();
           } catch (pErr: any) {
             console.warn("[TOOL-ENGINE] Auto-save project notice:", pErr?.message);
           }
@@ -132,7 +163,9 @@ export async function executeToolCall(
 
         const output = {
           projectId,
-          title,
+          title: rawFolder,
+          projectName: rawFolder,
+          folderName: rawFolder,
           description,
           totalFiles: Object.keys(filesMap).length,
           files: filesMap,
@@ -146,7 +179,7 @@ export async function executeToolCall(
           args,
           status: "success",
           output,
-          formattedSummary: `⚡ Scaffolded "${title}" with ${Object.keys(filesMap).length} file(s). Auto-persisted to D1 (${projectId}) & loaded into Steve App & Web Builder.`,
+          formattedSummary: `⚡ Scaffolded folder "${rawFolder}" with ${Object.keys(filesMap).length} file(s). Saved to Cloudflare D1 (${projectId}) & loaded into Steve App & Web Builder.`,
           latencyMs: Date.now() - startTime,
           executedAt: new Date().toISOString(),
           brainUsed,
@@ -175,13 +208,19 @@ export async function executeToolCall(
           };
         } else if (codeSnippet) {
           const vulnResult = runStaticVulnScan(String(codeSnippet), args.language || "typescript");
+          const criticalCount = vulnResult.findings.filter(
+            (f) => String((f as { severity?: string }).severity || "").toLowerCase() === "critical"
+          ).length;
+          const highCount = vulnResult.findings.filter(
+            (f) => String((f as { severity?: string }).severity || "").toLowerCase() === "high"
+          ).length;
           return {
             callId,
             tool: toolName,
             args,
             status: "success",
             output: vulnResult,
-            formattedSummary: `🛡️ Static Code Security Audit: Score ${vulnResult.securityScore}/100, ${vulnResult.totalIssues} issue(s) detected (${vulnResult.criticalCount} Critical, ${vulnResult.highCount} High).`,
+            formattedSummary: `🛡️ Static Code Security Audit: Score ${vulnResult.score}/100, ${vulnResult.totalIssues} issue(s) detected (${criticalCount} Critical, ${highCount} High).`,
             latencyMs: Date.now() - startTime,
             executedAt: new Date().toISOString(),
             brainUsed,
@@ -754,19 +793,39 @@ export async function executeToolCall(
         const projectName = args.projectName ? String(args.projectName).trim() : undefined;
         const confirmed = args.confirmed === true || args.confirmed === "true";
 
-        // Route to local engine tunnel
-        const engineBase = (env?.ENGINE_URL || env?.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+        // Route to live local engine tunnel resolved from D1/KV/env
+        const { engineUrl } = await resolveDynamicBrainUrls(env);
+        const engineBase = engineUrl.replace(/\/+$/, "");
+
+        if (!engineBase || engineBase.includes("127.0.0.1") || engineBase.includes("localhost")) {
+          return {
+            callId, tool: toolName, args, status: "error",
+            output: { offline: true, error: "Brain 2 local tunnel URL is not registered. Start engine/wake_gemma_brain2.py on your PC." },
+            formattedSummary: `⚠️ Terminal: Brain 2 tunnel not registered yet. Start your laptop engine to execute CLI commands.`,
+            latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+          };
+        }
 
         try {
           const ctrl = new AbortController();
           const tid = setTimeout(() => ctrl.abort(), 30000);
           const resp = await fetch(`${engineBase}/api/local/exec-shell`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Tool/4.0" },
             body: JSON.stringify({ command, project_name: projectName, confirmed }),
             signal: ctrl.signal,
           });
           clearTimeout(tid);
+
+          if (resp.status === 530 || resp.status === 502 || resp.status === 503) {
+            markBrainOffline("brain2", true);
+            return {
+              callId, tool: toolName, args, status: "error",
+              output: { offline: true, error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat..." },
+              formattedSummary: `⚠️ Terminal: Brain 2 tunnel (${engineBase}) is offline or refreshing (HTTP ${resp.status}). Marked stale.`,
+              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+            };
+          }
 
           if (resp.status === 400 && !confirmed) {
             return {
@@ -864,23 +923,67 @@ export async function executeToolCall(
 }
 
 /**
+ * Extracts multi-file code blocks (e.g. ```filepath:index.html``` or ```html/css/js```) from model markdown output.
+ */
+export function extractFilesFromMarkdown(reply: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const cleaned = reply.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+
+  // 1. Strict ```filepath:<path> ... ``` or ```<filename.ext> ... ```
+  const fileRegex = /```(?:filepath:|file:)?([-a-zA-Z0-9_./]+\.[a-zA-Z0-9]+)\s*\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = fileRegex.exec(cleaned)) !== null) {
+    const filename = match[1].trim().replace(/^\/+/, "");
+    const content = match[2].trim();
+    if (
+      filename &&
+      content &&
+      !filename.startsWith("bash") &&
+      !filename.startsWith("sh") &&
+      !filename.includes("json_schema")
+    ) {
+      files[filename] = content;
+    }
+  }
+
+  // 2. Fallback to standard html / css / js blocks if index.html wasn't captured explicitly
+  if (!files["index.html"]) {
+    const htmlMatch = cleaned.match(/```html\s*\n([\s\S]*?)```/i);
+    if (htmlMatch && htmlMatch[1].trim().length > 40) {
+      files["index.html"] = htmlMatch[1].trim();
+    }
+  }
+  if (!files["style.css"]) {
+    const cssMatch = cleaned.match(/```css\s*\n([\s\S]*?)```/i);
+    if (cssMatch && cssMatch[1].trim().length > 15) {
+      files["style.css"] = cssMatch[1].trim();
+    }
+  }
+  if (!files["app.js"]) {
+    const jsMatch = cleaned.match(/```(?:javascript|js)\s*\n([\s\S]*?)```/i);
+    if (jsMatch && jsMatch[1].trim().length > 15 && !files["index.js"]) {
+      files["app.js"] = jsMatch[1].trim();
+    }
+  }
+
+  return files;
+}
+
+/**
  * Runs tool loop over assistant response text, executing any detected tool calls
- * and appending clean formatted execution feedback.
+ * and automatically promoting markdown-scaffolded apps into App Builder when applicable.
  */
 export async function runAutonomousToolLoop(
   responseText: string,
   env: any,
   db?: any,
-  brainUsed?: string
+  brainUsed?: string,
+  userQuery?: string
 ): Promise<{
   finalText: string;
   toolExecutions: ToolExecutionResult[];
 }> {
   const toolCalls = parseToolCallsFromText(responseText);
-  if (toolCalls.length === 0) {
-    return { finalText: responseText, toolExecutions: [] };
-  }
-
   const toolExecutions: ToolExecutionResult[] = [];
   let modifiedText = responseText;
 
@@ -892,8 +995,39 @@ export async function runAutonomousToolLoop(
 ${execResult.formattedSummary}
 </tool_result>\n`;
 
-    // Replace the tool_call block with the executed result summary or keep for UI
     modifiedText = modifiedText.replace(call.raw, resultBlock);
+  }
+
+  // Auto-promotion: If model generated multi-file app code in markdown without explicit <tool_call>
+  const alreadyBuilt = toolExecutions.some((t) => t.tool === "send_to_app_builder" && t.status === "success");
+  if (!alreadyBuilt) {
+    const extracted = extractFilesFromMarkdown(modifiedText);
+    const hasAppFiles = Boolean(extracted["index.html"] || Object.keys(extracted).length >= 2);
+    if (hasAppFiles) {
+      const folderSlug = (userQuery || "steve-app")
+        .toLowerCase()
+        .replace(/\b(build|create|make|generate|me|a|an|the|for|please|app|tool|website)\b/g, " ")
+        .trim()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 36) || `steve-app-${Date.now().toString(36)}`;
+
+      const autoExec = await executeToolCall(
+        {
+          tool: "send_to_app_builder",
+          args: {
+            title: folderSlug,
+            folderName: folderSlug,
+            description: (userQuery || "Autonomously generated application").slice(0, 120),
+            files: extracted,
+          },
+        },
+        env,
+        db,
+        brainUsed
+      );
+      toolExecutions.push(autoExec);
+    }
   }
 
   return {
