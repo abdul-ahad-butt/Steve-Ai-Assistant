@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0f1d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.json">
+  <title>Expense Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="mobile-frame">
+    <header class="app-header">
+      <div class="header-brand">
+        <span class="status-pulse"></span>
+        <h1>Steve Expenses</h1>
+      </div>
+      <span class="pwa-badge">PWA Ready</span>
+    </header>
+
+    <main class="app-body">
+      <!-- Balance Card -->
+      <section class="balance-card">
+        <span class="card-subtitle">Total Net Balance</span>
+        <h2 id="totalBalance">$2,840.50</h2>
+        <div class="metrics-grid">
+          <div class="metric"><span class="badge income">↓ +$3,400</span> Income</div>
+          <div class="metric"><span class="badge expense">↑ -$559.50</span> Spent</div>
+        </div>
+      </section>
+
+      <!-- Transaction Form -->
+      <section class="form-card">
+        <h3>+ New Expense</h3>
+        <form id="expenseForm">
+          <input type="text" id="desc" placeholder="Expense title (e.g. Server hosting)" required>
+          <div class="split-inputs">
+            <input type="number" id="amount" placeholder="Amount ($)" step="0.01" required>
+            <select id="category">
+              <option value="💻 Tech">💻 Tech</option>
+              <option value="🍔 Food">🍔 Food</option>
+              <option value="🚗 Travel">🚗 Travel</option>
+              <option value="⚡ Utilities">⚡ Utilities</option>
+            </select>
+          </div>
+          <button type="submit" class="primary-btn">Record Transaction</button>
+        </form>
+      </section>
+
+      <!-- Transactions List -->
+      <section class="activity-section">
+        <h3>Recent Transactions</h3>
+        <ul id="txList" class="tx-list"></ul>
+      </section>
+    </main>
+
+    <!-- Mobile Navigation Bar -->
+    <nav class="bottom-bar">
+      <button class="bar-btn active">📊 Vault</button>
+      <button class="bar-btn">📈 Analytics</button>
+      <button class="bar-btn">⚙️ Settings</button>
+    </nav>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

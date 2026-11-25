@@ -1,0 +1,8 @@
+{
+  "name": "steve-mobile-expense-tracker",
+  "version": "1.0.0",
+  "description": "Progressive Web App - No Android Studio Required",
+  "scripts": {
+    "start": "npx serve ."
+  }
+}
