@@ -5,6 +5,9 @@
  * into Steve_AI_5TB_Vault/ on Google Drive.
  */
 
+import { decryptSecretOrLegacyPlaintext } from "./cryptoVault";
+import { getValidAccessTokenForSlot } from "./googleOAuth";
+
 export interface DriveSyncResult {
   success: boolean;
   driveFileId?: string;
@@ -47,7 +50,8 @@ export async function resolveDriveWebhookUrl(env: any): Promise<string> {
         .prepare("SELECT value FROM system_config WHERE key = 'GOOGLE_DRIVE_VAULT_WEBHOOK_URL' LIMIT 1")
         .first();
       if (row?.value && typeof row.value === "string" && row.value.trim()) {
-        activeDriveWebhookUrl = row.value.trim();
+        const dec = await decryptSecretOrLegacyPlaintext(row.value.trim(), env);
+        activeDriveWebhookUrl = dec.value;
         lastDriveConfigCheck = now;
         return activeDriveWebhookUrl || DEFAULT_DRIVE_VAULT_URL;
       }
@@ -59,7 +63,8 @@ export async function resolveDriveWebhookUrl(env: any): Promise<string> {
     try {
       const kvVal = await env.KV_MEMORY.get("GOOGLE_DRIVE_VAULT_WEBHOOK_URL");
       if (kvVal && typeof kvVal === "string" && kvVal.trim()) {
-        activeDriveWebhookUrl = kvVal.trim();
+        const dec = await decryptSecretOrLegacyPlaintext(kvVal.trim(), env);
+        activeDriveWebhookUrl = dec.value;
         lastDriveConfigCheck = now;
         return activeDriveWebhookUrl || DEFAULT_DRIVE_VAULT_URL;
       }
@@ -504,3 +509,227 @@ function doPost(e) {
   }
 }
 `.trim();
+
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+}
+
+/**
+ * Queries real storage quota strictly from the isolated 'drive_5tb_vault' OAuth slot.
+ * Never reads from 'gmail_primary'.
+ */
+export async function getDriveVaultQuota(
+  db: any,
+  env: any
+): Promise<{
+  connected: boolean;
+  mode: "google_oauth_api" | "apps_script_vault" | "offline";
+  email: string;
+  displayName: string;
+  usageBytes: number;
+  limitBytes: number;
+  usageFormatted: string;
+  limitFormatted: string;
+  percentUsed: number;
+  error?: string;
+}> {
+  const driveAuth = await getValidAccessTokenForSlot(db, env, "drive_5tb_vault");
+  if (driveAuth) {
+    try {
+      const res = await fetch(
+        "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(usage,limit,usageInDrive)",
+        { headers: { Authorization: `Bearer ${driveAuth.accessToken}` } }
+      );
+      if (res.ok) {
+        const data: any = await res.json();
+        const email = String(data?.user?.emailAddress || driveAuth.email || "");
+        const displayName = String(data?.user?.displayName || driveAuth.displayName || "");
+        const usageBytes = Number(data?.storageQuota?.usage || 0);
+        const limitBytes = Number(data?.storageQuota?.limit || 0);
+
+        if (db) {
+          await db
+            .prepare(
+              "UPDATE google_oauth_accounts SET email = ?, display_name = ?, storage_used_bytes = ?, storage_limit_bytes = ?, updated_at = ? WHERE slot = 'drive_5tb_vault'"
+            )
+            .bind(email, displayName, usageBytes, limitBytes, Date.now())
+            .run()
+            .catch(() => {});
+        }
+
+        const percentUsed = limitBytes > 0 ? Math.min(100, Math.round((usageBytes / limitBytes) * 1000) / 10) : 0;
+        return {
+          connected: true,
+          mode: "google_oauth_api",
+          email,
+          displayName,
+          usageBytes,
+          limitBytes,
+          usageFormatted: formatStorageBytes(usageBytes),
+          limitFormatted: limitBytes > 0 ? formatStorageBytes(limitBytes) : "Unlimited",
+          percentUsed,
+        };
+      }
+      return {
+        connected: false,
+        mode: "google_oauth_api",
+        email: driveAuth.email,
+        displayName: driveAuth.displayName,
+        usageBytes: driveAuth.storageUsedBytes,
+        limitBytes: driveAuth.storageLimitBytes,
+        usageFormatted: formatStorageBytes(driveAuth.storageUsedBytes),
+        limitFormatted: driveAuth.storageLimitBytes > 0 ? formatStorageBytes(driveAuth.storageLimitBytes) : "5.0 TB",
+        percentUsed: 0,
+        error: `Google Drive quota API returned HTTP ${res.status}`,
+      };
+    } catch (err: any) {
+      return {
+        connected: false,
+        mode: "google_oauth_api",
+        email: driveAuth.email,
+        displayName: driveAuth.displayName,
+        usageBytes: driveAuth.storageUsedBytes,
+        limitBytes: driveAuth.storageLimitBytes,
+        usageFormatted: formatStorageBytes(driveAuth.storageUsedBytes),
+        limitFormatted: "5.0 TB",
+        percentUsed: 0,
+        error: err?.message || "Failed querying Google Drive quota",
+      };
+    }
+  }
+
+  // Fallback: check configured 5TB Apps Script Webhook
+  const webhookUrl = await resolveDriveWebhookUrl(env);
+  if (webhookUrl) {
+    const ping = await testDriveConnection(webhookUrl);
+    return {
+      connected: ping.connected,
+      mode: "apps_script_vault",
+      email: "Apps Script Vault Bridge",
+      displayName: ping.folder,
+      usageBytes: 0,
+      limitBytes: 5 * 1024 * 1024 * 1024 * 1024,
+      usageFormatted: "Apps Script Active",
+      limitFormatted: "5.0 TB",
+      percentUsed: 0,
+      error: ping.error,
+    };
+  }
+
+  return {
+    connected: false,
+    mode: "offline",
+    email: "",
+    displayName: "",
+    usageBytes: 0,
+    limitBytes: 0,
+    usageFormatted: "0 B",
+    limitFormatted: "0 B",
+    percentUsed: 0,
+    error: "No 5TB Drive Vault OAuth account or Apps Script webhook configured.",
+  };
+}
+
+/**
+ * Uploads an asset to Google Drive using multipart (<256KB) or Resumable Upload (>=256KB)
+ * and strictly requires a verified fileId in Google Drive's JSON response.
+ */
+export async function uploadFileToGoogleDriveVault(params: {
+  accessToken: string;
+  parentFolderId: string;
+  fileName: string;
+  mimeType: string;
+  content: string | Uint8Array;
+}): Promise<{ id: string; name: string; webViewLink?: string }> {
+  const bytes = typeof params.content === "string"
+    ? new TextEncoder().encode(params.content)
+    : params.content;
+  const authHeaders = { Authorization: `Bearer ${params.accessToken}` };
+
+  // Large payloads (>= 256 KB) use Google Drive Resumable Upload API
+  if (bytes.byteLength >= 262_144) {
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,webViewLink",
+      {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": params.mimeType,
+          "X-Upload-Content-Length": String(bytes.byteLength),
+        },
+        body: JSON.stringify({
+          name: params.fileName,
+          parents: [params.parentFolderId],
+        }),
+      }
+    );
+    const sessionUri = initRes.headers.get("location") || "";
+    if (!initRes.ok || !sessionUri) {
+      throw new Error(`Failed initiating resumable Drive upload for '${params.fileName}' (HTTP ${initRes.status})`);
+    }
+
+    const putRes = await fetch(sessionUri, {
+      method: "PUT",
+      headers: {
+        "Content-Type": params.mimeType,
+        "Content-Length": String(bytes.byteLength),
+      },
+      body: bytes,
+    });
+    const uploaded: any = await putRes.json().catch(() => null);
+    if (!putRes.ok || !uploaded?.id) {
+      throw new Error(`Resumable Drive upload failed verification for '${params.fileName}' (HTTP ${putRes.status})`);
+    }
+    return {
+      id: String(uploaded.id),
+      name: String(uploaded.name || params.fileName),
+      webViewLink: uploaded.webViewLink,
+    };
+  }
+
+  // Standard multipart upload for files < 256 KB
+  const textPayload = typeof params.content === "string" ? params.content : new TextDecoder().decode(bytes);
+  const boundary = `steve_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const metaPart = JSON.stringify({
+    name: params.fileName,
+    parents: [params.parentFolderId],
+  });
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${metaPart}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${params.mimeType}\r\n\r\n` +
+    `${textPayload}\r\n` +
+    `--${boundary}--`;
+
+  const upRes = await fetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+    {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  const upData: any = await upRes.json().catch(() => null);
+  if (!upRes.ok || !upData?.id) {
+    throw new Error(`Drive upload failed verification for '${params.fileName}' (HTTP ${upRes.status})`);
+  }
+  return {
+    id: String(upData.id),
+    name: String(upData.name || params.fileName),
+    webViewLink: upData.webViewLink,
+  };
+}

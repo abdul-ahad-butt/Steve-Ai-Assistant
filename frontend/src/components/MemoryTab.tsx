@@ -103,7 +103,25 @@ export const MemoryTab: React.FC = () => {
 
   // Fetch memories cleanly on mount and when search changes (NO auto-sync pollution)
   useEffect(() => {
-    fetchMemories();
+    let active = true;
+    const timer = setTimeout(() => {
+      api
+        .getMemories(search.trim() || undefined)
+        .then((res) => {
+          if (!active) return;
+          setMemories(res.memories || []);
+          setError(null);
+        })
+        .catch((err: unknown) => {
+          if (!active) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setError(`Failed to load memories: ${msg}`);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [search]);
 
   // Real-time client-side sensitive content guard

@@ -1,42 +1,88 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { Shield } from "lucide-react";
 import { api } from "./lib/api";
 import type { User } from "./lib/api";
 import { Login } from "./components/Login";
 import { ChatView } from "./components/ChatView";
-import { SettingsModal } from "./components/SettingsModal";
-import { ProjectBuilderTab } from "./components/ProjectBuilderTab";
-import { SkillsToolsModal } from "./components/SkillsToolsModal";
 import { Navbar, type NavTab } from "./components/Navbar";
+
+const ProjectBuilderTab = lazy(() =>
+  import("./components/ProjectBuilderTab").then((m) => ({ default: m.ProjectBuilderTab }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const SkillsToolsModal = lazy(() =>
+  import("./components/SkillsToolsModal").then((m) => ({ default: m.SkillsToolsModal }))
+);
+const BrowserLiveDrawer = lazy(() =>
+  import("./components/BrowserLiveDrawer").then((m) => ({ default: m.BrowserLiveDrawer }))
+);
 
 export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<NavTab>("chat");
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get("project") ? "builder" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
+  const [hasOpenedBuilder, setHasOpenedBuilder] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return Boolean(params.get("project"));
+    } catch {
+      return false;
+    }
+  });
   const [systemPrompt, setSystemPrompt] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>("brain");
   const [skillsToolsOpen, setSkillsToolsOpen] = useState(false);
+  const [browserDrawerOpen, setBrowserDrawerOpen] = useState(false);
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
-  // Deep linking: Auto-open ?project=<id> & handle Google Drive OAuth popup callback
+  // Deep linking: Auto-open ?project=<id> & handle dual-slot Google OAuth popup callbacks
   useEffect(() => {
     try {
-      if (window.opener && window.location.hash.includes("access_token=")) {
-        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-        const token = hashParams.get("access_token");
-        if (token) {
-          window.opener.postMessage({ type: "steve:gdrive-oauth-token", accessToken: token }, window.location.origin);
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = window.location.hash
+        ? new URLSearchParams(window.location.hash.replace(/^#/, ""))
+        : null;
+      const rawState = searchParams.get("state") || hashParams?.get("state") || "";
+      const slot = rawState.startsWith("slot:") ? rawState.slice(5) : "";
+
+      if (window.opener) {
+        const accessToken = hashParams?.get("access_token") || "";
+        const authCode = searchParams.get("code") || "";
+        if (accessToken || authCode) {
+          window.opener.postMessage(
+            {
+              type: "steve:google-oauth-callback",
+              slot: slot || "drive_5tb_vault",
+              accessToken: accessToken || undefined,
+              code: authCode || undefined,
+            },
+            window.location.origin
+          );
+          if (accessToken && (!slot || slot === "drive_5tb_vault")) {
+            window.opener.postMessage(
+              { type: "steve:gdrive-oauth-token", accessToken },
+              window.location.origin
+            );
+          }
           window.close();
           return;
         }
       }
-      const params = new URLSearchParams(window.location.search);
-      const projectId = params.get("project");
+
+      const projectId = searchParams.get("project");
       if (projectId) {
-        setActiveTab("builder");
         localStorage.setItem("steve_active_project_id", projectId);
         setTimeout(() => {
           window.dispatchEvent(
@@ -53,13 +99,14 @@ export function App() {
       if (e.key === "Escape") {
         setSettingsOpen(false);
         setSkillsToolsOpen(false);
+        setBrowserDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", handleGlobalKey);
     return () => window.removeEventListener("keydown", handleGlobalKey);
   }, []);
 
-  // Listen for open brain config, drive vault & app builder events
+  // Listen for open brain config, drive vault, browser vision & app builder events
   useEffect(() => {
     const handleOpenBrain = () => {
       setSettingsInitialTab("brain");
@@ -69,19 +116,25 @@ export function App() {
       setSettingsInitialTab("vault");
       setSettingsOpen(true);
     };
-    const handleOpenBuilder = () => setActiveTab("builder");
+    const handleOpenBuilder = () => {
+      setHasOpenedBuilder(true);
+      setActiveTab("builder");
+    };
     const handleOpenSkills = () => setSkillsToolsOpen(true);
+    const handleOpenBrowser = () => setBrowserDrawerOpen(true);
 
     window.addEventListener("steve:open-brain-config", handleOpenBrain);
     window.addEventListener("steve:open-drive-vault", handleOpenVault);
     window.addEventListener("steve:open-app-builder", handleOpenBuilder);
     window.addEventListener("steve:open-skills-tools", handleOpenSkills);
+    window.addEventListener("steve:open-browser-drawer", handleOpenBrowser);
 
     return () => {
       window.removeEventListener("steve:open-brain-config", handleOpenBrain);
       window.removeEventListener("steve:open-drive-vault", handleOpenVault);
       window.removeEventListener("steve:open-app-builder", handleOpenBuilder);
       window.removeEventListener("steve:open-skills-tools", handleOpenSkills);
+      window.removeEventListener("steve:open-browser-drawer", handleOpenBrowser);
     };
   }, []);
 
@@ -175,13 +228,16 @@ export function App() {
       {/* Top Navbar — Clean Executive Layout */}
       <Navbar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          if (tab === "builder") setHasOpenedBuilder(true);
+          setActiveTab(tab);
+        }}
         onOpenSettings={() => openSettingsToTab("brain")}
         onOpenBrainConfig={() => openSettingsToTab("brain")}
         onOpenSkillsTools={() => setSkillsToolsOpen(true)}
       />
 
-      {/* Main Workspace Body — Both views stay mounted for zero-flicker handoff (with pb-14 below lg for bottom nav) */}
+      {/* Main Workspace Body — Both views stay mounted after activation (with pb-14 below lg for bottom nav) */}
       <main className="flex-1 w-full flex flex-col overflow-hidden pb-14 lg:pb-0">
         <div className={activeTab === "chat" ? "flex-1 w-full flex flex-col overflow-hidden" : "hidden"}>
           <ChatView
@@ -190,32 +246,54 @@ export function App() {
           />
         </div>
         <div className={activeTab === "builder" ? "flex-1 w-full flex flex-col overflow-hidden" : "hidden"}>
-          <ProjectBuilderTab />
+          {hasOpenedBuilder && (
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-xs font-mono text-cyan-400">
+                  Loading Autonomous App Builder...
+                </div>
+              }
+            >
+              <ProjectBuilderTab />
+            </Suspense>
+          )}
         </div>
       </main>
 
-      {/* Autonomous Skills & Tools Hub Modal */}
-      <SkillsToolsModal
-        isOpen={skillsToolsOpen}
-        onClose={() => setSkillsToolsOpen(false)}
-        onOpenAppBuilder={() => {
-          setSkillsToolsOpen(false);
-          setActiveTab("builder");
-        }}
-      />
+      <Suspense fallback={null}>
+        {skillsToolsOpen && (
+          <SkillsToolsModal
+            isOpen={skillsToolsOpen}
+            onClose={() => setSkillsToolsOpen(false)}
+            onOpenAppBuilder={() => {
+              setSkillsToolsOpen(false);
+              setHasOpenedBuilder(true);
+              setActiveTab("builder");
+            }}
+          />
+        )}
 
-      {/* Unified Settings Drawer (replaces separate BrainConfigModal + DriveVaultModal + old SettingsModal) */}
-      <SettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-        systemPrompt={systemPrompt}
-        onSaveSystemPrompt={setSystemPrompt}
-        autoStudyEnabled={autoStudyEnabled}
-        onToggleAutoStudy={toggleAutoStudyDaemon}
-        initialTab={settingsInitialTab}
-      />
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+            systemPrompt={systemPrompt}
+            onSaveSystemPrompt={setSystemPrompt}
+            autoStudyEnabled={autoStudyEnabled}
+            onToggleAutoStudy={toggleAutoStudyDaemon}
+            initialTab={settingsInitialTab}
+          />
+        )}
+
+        {browserDrawerOpen && (
+          <BrowserLiveDrawer
+            isOpen={browserDrawerOpen}
+            onClose={() => setBrowserDrawerOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -191,7 +191,7 @@ function render() {
         <div class="tx-title">\${item.desc}</div>
         <div class="tx-meta">\${item.category} • \${new Date(item.date).toLocaleDateString()}</div>
       </div>
-      <div class="tx-amount">-\$\${Number(item.amount).toFixed(2)}</div>
+      <div class="tx-amount">-$\${Number(item.amount).toFixed(2)}</div>
     \`;
     txList.appendChild(li);
   });
@@ -578,13 +578,18 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   };
 
+  const saveToDriveRef = React.useRef(handleSaveToGoogleDriveAndPurge);
+  useEffect(() => {
+    saveToDriveRef.current = handleSaveToGoogleDriveAndPurge;
+  });
+
   useEffect(() => {
     const onDriveTrigger = () => {
-      handleSaveToGoogleDriveAndPurge();
+      saveToDriveRef.current();
     };
     window.addEventListener("steve:trigger-save-to-drive", onDriveTrigger);
     return () => window.removeEventListener("steve:trigger-save-to-drive", onDriveTrigger);
-  }, [currentProjectId, projectName, appFramework, files]);
+  }, []);
 
   // Inline Rename Project Folder (updates Cloudflare D1 immediately)
   const handleConfirmRenameFolder = async () => {
@@ -717,9 +722,12 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   };
 
-  // Sync editor content with active file
+  // Sync editor content with active file without cascading synchronous effect renders
   useEffect(() => {
-    setEditorContent(files[activeFile] || "");
+    const syncTimer = setTimeout(() => {
+      setEditorContent(files[activeFile] || "");
+    }, 0);
+    return () => clearTimeout(syncTimer);
   }, [activeFile, files]);
 
   // Update file content in state

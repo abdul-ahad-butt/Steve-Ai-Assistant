@@ -47,7 +47,22 @@ export const TelegramSettings: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchStatus();
+    let active = true;
+    api
+      .getTelegramStatus()
+      .then((data) => {
+        if (!active) return;
+        setStatusData(data);
+        if (data.allowedChatIds) {
+          setAllowedChatIds(data.allowedChatIds);
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn("Could not fetch webhook status:", err);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSetupWebhook = async (e: React.FormEvent) => {

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from system_prompt import STEVE_MASTER_PROMPT, get_steve_system_prompt
 from agent_loop import agent_loop
+from browser_agent import browser_agent
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1150,6 +1151,60 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
 
 
 # -------------------------------------------------------------
+# AUTONOMOUS CHROME BROWSER CONTROLLER (/api/local/browser/*)
+# -------------------------------------------------------------
+class BrowserNavigateRequest(BaseModel):
+    url: str
+    wait_until: Optional[str] = "domcontentloaded"
+    waitUntil: Optional[str] = None
+    viewport: Optional[Dict[str, int]] = None
+    timeout_ms: Optional[int] = 20000
+
+
+class BrowserActRequest(BaseModel):
+    action: str
+    selector: Optional[str] = None
+    value: Optional[str] = None
+    text: Optional[str] = None
+    key: Optional[str] = None
+    html: Optional[str] = None
+    timeout_ms: Optional[int] = 10000
+
+
+@app.post("/api/local/browser/navigate")
+async def api_browser_navigate(req: BrowserNavigateRequest):
+    return await browser_agent.navigate(
+        url=req.url,
+        wait_until=req.waitUntil or req.wait_until or "domcontentloaded",
+        viewport=req.viewport,
+        timeout_ms=req.timeout_ms or 20000,
+    )
+
+
+@app.post("/api/local/browser/act")
+async def api_browser_act(req: BrowserActRequest):
+    return await browser_agent.act(
+        action=req.action,
+        selector=req.selector,
+        value=req.value,
+        text=req.text,
+        key=req.key,
+        html_content=req.html,
+        timeout_ms=req.timeout_ms or 10000,
+    )
+
+
+@app.get("/api/local/browser/state")
+async def api_browser_state():
+    return await browser_agent.get_state()
+
+
+@app.post("/api/local/browser/close")
+async def api_browser_close():
+    return await browser_agent.close()
+
+
+# -------------------------------------------------------------
 # AUTONOMOUS TOOL FACTORY (Self-Built Tools in workspace/tools/)
 # -------------------------------------------------------------
 class ToolCreationRequest(BaseModel):
@@ -1387,6 +1442,14 @@ async def background_tunnel_sync():
 @app.on_event("startup")
 async def startup_event():
     asyncio.create_task(background_tunnel_sync())
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    try:
+        await browser_agent.close()
+    except Exception:
+        pass
 
 if __name__ == "__main__":
     import uvicorn

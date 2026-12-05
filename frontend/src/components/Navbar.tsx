@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useCallback } from "react";
 import {
   MessageSquare,
   Settings,
@@ -7,6 +7,7 @@ import {
   Wrench,
   PhoneCall,
   Terminal,
+  Globe,
 } from "lucide-react";
 import { DualBrainStatusPills } from "./ColabBrainPill";
 
@@ -29,7 +30,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenVoiceRoom,
   onOpenSkillsTools,
 }) => {
-  const handleToggleHistory = () => {
+  const handleToggleHistory = useCallback(() => {
     if (activeTab !== "chat") {
       onSelectTab("chat");
       setTimeout(() => {
@@ -38,23 +39,27 @@ export const Navbar: React.FC<NavbarProps> = ({
     } else {
       window.dispatchEvent(new CustomEvent("steve:toggle-history-drawer"));
     }
-  };
+  }, [activeTab, onSelectTab]);
 
-  const handleVoiceRoom = () => {
+  const handleVoiceRoom = useCallback(() => {
     if (onOpenVoiceRoom) {
       onOpenVoiceRoom();
     } else {
       window.dispatchEvent(new CustomEvent("steve:open-voice-modal"));
     }
-  };
+  }, [onOpenVoiceRoom]);
 
-  const handleSkillsTools = () => {
+  const handleSkillsTools = useCallback(() => {
     if (onOpenSkillsTools) {
       onOpenSkillsTools();
     } else {
       onSelectTab("skills");
     }
-  };
+  }, [onOpenSkillsTools, onSelectTab]);
+
+  const handleOpenBrowserDrawer = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("steve:open-browser-drawer"));
+  }, []);
 
   // Smart TV / Remote Control / Keyboard D-Pad Arrow Navigation
   useEffect(() => {
@@ -71,6 +76,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         handleSkillsTools();
       } else if (e.key === "4" || (e.altKey && e.key === "h")) {
         handleToggleHistory();
+      } else if (e.altKey && e.key === "l") {
+        handleOpenBrowserDrawer();
       } else if (e.key === "v" && !e.ctrlKey && !e.metaKey) {
         handleVoiceRoom();
       }
@@ -78,7 +85,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onSelectTab, activeTab]);
+  }, [onSelectTab, handleSkillsTools, handleToggleHistory, handleVoiceRoom, handleOpenBrowserDrawer]);
 
   return (
     <>
@@ -180,6 +187,16 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="hidden sm:inline font-bold">Voice Room</span>
             </button>
 
+            {/* Live Chrome Browser Drawer Trigger */}
+            <button
+              type="button"
+              onClick={handleOpenBrowserDrawer}
+              className="hidden sm:flex p-1.5 sm:p-2 rounded-xl bg-[#090f20] border border-white/10 text-cyan-300 hover:text-white hover:border-cyan-500/50 transition-colors cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-cyan-400"
+              title="Open Live Chrome Vision & QA Browser (Alt+L)"
+            >
+              <Globe className="w-4 h-4" />
+            </button>
+
             {/* Terminal Drawer Trigger */}
             <button
               type="button"
@@ -246,8 +263,17 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <button
           type="button"
+          onClick={handleOpenBrowserDrawer}
+          className="flex-1 flex flex-col items-center py-1 rounded-xl text-cyan-300 hover:text-white transition-all focus-visible:ring-2 focus-visible:ring-cyan-400"
+        >
+          <Globe className="w-4 h-4 mb-0.5" />
+          <span>Browser</span>
+        </button>
+
+        <button
+          type="button"
           onClick={handleToggleHistory}
-          className="flex-1 flex flex-col items-center py-1 rounded-xl text-slate-400 hover:text-slate-200 transition-all"
+          className="flex-1 flex flex-col items-center py-1 rounded-xl text-slate-400 hover:text-slate-200 transition-all focus-visible:ring-2 focus-visible:ring-cyan-400"
         >
           <Clock className="w-4 h-4 mb-0.5" />
           <span>History</span>

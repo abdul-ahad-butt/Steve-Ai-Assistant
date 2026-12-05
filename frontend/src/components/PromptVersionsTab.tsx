@@ -50,7 +50,27 @@ export const PromptVersionsTab: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchVersions();
+    let active = true;
+    api
+      .getPromptVersions()
+      .then((res) => {
+        if (!active) return;
+        setVersions(res.versions || []);
+        setActiveVersion(res.active || null);
+        if (res.active) {
+          setProposedText((prev) => prev || res.active!.prompt_text);
+          setEvalBefore(res.active.eval_score_after || 4.6);
+        }
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(`Failed to retrieve prompt versions: ${msg}`);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handlePropose = async (e: React.FormEvent) => {

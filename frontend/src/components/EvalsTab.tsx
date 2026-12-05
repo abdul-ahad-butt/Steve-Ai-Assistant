@@ -28,7 +28,24 @@ export const EvalsTab: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    api
+      .getEvalResults()
+      .then((res) => {
+        if (!active) return;
+        if (res.success && res.data) {
+          setData(res.data);
+          setError(null);
+        } else {
+          setError("Benchmark evaluations data not found.");
+        }
+      })
+      .catch((e: any) => {
+        if (active) setError(e?.message || "Failed to load evaluation benchmarks.");
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const getScoreColor = (score: number) => {

@@ -1,31 +1,32 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { Cloud } from "lucide-react";
 import { api, type DriveVaultStatusResponse } from "../lib/api";
 
 export const DriveVaultPill: React.FC<{ onOpenModal?: () => void }> = ({ onOpenModal }) => {
   const [status, setStatus] = useState<DriveVaultStatusResponse | null>(null);
 
-  const fetchStatus = useCallback(async () => {
-    try {
-      const res = await api.getDriveVaultStatus();
-      setStatus(res);
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
   useEffect(() => {
-    fetchStatus();
-    const interval = setInterval(fetchStatus, 15000);
+    let active = true;
+    const syncOnce = () => {
+      api
+        .getDriveVaultStatus()
+        .then((res) => {
+          if (active) setStatus(res);
+        })
+        .catch(() => {});
+    };
 
-    const handleUpdated = () => fetchStatus();
-    window.addEventListener("steve:drive-vault-updated", handleUpdated);
+    const kick = setTimeout(syncOnce, 0);
+    const interval = setInterval(syncOnce, 15000);
+    window.addEventListener("steve:drive-vault-updated", syncOnce);
 
     return () => {
+      active = false;
+      clearTimeout(kick);
       clearInterval(interval);
-      window.removeEventListener("steve:drive-vault-updated", handleUpdated);
+      window.removeEventListener("steve:drive-vault-updated", syncOnce);
     };
-  }, [fetchStatus]);
+  }, []);
 
   const isLinked = status?.linked ?? false;
 

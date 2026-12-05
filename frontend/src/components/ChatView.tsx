@@ -34,7 +34,6 @@ import { extractClipboardAttachments, extractDropAttachments } from "../lib/atta
 import { ToolExecutionCard } from "./ToolExecutionCard";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
-import { Steve3DCanvas } from "./Steve3DCanvas";
 import { VoiceRoomModal } from "./VoiceRoomModal";
 import { VisionFeed } from "./VisionFeed";
 import { useVoice, VOICE_LANGUAGES } from "../hooks/useVoice";
@@ -557,6 +556,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Hook integrations: Voice & Camera with VAD Auto-Submit
+  const handleSendRef = useRef<(textToSend?: string) => void>(() => {});
+
   const {
     isListening,
     isSpeaking,
@@ -576,7 +577,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (finalTranscript) => {
       // Automatic 1,100ms VAD silence submission
       if (finalTranscript.trim()) {
-        handleSend(finalTranscript.trim());
+        handleSendRef.current(finalTranscript.trim());
       }
     }
   );
@@ -798,6 +799,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               );
             } else if (event.type === "tool_result") {
               const resObj = (event.result || {}) as any;
+              if (event.tool.startsWith("browser_") && resObj && typeof resObj === "object") {
+                window.dispatchEvent(new CustomEvent("steve:browser-updated", { detail: resObj }));
+              }
               if (event.tool === "send_to_app_builder" && resObj?.files) {
                 const projName = resObj.projectName || resObj.folderName || resObj.title || "steve-app";
                 const projId = resObj.projectId;
@@ -905,12 +909,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )
       );
 
-      // Auto-speak response ONLY if voice mode is active (never auto-speak in text chat)
-      // The autoRead flag only triggers speech in Voice Mode - text chat is always silent
-      if (false && autoRead && (finalParsed.final || fullContent)) {
-        // Intentionally disabled in text chat. Use Voice Room for TTS.
-      }
-
       // Notify history drawer of new turns
       window.dispatchEvent(new CustomEvent("steve:sessions-updated"));
     } catch (err: unknown) {
@@ -957,6 +955,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setTimeout(() => textareaRef.current?.focus(), 50);
     }
   };
+
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  });
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1953,28 +1955,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
     </div>
-
-      {/* Live Speaking Telepresence Card — TEXT CHAT MODE: HIDDEN.
-          Speaking avatar ONLY shown inside Voice Room (VoiceRoomModal).
-          This block is intentionally suppressed in text chat to prevent
-          auto-TTS popup. See VoiceRoomModal for the full live avatar stage. */}
-      {false && isSpeaking && (
-        <div className="fixed bottom-28 right-6 z-40 p-2 rounded-2xl bg-[#09101d]/95 border border-cyan-500/60 shadow-[0_0_30px_rgba(0,240,255,0.25)] backdrop-blur-xl animate-fade-in flex flex-col items-center">
-          <div className="relative w-36 h-44 sm:w-44 sm:h-52 rounded-xl overflow-hidden border border-cyan-400/50 shadow-inner bg-[#050b14]">
-            <Steve3DCanvas
-              status="speaking"
-              audioLevel={voiceAudioLevel}
-              emotion={currentEmotion}
-              isSpeaking={true}
-              className="w-full h-full"
-            />
-          </div>
-          <div className="mt-2 flex items-center space-x-1.5 px-3 py-0.5 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-[10px] font-mono text-cyan-300">
-            <Volume2 className="w-3.5 h-3.5 text-cyan-400 animate-bounce" />
-            <span>Steve Speaking</span>
-          </div>
-        </div>
-      )}
 
       {/* Voice Room Modal */}
       <VoiceRoomModal

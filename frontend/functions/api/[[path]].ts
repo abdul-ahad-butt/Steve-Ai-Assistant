@@ -1,7 +1,3 @@
-interface Env {
-  [key: string]: unknown;
-}
-
 export const onRequest = async (context: any) => {
   const url = new URL(context.request.url);
   const targetUrl = `https://steve-ai-assistant.ahad35738.workers.dev${url.pathname}${url.search}`;

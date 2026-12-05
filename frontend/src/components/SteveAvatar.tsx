@@ -46,7 +46,6 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   // Speaking rhythmic pulse when status === 'speaking'
   useEffect(() => {
     if (status !== "speaking") {
-      setSpeechPulse(0);
       return;
     }
     let frameId: number;

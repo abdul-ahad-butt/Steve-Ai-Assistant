@@ -48,6 +48,9 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
   const [showMentorUpgrade, setShowMentorUpgrade] = useState(false);
   const [mentorTopic, setMentorTopic] = useState("");
   const [mentorUpgrading, setMentorUpgrading] = useState(false);
+  const [showSelfEvolve, setShowSelfEvolve] = useState(false);
+  const [selfTopic, setSelfTopic] = useState("");
+  const [selfEvolving, setSelfEvolving] = useState(false);
   const [newSkill, setNewSkill] = useState({
     name: "",
     category: "engineering" as const,
@@ -89,11 +92,18 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      loadData();
+    if (!isOpen) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!active) return;
+      void loadData();
       setFeedback(null);
       setTestResult(null);
-    }
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [isOpen, loadData]);
 
   const handleToggleSkill = async (skill: SteveSkillItem) => {
@@ -180,6 +190,36 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
       setFeedback({ type: "error", text: `Mentor upgrade failed: ${err.message}` });
     } finally {
       setMentorUpgrading(false);
+    }
+  };
+
+  const handleSelfEvolve = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const topic = selfTopic.trim();
+    if (!topic) {
+      setFeedback({ type: "error", text: "Enter a skill domain for Steve's active brains to synthesize." });
+      return;
+    }
+    setSelfEvolving(true);
+    setFeedback(null);
+    try {
+      const res = await api.selfEvolveSkill(topic);
+      if (res.skill) {
+        setSkills((prev) => [res.skill!, ...prev]);
+        setShowSelfEvolve(false);
+        setSelfTopic("");
+        setFeedback({
+          type: "success",
+          text: `Skill "${res.skill.name}" self-authored by ${res.brainUsed || "Active Brain"} and persisted to D1!`,
+        });
+        setTimeout(() => setFeedback(null), 4000);
+      } else {
+        setFeedback({ type: "error", text: res.error || "Active brain did not return a valid skill." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: `Self-evolution failed: ${err?.message || "error"}` });
+    } finally {
+      setSelfEvolving(false);
     }
   };
 
@@ -289,6 +329,13 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
         </span>
       );
     }
+    if (skill.source === "self_brain" || skill.tags.includes("Self-Evolved")) {
+      return (
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-500/40">
+          Self-Evolved (Active Brain)
+        </span>
+      );
+    }
     if (skill.source === "self" || skill.tags.includes("Self-Learned")) {
       return (
         <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-500/30">
@@ -367,11 +414,26 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
 
           <div>
             {activeTab === "skills" ? (
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSelfEvolve(!showSelfEvolve);
+                    setShowMentorUpgrade(false);
+                    setShowAddSkill(false);
+                  }}
+                  className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-900/60 to-emerald-900/60 border border-emerald-500/40 hover:border-emerald-400 text-emerald-200 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
+                  title="Self-author a new skill directly with Brain 1 / Brain 2 (no external mentor)"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">Self-Evolve (Active Brains)</span>
+                  <span className="sm:hidden">Self-Evolve</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setShowMentorUpgrade(!showMentorUpgrade);
+                    setShowSelfEvolve(false);
                     setShowAddSkill(false);
                   }}
                   className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-900/60 to-indigo-900/60 border border-purple-500/40 hover:border-purple-400 text-purple-200 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer shadow-glow-purple"
@@ -386,6 +448,7 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                   onClick={() => {
                     setShowAddSkill(!showAddSkill);
                     setShowMentorUpgrade(false);
+                    setShowSelfEvolve(false);
                   }}
                   className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-cyber-900 border border-cyan-500/30 hover:border-cyan-400 text-cyan-300 font-mono text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
                 >
@@ -461,6 +524,51 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                   </button>
                 ))}
               </div>
+
+              {/* Self-Evolve with Active Brains Form */}
+              {showSelfEvolve && (
+                <form
+                  onSubmit={handleSelfEvolve}
+                  className="p-4 rounded-xl bg-[#07181d] border border-emerald-500/50 space-y-3 animate-fade-in font-mono text-xs"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Sparkles className="w-4 h-4 text-emerald-400" />
+                    <span className="font-bold text-white text-xs block">
+                      Self-Evolve New Skill Directly via Steve&apos;s Active Brains
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 font-sans">
+                    Uses Brain 1 (Qwythos-9B) and/or Brain 2 (Gemma-12B) directly—zero external mentor hijacking—to synthesize a reusable playbook and persist it into D1.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="text"
+                      placeholder="e.g. Playwright DOM & Console QA Auditing or OWASP API Authorization"
+                      value={selfTopic}
+                      onChange={(e) => setSelfTopic(e.target.value)}
+                      disabled={selfEvolving}
+                      className="flex-1 px-3 py-2 rounded-lg bg-[#060a14] border border-emerald-500/30 text-white placeholder-slate-500 outline-none focus:border-emerald-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={selfEvolving || !selfTopic.trim()}
+                      className="px-4 py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center space-x-1.5 shrink-0"
+                    >
+                      {selfEvolving ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Evolving...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Self-Evolve</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {/* Mentor Upgrade Form */}
               {showMentorUpgrade && (
@@ -738,6 +846,20 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                     onChange={(e) => setNewTool({ ...newTool, description: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg bg-[#060a14] border border-white/10 text-white placeholder-slate-500 outline-none focus:border-emerald-500"
                   />
+
+                  <div>
+                    <label className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                      <span>Auth / Request Headers JSON</span>
+                      <span className="text-emerald-400 font-semibold">🔒 Encrypted with AES-256-GCM at rest</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder='{"Authorization": "Bearer ..."}'
+                      value={newTool.headersJson}
+                      onChange={(e) => setNewTool({ ...newTool, headersJson: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg bg-[#060a14] border border-emerald-500/20 text-cyan-200 placeholder-slate-600 outline-none focus:border-emerald-500 font-mono text-[11px]"
+                    />
+                  </div>
 
                   {testResult && (
                     <div className="p-2.5 rounded-lg bg-[#050811] border border-white/10 text-[11px]">

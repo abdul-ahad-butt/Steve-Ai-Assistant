@@ -11,7 +11,77 @@
 
 import { AttachmentItem, ChatMessage, SteveChatOptions } from "./types";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt } from "./skillsRegistry";
-import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
+import { loadEnabledD1Skills, runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
+
+export const MAX_AUTONOMOUS_HOPS = 6;
+
+const OBSERVATION_TOOLS = new Set([
+  "gmail_search_emails",
+  "gmail_read_thread",
+  "browser_open_and_inspect",
+  "browser_interact_and_run_online_tool",
+  "web_recon_and_bug_bounty_audit",
+  "security_audit_code_or_url",
+  "http_api_tester",
+  "memory_store_and_recall",
+  "self_evolve_skill",
+  "synthesize_and_run_tool",
+]);
+
+function stripInternalTags(raw: string): string {
+  return raw
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_result[\s\S]*?<\/tool_result>/gi, "")
+    .replace(/<continue_loop\s*\/?>/gi, "")
+    .trim();
+}
+
+function shouldContinueAutonomousHop(
+  rawText: string,
+  execs: ToolExecutionResult[],
+  hop: number,
+  maxHops = MAX_AUTONOMOUS_HOPS
+): boolean {
+  if (hop >= maxHops || execs.length === 0) return false;
+  if (/<continue_loop\s*\/?>/i.test(rawText)) return true;
+
+  // Auto-continue if verification caught runtime console errors that Steve can self-patch
+  const failedVerify = execs.find(
+    (e) => e.tool === "browser_verify_built_app" && Array.isArray(e.output?.consoleErrors) && e.output.consoleErrors.length > 0
+  );
+  if (failedVerify) return true;
+
+  // Auto-continue when brain ran intermediate read/inspect tools without a full user answer outside XML
+  const outsideText = stripInternalTags(rawText);
+  const allInspectOps = execs.every((e) => OBSERVATION_TOOLS.has(e.tool));
+  if (allInspectOps && outsideText.length < 140) {
+    return true;
+  }
+  return false;
+}
+
+function formatToolObservationPrompt(execs: ToolExecutionResult[], hop: number): string {
+  const summaries = execs.map((e) => {
+    const compactOutput = (() => {
+      try {
+        const clone = e.output && typeof e.output === "object"
+          ? { ...e.output, screenshotBase64: e.output.screenshotBase64 ? "[screenshot captured]" : undefined }
+          : e.output;
+        return JSON.stringify(clone).slice(0, 3500);
+      } catch {
+        return String(e.output || "").slice(0, 1500);
+      }
+    })();
+    return `<tool_result tool="${e.tool}" status="${e.status}">\nSummary: ${e.formattedSummary}\nData: ${compactOutput}\n</tool_result>`;
+  }).join("\n\n");
+
+  return (
+    `[AUTONOMOUS WORKFLOW HOP ${hop}/${MAX_AUTONOMOUS_HOPS} OBSERVATIONS]\n` +
+    `${summaries}\n\n` +
+    `Use these real tool outputs to execute the next required step (via <tool_call>...) OR deliver your final complete answer with NO <tool_call> tag.`
+  );
+}
 
 export type BrainId = "brain1" | "brain2";
 export type BrainTopologyMode = "dual" | "brain1_only" | "brain2_only" | "offline";
@@ -507,38 +577,76 @@ export async function orchestrateChat(
   systemPromptOverride?: string
 ): Promise<OrchestratedChatResult> {
   const startTime = Date.now();
-  const topology = await getBrainTopology(env);
+  const db = env?.DB || env?.STEVE_DB;
+  const [topology, customSkills] = await Promise.all([
+    getBrainTopology(env),
+    loadEnabledD1Skills(db),
+  ]);
 
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const effectiveSystemPrompt = buildMasterSystemPrompt(
     BUILTIN_SKILLS,
     latestUserMsg,
-    systemPromptOverride || options.systemOverride || ""
+    systemPromptOverride || options.systemOverride || "",
+    customSkills
   );
 
   const isComplex = isComplexTask(latestUserMsg);
 
   const finalize = async (
-    rawText: string,
+    initialText: string,
     model: string,
     brainProvider: string,
-    modelsUsed: string[]
+    modelsUsed: string[],
+    runFollowup?: (msgs: ChatMessage[]) => Promise<string>
   ): Promise<OrchestratedChatResult> => {
-    const toolRun = await runAutonomousToolLoop(rawText, env, env?.DB || env?.STEVE_DB, model, latestUserMsg, options.sessionId);
-    const cleanReply = toolRun.finalText
-      .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-      .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-      .replace(/<tool_result>[\s\S]*?<\/tool_result>/gi, "")
-      .trim();
+    const seenSignatures = new Set<string>();
+    const allExecutions: ToolExecutionResult[] = [];
+    const transcriptMsgs: ChatMessage[] = [...options.messages];
+    let currentRaw = initialText;
+    let combinedCleanParts: string[] = [];
 
+    for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS; hop++) {
+      const toolRun = await runAutonomousToolLoop(
+        currentRaw,
+        env,
+        db,
+        model,
+        latestUserMsg,
+        options.sessionId,
+        seenSignatures
+      );
+      allExecutions.push(...toolRun.toolExecutions);
+      const stepClean = stripInternalTags(toolRun.finalText);
+      if (stepClean) combinedCleanParts.push(stepClean);
+
+      if (!runFollowup || !shouldContinueAutonomousHop(currentRaw, toolRun.toolExecutions, hop)) {
+        break;
+      }
+
+      transcriptMsgs.push({ role: "assistant", content: currentRaw });
+      transcriptMsgs.push({
+        role: "user",
+        content: formatToolObservationPrompt(toolRun.toolExecutions, hop),
+      });
+
+      try {
+        currentRaw = await runFollowup(transcriptMsgs);
+        if (!currentRaw.trim()) break;
+      } catch {
+        break;
+      }
+    }
+
+    const finalCleanReply = combinedCleanParts.join("\n\n").trim() || stripInternalTags(currentRaw) || currentRaw;
     return {
-      text: toolRun.finalText,
-      reply: cleanReply || toolRun.finalText,
+      text: currentRaw,
+      reply: finalCleanReply,
       latencyMs: Date.now() - startTime,
       model,
       brainProvider,
       modelsUsed,
-      toolExecutions: toolRun.toolExecutions,
+      toolExecutions: allExecutions,
       topologyMode: topology.mode,
     };
   };
@@ -626,7 +734,8 @@ export async function orchestrateChat(
         res.text,
         "🧠 Brain 1: Qwythos-9B-Mythos (Single-Brain Mode)",
         "colab:qwythos-9b-claude-mythos",
-        ["Qwythos-9B-Claude-Mythos-5-1M"]
+        ["Qwythos-9B-Claude-Mythos-5-1M"],
+        async (msgs) => (await queryBrain1(topology.brain1.url, msgs, options, effectiveSystemPrompt, undefined, env)).text
       );
     } catch (err: any) {
       console.warn("[ORCHESTRATOR] Single-brain Brain 1 failed:", err?.message);
@@ -641,7 +750,8 @@ export async function orchestrateChat(
         res.text,
         "🧠 Brain 2: Gemma-12B (Single-Brain Mode)",
         "local:gemma-4-12b",
-        ["Gemma-4-12b-it"]
+        ["Gemma-4-12b-it"],
+        async (msgs) => (await queryBrain2(topology.brain2.url, msgs, options, effectiveSystemPrompt, undefined, env)).text
       );
     } catch (err: any) {
       console.warn("[ORCHESTRATOR] Single-brain Brain 2 failed:", err?.message);
@@ -700,12 +810,17 @@ export async function orchestrateChatStream(
   onComplete?: (meta: StreamCompletionMeta) => Promise<void> | void
 ): Promise<Response> {
   const startTime = Date.now();
-  const topology = await getBrainTopology(env);
+  const db = env?.DB || env?.STEVE_DB;
+  const [topology, customSkills] = await Promise.all([
+    getBrainTopology(env),
+    loadEnabledD1Skills(db),
+  ]);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
   const effectiveSystemPrompt = buildMasterSystemPrompt(
     BUILTIN_SKILLS,
     latestUserMsg,
-    systemPromptOverride || options.systemOverride || ""
+    systemPromptOverride || options.systemOverride || "",
+    customSkills
   );
 
   const isComplex = isComplexTask(latestUserMsg);
@@ -713,9 +828,14 @@ export async function orchestrateChatStream(
   const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(options.messages, effectiveSystemPrompt, options);
 
   // Helper to open upstream SSE stream to a given brain endpoint with fast connect timeout
-  const openUpstreamStream = async (brainId: BrainId, url: string): Promise<Response | null> => {
+  const openUpstreamStream = async (
+    brainId: BrainId,
+    url: string,
+    messagesOverride?: { role: string; content: string }[]
+  ): Promise<Response | null> => {
     if (!url || url.includes("127.0.0.1") || url.includes("localhost")) return null;
     const cleanUrl = url.replace(/\/+$/, "");
+    const payloadMsgs = messagesOverride || oaiMessages;
 
     const fetchWithConnectTimeout = async (endpoint: string, bodyObj: Record<string, any>): Promise<Response | null> => {
       const connectCtrl = new AbortController();
@@ -736,7 +856,7 @@ export async function orchestrateChatStream(
     };
 
     const res = await fetchWithConnectTimeout(`${cleanUrl}/v1/chat/completions`, {
-      messages: oaiMessages,
+      messages: payloadMsgs,
       max_tokens: options.maxTokens ?? 4096,
       temperature: options.temperature ?? 0.65,
       stream: true,
@@ -756,7 +876,7 @@ export async function orchestrateChatStream(
     // Fallback for Brain 2: /api/chat/stream
     if (brainId === "brain2") {
       const res2 = await fetchWithConnectTimeout(`${cleanUrl}/api/chat/stream`, {
-        messages: oaiMessages,
+        messages: payloadMsgs,
         max_tokens: options.maxTokens ?? 4096,
         temperature: options.temperature ?? 0.65,
         image: primaryImage,
@@ -823,11 +943,83 @@ export async function orchestrateChatStream(
     }
   }
 
-  // If streaming succeeded on active brain(s)
-  if (upstream && upstream.body) {
-    const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
-    const upstreamReader = upstream.body.getReader();
+  // Shared reader for one upstream SSE/JSON hop
+  const readHopStream = async (
+    resp: Response,
+    emitToken: (tok: string) => void
+  ): Promise<string> => {
+    if (!resp.body) return "";
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+    const reader = resp.body.getReader();
     const decoder = new TextDecoder("utf-8");
+    let rawLineBuffer = "";
+    let extracted = "";
+
+    if (contentType.includes("application/json")) {
+      let fullJsonRaw = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        fullJsonRaw += decoder.decode(value, { stream: true });
+      }
+      fullJsonRaw += decoder.decode();
+      try {
+        const parsed: any = JSON.parse(fullJsonRaw);
+        const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
+        if (jsonReply) {
+          extracted = String(jsonReply);
+          emitToken(extracted);
+        }
+      } catch {
+        if (fullJsonRaw.trim()) {
+          extracted = fullJsonRaw.trim();
+          emitToken(extracted);
+        }
+      }
+      return extracted;
+    }
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      rawLineBuffer += decoder.decode(value, { stream: true });
+      const lines = rawLineBuffer.split("\n");
+      rawLineBuffer = lines.pop() || "";
+
+      for (const line of lines) {
+        const { delta, done: isDoneLine } = extractDeltaFromSseLine(line);
+        if (delta) {
+          extracted += delta;
+          emitToken(delta);
+        }
+        if (isDoneLine) break;
+      }
+    }
+
+    if (rawLineBuffer.trim()) {
+      const { delta } = extractDeltaFromSseLine(rawLineBuffer);
+      if (delta) {
+        extracted += delta;
+        emitToken(delta);
+      } else if (!extracted && rawLineBuffer.trim().startsWith("{")) {
+        try {
+          const parsed: any = JSON.parse(rawLineBuffer.trim());
+          const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
+          if (jsonReply) {
+            extracted = String(jsonReply);
+            emitToken(extracted);
+          }
+        } catch {}
+      }
+    }
+    return extracted;
+  };
+
+  // If streaming succeeded on active brain(s) — execute 1..6 autonomous hops cleanly
+  if (upstream && upstream.body && targetBrainId) {
+    const initialResp = upstream;
+    const activeId = targetBrainId;
+    const activeUrl = targetUrl;
 
     const transformStream = new ReadableStream({
       async start(controller) {
@@ -836,137 +1028,109 @@ export async function orchestrateChatStream(
             `data: ${JSON.stringify({
               type: "brain_status",
               mode: topology.mode,
-              activeBrain: targetBrainId,
+              activeBrain: activeId,
               provider: providerName,
               models: activeModels,
             })}\n\n`
           )
         );
 
-        let rawLineBuffer = "";
-        let extractedText = "";
+        const allExecutions: ToolExecutionResult[] = [];
+        const seenSignatures = new Set<string>();
+        const conversationMsgs: { role: string; content: string }[] = [...oaiMessages];
+        const combinedRawParts: string[] = [];
+        const combinedCleanParts: string[] = [];
 
         try {
-          if (contentType.includes("application/json")) {
-            let fullJsonRaw = "";
-            while (true) {
-              const { done, value } = await upstreamReader.read();
-              if (done) break;
-              fullJsonRaw += decoder.decode(value, { stream: true });
-            }
-            fullJsonRaw += decoder.decode();
+          let currentResp: Response | null = initialResp;
+
+          for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS; hop++) {
+            if (!currentResp) break;
+            const hopRaw = await readHopStream(currentResp, (tok) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "token", content: tok })}\n\n`));
+            });
+            combinedRawParts.push(hopRaw);
+
+            let hopExecs: ToolExecutionResult[] = [];
+            let hopModifiedText = hopRaw;
             try {
-              const parsed: any = JSON.parse(fullJsonRaw);
-              const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
-              if (jsonReply) {
-                extractedText = String(jsonReply);
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
-                );
-              }
-            } catch {
-              if (fullJsonRaw.trim()) {
-                extractedText = fullJsonRaw.trim();
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
-                );
-              }
-            }
-          } else {
-            while (true) {
-              const { done, value } = await upstreamReader.read();
-              if (done) break;
-              const rawChunk = decoder.decode(value, { stream: true });
-              rawLineBuffer += rawChunk;
-              const lines = rawLineBuffer.split("\n");
-              rawLineBuffer = lines.pop() || "";
+              const toolRun = await runAutonomousToolLoop(
+                hopRaw,
+                env,
+                db,
+                providerName,
+                latestUserMsg,
+                options.sessionId,
+                seenSignatures
+              );
+              hopModifiedText = toolRun.finalText;
+              hopExecs = toolRun.toolExecutions;
+              allExecutions.push(...hopExecs);
 
-              for (const line of lines) {
-                const { delta, done: isDoneLine } = extractDeltaFromSseLine(line);
-                if (delta) {
-                  extractedText += delta;
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
-                  );
-                }
-                if (isDoneLine) break;
+              for (const exec of hopExecs) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      type: "tool_result",
+                      hop,
+                      tool: exec.tool,
+                      result: exec.output,
+                      formattedSummary: exec.formattedSummary,
+                      success: exec.status === "success",
+                    })}\n\n`
+                  )
+                );
               }
+            } catch (toolErr) {
+              console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
             }
 
-            if (rawLineBuffer.trim()) {
-              const { delta } = extractDeltaFromSseLine(rawLineBuffer);
-              if (delta) {
-                extractedText += delta;
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
-                );
-              } else if (!extractedText && rawLineBuffer.trim().startsWith("{")) {
-                try {
-                  const parsed: any = JSON.parse(rawLineBuffer.trim());
-                  const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
-                  if (jsonReply) {
-                    extractedText = String(jsonReply);
-                    controller.enqueue(
-                      encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
-                    );
-                  }
-                } catch {}
-              }
+            const hopClean = stripInternalTags(hopModifiedText);
+            if (hopClean) combinedCleanParts.push(hopClean);
+
+            if (!shouldContinueAutonomousHop(hopRaw, hopExecs, hop)) {
+              break;
+            }
+
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: "thought",
+                  content: `Hop ${hop + 1}/${MAX_AUTONOMOUS_HOPS}: Processing ${hopExecs.length} tool observation(s) via ${activeId}...`,
+                })}\n\n`
+              )
+            );
+
+            conversationMsgs.push({ role: "assistant", content: hopRaw });
+            conversationMsgs.push({
+              role: "user",
+              content: formatToolObservationPrompt(hopExecs, hop),
+            });
+
+            currentResp = await openUpstreamStream(activeId, activeUrl, conversationMsgs);
+            if (!currentResp && topology.mode === "dual") {
+              const failoverId: BrainId = activeId === "brain1" ? "brain2" : "brain1";
+              const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
+              currentResp = await openUpstreamStream(failoverId, failoverUrl, conversationMsgs);
             }
           }
         } catch (pipeErr) {
           console.warn("[ORCHESTRATOR-STREAM] Stream pipe error:", pipeErr);
         } finally {
-          let toolExecutions: ToolExecutionResult[] = [];
-          let finalText = extractedText;
-
-          // Execute autonomous tool calls & auto-promote multi-file app output
-          try {
-            const toolRun = await runAutonomousToolLoop(
-              extractedText,
-              env,
-              env?.DB || env?.STEVE_DB,
-              providerName,
-              latestUserMsg,
-              options.sessionId
-            );
-            finalText = toolRun.finalText;
-            toolExecutions = toolRun.toolExecutions;
-
-            for (const exec of toolExecutions) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    type: "tool_result",
-                    tool: exec.tool,
-                    result: exec.output,
-                    formattedSummary: exec.formattedSummary,
-                    success: exec.status === "success",
-                  })}\n\n`
-                )
-              );
-            }
-          } catch (toolErr) {
-            console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
-          }
-
-          const thoughtMatch = finalText.match(/<thought>([\s\S]*?)<\/thought>/i);
+          const finalRaw = combinedRawParts.join("\n\n");
+          const thoughtMatch = finalRaw.match(/<thought>([\s\S]*?)<\/thought>/i);
           const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-          const cleanReply = finalText
-            .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
-            .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-            .replace(/<tool_result>[\s\S]*?<\/tool_result>/gi, "")
-            .trim();
+          const cleanReply = combinedCleanParts.join("\n\n").trim() || stripInternalTags(finalRaw);
 
           if (onComplete) {
             try {
               await onComplete({
-                fullText: finalText,
+                fullText: finalRaw,
                 thought,
-                cleanReply: cleanReply || finalText,
+                cleanReply: cleanReply || finalRaw,
                 brainProvider: providerName,
                 latencyMs: Date.now() - startTime,
-                toolExecutions,
+                toolExecutions: allExecutions,
               });
             } catch (cbErr) {
               console.warn("[ORCHESTRATOR-STREAM] onComplete hook notice:", cbErr);

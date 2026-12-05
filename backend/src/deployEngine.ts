@@ -6,7 +6,13 @@
  * 3. Google Drive Folder Upload (OAuth REST API v3 + 5TB Vault Webhook) with Strict D1 Purge After Upload
  */
 
-import { syncProjectToDrive } from "./drive_vault";
+import { syncProjectToDrive, uploadFileToGoogleDriveVault } from "./drive_vault";
+import { decryptSecretOrLegacyPlaintext, encryptSecret, maskSecret } from "./cryptoVault";
+import {
+  getGoogleSlotStatus,
+  getValidAccessTokenForSlot,
+  saveGoogleOAuthSlot,
+} from "./googleOAuth";
 
 function slugifyName(name: string, fallback = "steve-app"): string {
   return (
@@ -51,12 +57,18 @@ function toBase64Utf8(str: string): string {
 }
 
 /**
- * Resolve stored integration secrets from D1 user_profile / system_config.
+ * Resolve & decrypt stored integration secrets from D1 user_profile and isolated Google OAuth slots.
+ * Lazily migrates any legacy plaintext values to AES-256-GCM ciphertext.
  */
-export async function getStoredDeploySecrets(db: any): Promise<{
+export async function getStoredDeploySecrets(
+  db: any,
+  env?: any
+): Promise<{
   githubToken: string;
   cfApiToken: string;
   cfAccountId: string;
+  telegramBotToken: string;
+  gmailRequireConfirm: boolean;
   driveClientId: string;
   driveAccessToken: string;
 }> {
@@ -64,6 +76,8 @@ export async function getStoredDeploySecrets(db: any): Promise<{
     githubToken: "",
     cfApiToken: "",
     cfAccountId: "",
+    telegramBotToken: "",
+    gmailRequireConfirm: false,
     driveClientId: "",
     driveAccessToken: "",
   };
@@ -72,18 +86,91 @@ export async function getStoredDeploySecrets(db: any): Promise<{
   try {
     const rows: any = await db
       .prepare(
-        "SELECT key, value FROM user_profile WHERE key IN ('steve_github_pat', 'steve_cf_api_token', 'steve_cf_account_id', 'steve_drive_client_id', 'steve_drive_access_token')"
+        "SELECT key, value FROM user_profile WHERE key IN ('steve_github_pat', 'steve_cf_api_token', 'steve_cf_account_id', 'steve_telegram_bot_token', 'steve_gmail_require_confirm', 'steve_drive_client_id', 'steve_drive_access_token')"
       )
       .all();
+
+    let legacyDriveClient = "";
+    let legacyDriveToken = "";
+
     for (const r of rows?.results || []) {
-      if (r.key === "steve_github_pat") out.githubToken = String(r.value || "").trim();
-      if (r.key === "steve_cf_api_token") out.cfApiToken = String(r.value || "").trim();
-      if (r.key === "steve_cf_account_id") out.cfAccountId = String(r.value || "").trim();
-      if (r.key === "steve_drive_client_id") out.driveClientId = String(r.value || "").trim();
-      if (r.key === "steve_drive_access_token") out.driveAccessToken = String(r.value || "").trim();
+      const k = String(r.key || "");
+      const rawVal = String(r.value || "").trim();
+      if (!rawVal) continue;
+
+      if (k === "steve_cf_account_id") {
+        out.cfAccountId = rawVal;
+        continue;
+      }
+      if (k === "steve_gmail_require_confirm") {
+        out.gmailRequireConfirm = rawVal.toLowerCase() === "true";
+        continue;
+      }
+
+      const dec = await decryptSecretOrLegacyPlaintext(rawVal, env).catch(() => ({
+        value: "",
+        needsMigration: false,
+      }));
+      if (dec.needsMigration && dec.value && (k === "steve_github_pat" || k === "steve_cf_api_token" || k === "steve_telegram_bot_token")) {
+        const reEnc = await encryptSecret(dec.value, env).catch(() => "");
+        if (reEnc) {
+          await db
+            .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)")
+            .bind(k, reEnc)
+            .run()
+            .catch(() => {});
+        }
+      }
+
+      if (k === "steve_github_pat") out.githubToken = dec.value;
+      if (k === "steve_cf_api_token") out.cfApiToken = dec.value;
+      if (k === "steve_telegram_bot_token") out.telegramBotToken = dec.value;
+      if (k === "steve_drive_client_id") legacyDriveClient = dec.value;
+      if (k === "steve_drive_access_token") legacyDriveToken = dec.value;
+    }
+
+    // Strictly resolve Drive OAuth from isolated 'drive_5tb_vault' slot (migrate legacy key one-time if empty)
+    const driveSlot = await getValidAccessTokenForSlot(db, env, "drive_5tb_vault");
+    if (driveSlot) {
+      out.driveAccessToken = driveSlot.accessToken;
+      const driveStatus = await getGoogleSlotStatus(db, "drive_5tb_vault");
+      out.driveClientId = driveStatus.clientId;
+    } else if (legacyDriveToken || legacyDriveClient) {
+      await saveGoogleOAuthSlot(db, env, {
+        slot: "drive_5tb_vault",
+        accessToken: legacyDriveToken,
+        clientId: legacyDriveClient,
+      }).catch(() => {});
+      await db.prepare("DELETE FROM user_profile WHERE key IN ('steve_drive_access_token', 'steve_drive_client_id')").run().catch(() => {});
+      out.driveAccessToken = legacyDriveToken;
+      out.driveClientId = legacyDriveClient;
     }
   } catch {}
   return out;
+}
+
+/**
+ * Returns ONLY non-secret status + masked credential indicators (never raw keys or tokens).
+ */
+export async function getMaskedDeploySecrets(db: any, env?: any) {
+  const s = await getStoredDeploySecrets(db, env);
+  const gmailSlot = await getGoogleSlotStatus(db, "gmail_primary");
+  const driveSlot = await getGoogleSlotStatus(db, "drive_5tb_vault");
+  return {
+    hasGithubToken: Boolean(s.githubToken),
+    githubMasked: s.githubToken ? maskSecret(s.githubToken) : "",
+    hasCfToken: Boolean(s.cfApiToken),
+    cfTokenMasked: s.cfApiToken ? maskSecret(s.cfApiToken) : "",
+    cfAccountId: s.cfAccountId || "",
+    hasTelegramToken: Boolean(s.telegramBotToken || env?.TELEGRAM_BOT_TOKEN),
+    telegramMasked: s.telegramBotToken ? maskSecret(s.telegramBotToken) : "",
+    gmailRequireConfirm: s.gmailRequireConfirm,
+    encrypted: true,
+    driveClientId: driveSlot.clientId || "",
+    hasDriveToken: driveSlot.connected,
+    gmailAccount: gmailSlot,
+    driveAccount: driveSlot,
+  };
 }
 
 export async function saveDeploySecrets(
@@ -92,29 +179,57 @@ export async function saveDeploySecrets(
     githubToken: string;
     cfApiToken: string;
     cfAccountId: string;
+    telegramBotToken: string;
+    gmailRequireConfirm: boolean;
     driveClientId: string;
     driveAccessToken: string;
-  }>
+  }>,
+  env?: any
 ): Promise<void> {
   if (!db) return;
   try {
     await db
       .prepare("CREATE TABLE IF NOT EXISTS user_profile (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
       .run();
-    const map: Array<[string, string | undefined]> = [
+
+    const secretMap: Array<[string, string | undefined]> = [
       ["steve_github_pat", secrets.githubToken],
       ["steve_cf_api_token", secrets.cfApiToken],
-      ["steve_cf_account_id", secrets.cfAccountId],
-      ["steve_drive_client_id", secrets.driveClientId],
-      ["steve_drive_access_token", secrets.driveAccessToken],
+      ["steve_telegram_bot_token", secrets.telegramBotToken],
     ];
-    for (const [k, v] of map) {
+    for (const [k, v] of secretMap) {
       if (typeof v === "string" && v.trim()) {
+        const enc = await encryptSecret(v.trim(), env);
         await db
           .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)")
-          .bind(k, v.trim())
+          .bind(k, enc)
           .run();
       }
+    }
+
+    if (typeof secrets.cfAccountId === "string" && secrets.cfAccountId.trim()) {
+      await db
+        .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_cf_account_id', ?, CURRENT_TIMESTAMP)")
+        .bind(secrets.cfAccountId.trim())
+        .run();
+    }
+
+    if (typeof secrets.gmailRequireConfirm === "boolean") {
+      await db
+        .prepare("INSERT OR REPLACE INTO user_profile (key, value, updated_at) VALUES ('steve_gmail_require_confirm', ?, CURRENT_TIMESTAMP)")
+        .bind(String(secrets.gmailRequireConfirm))
+        .run();
+    }
+
+    if (
+      (typeof secrets.driveClientId === "string" && secrets.driveClientId.trim()) ||
+      (typeof secrets.driveAccessToken === "string" && secrets.driveAccessToken.trim())
+    ) {
+      await saveGoogleOAuthSlot(db, env, {
+        slot: "drive_5tb_vault",
+        clientId: secrets.driveClientId?.trim() || undefined,
+        accessToken: secrets.driveAccessToken?.trim() || undefined,
+      });
     }
   } catch {}
 }
@@ -142,7 +257,7 @@ export async function pushProjectToGitHub(params: {
   pushedFiles?: number;
   error?: string;
 }> {
-  const stored = await getStoredDeploySecrets(params.db);
+  const stored = await getStoredDeploySecrets(params.db, params.env);
   const token = (params.githubToken || stored.githubToken || params.env?.GITHUB_TOKEN || "").trim();
 
   if (!token) {
@@ -153,9 +268,9 @@ export async function pushProjectToGitHub(params: {
     };
   }
 
-  // Persist PAT if supplied freshly
+  // Persist PAT encrypted at rest if supplied freshly
   if (params.githubToken && params.db) {
-    await saveDeploySecrets(params.db, { githubToken: params.githubToken });
+    await saveDeploySecrets(params.db, { githubToken: params.githubToken }, params.env);
   }
 
   const ghHeaders: Record<string, string> = {
@@ -400,13 +515,13 @@ export async function deployToCloudflare(params: {
   instructions?: string[];
   error?: string;
 }> {
-  const stored = await getStoredDeploySecrets(params.db);
+  const stored = await getStoredDeploySecrets(params.db, params.env);
   const apiToken = (params.apiToken || stored.cfApiToken || params.env?.CLOUDFLARE_API_TOKEN || "").trim();
   const accountId = (params.accountId || stored.cfAccountId || params.env?.CLOUDFLARE_ACCOUNT_ID || "").trim();
   const projectSlug = slugifyName(params.projectName, "steve-app");
 
   if (params.apiToken || params.accountId) {
-    await saveDeploySecrets(params.db, { cfApiToken: params.apiToken, cfAccountId: params.accountId });
+    await saveDeploySecrets(params.db, { cfApiToken: params.apiToken, cfAccountId: params.accountId }, params.env);
   }
 
   // Option A: Cloudflare Pages Deploy Hook URL
@@ -648,15 +763,20 @@ export async function saveProjectToGoogleDriveAndPurgeD1(params: {
   mode?: "google_oauth_api" | "apps_script_vault";
   error?: string;
 }> {
-  const stored = await getStoredDeploySecrets(params.db);
-  const accessToken = (params.driveAccessToken || stored.driveAccessToken || "").trim();
   const folderName = slugifyName(params.projectName, "steve-project");
 
   if (params.driveAccessToken && params.db) {
-    await saveDeploySecrets(params.db, { driveAccessToken: params.driveAccessToken });
+    await saveGoogleOAuthSlot(params.db, params.env, {
+      slot: "drive_5tb_vault",
+      accessToken: params.driveAccessToken,
+    });
   }
 
-  // Mode 1: Direct Google Drive REST API v3 using User's OAuth Token
+  // Strictly resolve ONLY from isolated 'drive_5tb_vault' slot (never reads 'gmail_primary')
+  const driveAuth = await getValidAccessTokenForSlot(params.db, params.env, "drive_5tb_vault");
+  const accessToken = (params.driveAccessToken || driveAuth?.accessToken || "").trim();
+
+  // Mode 1: Direct Google Drive REST API v3 using User's 5TB Drive Vault OAuth Token
   if (accessToken) {
     try {
       const authHeaders = { Authorization: `Bearer ${accessToken}` };
@@ -674,7 +794,7 @@ export async function saveProjectToGoogleDriveAndPurgeD1(params: {
         return {
           success: false,
           purgedFromD1: false,
-          error: "Google Drive OAuth token expired or invalid. Please reconnect Google Drive.",
+          error: "5TB Google Drive OAuth token expired or invalid. Reconnect Account B (5TB Google Drive Vault) in Settings.",
         };
       }
 
@@ -706,39 +826,33 @@ export async function saveProjectToGoogleDriveAndPurgeD1(params: {
       }
       const projFolder: any = await mkProj.json();
       const projFolderId = projFolder.id;
+      if (!projFolderId) {
+        throw new Error("Google Drive folder creation did not return a verified folder ID.");
+      }
       const driveViewUrl = projFolder.webViewLink || `https://drive.google.com/drive/folders/${projFolderId}`;
 
-      // 1c. Upload every file inside the project folder
+      // 1c. Upload every file inside the project folder (multipart or resumable >=256KB)
+      let verifiedUploads = 0;
       for (const [relPath, content] of Object.entries(params.files)) {
         const cleanFileName = relPath.replace(/\//g, "__");
-        const boundary = `steve_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const metaPart = JSON.stringify({
-          name: cleanFileName,
-          parents: [projFolderId],
+        const uploaded = await uploadFileToGoogleDriveVault({
+          accessToken,
+          parentFolderId: projFolderId,
+          fileName: cleanFileName,
+          mimeType: getMimeType(relPath),
+          content: String(content || ""),
         });
-        const multipartBody =
-          `--${boundary}\r\n` +
-          `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-          `${metaPart}\r\n` +
-          `--${boundary}\r\n` +
-          `Content-Type: ${getMimeType(relPath)}\r\n\r\n` +
-          `${String(content || "")}\r\n` +
-          `--${boundary}--`;
-
-        const upRes = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
-          method: "POST",
-          headers: {
-            ...authHeaders,
-            "Content-Type": `multipart/related; boundary=${boundary}`,
-          },
-          body: multipartBody,
-        });
-        if (!upRes.ok) {
-          throw new Error(`Failed uploading file '${cleanFileName}' to Google Drive (HTTP ${upRes.status})`);
+        if (!uploaded.id) {
+          throw new Error(`Upload verification failed for '${cleanFileName}': missing Google Drive fileId.`);
         }
+        verifiedUploads++;
       }
 
-      // Confirmed HTTP 200 uploads -> Purge project from D1!
+      if (verifiedUploads === 0) {
+        throw new Error("No files uploaded to Google Drive.");
+      }
+
+      // Confirmed HTTP 200 uploads + verified fileIds -> Purge project from D1!
       let purged = false;
       if (params.db && params.projectId) {
         await params.db.prepare("DELETE FROM saved_projects WHERE id = ? OR slug = ?").bind(params.projectId, params.projectId).run();

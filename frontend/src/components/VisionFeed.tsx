@@ -47,17 +47,13 @@ export const VisionFeed: React.FC<VisionFeedProps> = ({
           {/* Video Feed with Cyber HUD Overlay */}
           <div className="relative aspect-video rounded-xl overflow-hidden bg-black border border-cyber-border/80">
             <video
-              ref={(el) => {
-                if (videoRef && "current" in videoRef) {
-                  (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = el;
-                }
-                if (el && el.srcObject) {
-                  el.play().catch(() => null);
-                }
-              }}
+              ref={videoRef}
               autoPlay
               playsInline
               muted
+              onCanPlay={(e) => {
+                (e.target as HTMLVideoElement).play().catch(() => null);
+              }}
               onLoadedMetadata={(e) => {
                 (e.target as HTMLVideoElement).play().catch(() => null);
               }}

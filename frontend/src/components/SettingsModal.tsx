@@ -24,9 +24,21 @@ import {
   RefreshCw,
   BookOpen,
   ExternalLink,
+  Mail,
+  Lock,
+  Trash2,
+  Plus,
+  KeyRound,
 } from "lucide-react";
 import { api, DEFAULT_DRIVE_VAULT_URL } from "../lib/api";
-import type { HealthResponse, User, DriveVaultStatusResponse } from "../lib/api";
+import type {
+  HealthResponse,
+  User,
+  DriveVaultStatusResponse,
+  GoogleSlotPublicStatus,
+  DriveQuotaResponse,
+  VaultNoteItem,
+} from "../lib/api";
 import { speakAsSteve, playSteveReferenceAudio, stopSteveReferenceAudio, type VoiceProfile } from "../hooks/useVoice";
 import { getActiveApiKeys, saveApiKeys } from "../lib/storage";
 import { MemoryTab } from "./MemoryTab";
@@ -68,15 +80,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleAutoStudy,
   initialTab = "brain",
 }) => {
-  // ── Active tab ───────────────────────────────────────────────────
+  // ── Active tab (fresh per mount; unmount handles cleanup) ────────
   const [activeTab, setActiveTab] = useState<TabId>((initialTab as TabId) || "brain");
-
-  // Reset to requested tab each time drawer opens
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab((initialTab as TabId) || "brain");
-    }
-  }, [isOpen, initialTab]);
 
   // ── General settings state (preserved from original) ─────────────
   const [localPrompt, setLocalPrompt] = useState(systemPrompt);
@@ -107,17 +112,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [colabUrl, setColabUrl] = useState<string>("https://supplemental-admit-rough-downloads.trycloudflare.com");
   const [engineUrl, setEngineUrl] = useState<string>("");
 
-  // ── GitHub, Cloudflare & Google Drive Integration Credentials ────
+  // ── GitHub, Cloudflare, Telegram & Isolated Dual Google OAuth Vault ────
   const [githubPat, setGithubPat] = useState<string>("");
   const [cfApiToken, setCfApiToken] = useState<string>("");
   const [cfAccountId, setCfAccountId] = useState<string>("");
-  const [driveClientId, setDriveClientId] = useState<string>("");
-  const [driveAccessToken, setDriveAccessToken] = useState<string>("");
-  const [secretStatus, setSecretStatus] = useState<{ hasGithubToken: boolean; hasCfToken: boolean; hasDriveToken: boolean }>({
+  const [telegramBotToken, setTelegramBotToken] = useState<string>("");
+  const [gmailRequireConfirm, setGmailRequireConfirm] = useState<boolean>(true);
+  const [secretStatus, setSecretStatus] = useState<{
+    hasGithubToken: boolean;
+    githubMasked?: string;
+    hasCfToken: boolean;
+    cfTokenMasked?: string;
+    hasTelegramToken?: boolean;
+    telegramMasked?: string;
+    hasDriveToken: boolean;
+  }>({
     hasGithubToken: false,
     hasCfToken: false,
+    hasTelegramToken: false,
     hasDriveToken: false,
   });
+  const [gmailAccount, setGmailAccount] = useState<GoogleSlotPublicStatus | null>(null);
+  const [driveAccount, setDriveAccount] = useState<GoogleSlotPublicStatus | null>(null);
+  const [driveQuota, setDriveQuota] = useState<DriveQuotaResponse | null>(null);
+  const [gmailClientId, setGmailClientId] = useState<string>("");
+  const [gmailClientSecret, setGmailClientSecret] = useState<string>("");
+  const [gmailAccessToken, setGmailAccessToken] = useState<string>("");
+  const [connectingGmail, setConnectingGmail] = useState<boolean>(false);
+  const [driveClientId, setDriveClientId] = useState<string>("");
+  const [driveClientSecret, setDriveClientSecret] = useState<string>("");
+  const [driveAccessToken, setDriveAccessToken] = useState<string>("");
+  const [connectingDrive, setConnectingDrive] = useState<boolean>(false);
+  const [oauthFeedback, setOauthFeedback] = useState<string | null>(null);
+  const [vaultNotes, setVaultNotes] = useState<VaultNoteItem[]>([]);
+  const [newNoteTitle, setNewNoteTitle] = useState<string>("");
+  const [newNoteContent, setNewNoteContent] = useState<string>("");
+  const [savingNote, setSavingNote] = useState<boolean>(false);
   const [savingSecrets, setSavingSecrets] = useState(false);
   const [secretsSavedMsg, setSecretsSavedMsg] = useState<string | null>(null);
   const [testingBrain1, setTestingBrain1] = useState(false);
@@ -141,55 +171,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [showDriveTemplate, setShowDriveTemplate] = useState(false);
   const [driveCopied, setDriveCopied] = useState(false);
 
-  // ── Sync states on open ──────────────────────────────────────────
+  // ── Sync states asynchronously on open (zero synchronous setState in effect) ──
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const loadModalTelemetry = async () => {
+      const active = getActiveApiKeys();
+      if (cancelled) return;
+      setGeminiKey(active.gemini);
+      setClaudeKey(active.claude);
+      setOpenAiKey(active.openai);
+      setDeepseekKey(active.deepseek);
+      setLocalPrompt(systemPrompt);
+      setBrainSaveSuccess(null);
+      setBrainSaveError(null);
+      setTestResult1(null);
+      setTestResult2(null);
+      setDriveFeedback(null);
+      setDriveSyncResult(null);
+
+      await Promise.all([
+        api.getHealth().then((res) => { if (!cancelled) setHealthData(res); }).catch(() => null),
+        api.getEngineConfig().then((cfg) => {
+          if (cancelled) return;
+          if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
+          if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
+        }).catch(() => {}),
+        api.getDriveVaultStatus().then((data) => {
+          if (cancelled) return;
+          setDriveStatus(data);
+          const urlToUse = data.webhookUrl || localStorage.getItem("steve_drive_webhook_url") || DEFAULT_DRIVE_VAULT_URL;
+          setDriveWebhookUrl(urlToUse);
+          localStorage.setItem("steve_drive_webhook_url", urlToUse);
+        }).catch(() => {
+          if (cancelled) return;
+          const fallback = localStorage.getItem("steve_drive_webhook_url") || DEFAULT_DRIVE_VAULT_URL;
+          setDriveWebhookUrl(fallback);
+        }),
+        api.getDriveTemplate().then((code) => { if (!cancelled) setDriveTemplateCode(code); }).catch(() => {}),
+        api.getIntegrationSecrets().then((sec) => {
+          if (cancelled) return;
+          setSecretStatus({
+            hasGithubToken: sec.hasGithubToken,
+            githubMasked: sec.githubMasked,
+            hasCfToken: sec.hasCfToken,
+            cfTokenMasked: sec.cfTokenMasked,
+            hasTelegramToken: sec.hasTelegramToken,
+            telegramMasked: sec.telegramMasked,
+            hasDriveToken: sec.hasDriveToken,
+          });
+          if (sec.cfAccountId) setCfAccountId(sec.cfAccountId);
+          if (typeof sec.gmailRequireConfirm === "boolean") setGmailRequireConfirm(sec.gmailRequireConfirm);
+          if (sec.driveAccount?.clientId) setDriveClientId(sec.driveAccount.clientId);
+          else if (sec.driveClientId) setDriveClientId(sec.driveClientId);
+          if (sec.gmailAccount?.clientId) setGmailClientId(sec.gmailAccount.clientId);
+        }).catch(() => {}),
+        api.getGoogleAccounts().then((res) => {
+          if (cancelled) return;
+          setGmailAccount(res.gmail);
+          setDriveAccount(res.drive);
+          setDriveQuota(res.quota);
+          if (res.gmail?.clientId) setGmailClientId((prev) => prev || res.gmail.clientId);
+          if (res.drive?.clientId) setDriveClientId((prev) => prev || res.drive.clientId);
+        }).catch(() => {}),
+        api.getVaultNotes().then((res) => {
+          if (!cancelled && Array.isArray(res.notes)) setVaultNotes(res.notes);
+        }).catch(() => {}),
+      ]);
+    };
+
+    void loadModalTelemetry();
+    return () => {
+      cancelled = true;
       stopSteveReferenceAudio();
-      setIsPlayingReference(false);
-      return;
-    }
-
-    // General settings refresh
-    const active = getActiveApiKeys();
-    setGeminiKey(active.gemini);
-    setClaudeKey(active.claude);
-    setOpenAiKey(active.openai);
-    setDeepseekKey(active.deepseek);
-    setLocalPrompt(systemPrompt);
-    api.getHealth().then((res) => setHealthData(res)).catch(() => null);
-
-    // Brain endpoints refresh
-    setBrainSaveSuccess(null);
-    setBrainSaveError(null);
-    setTestResult1(null);
-    setTestResult2(null);
-    api.getEngineConfig().then((cfg) => {
-      if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
-      if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
-    }).catch(() => {});
-
-    // Drive vault refresh
-    setDriveFeedback(null);
-    setDriveSyncResult(null);
-    api.getDriveVaultStatus().then((data) => {
-      setDriveStatus(data);
-      const urlToUse = data.webhookUrl || localStorage.getItem("steve_drive_webhook_url") || DEFAULT_DRIVE_VAULT_URL;
-      setDriveWebhookUrl(urlToUse);
-      localStorage.setItem("steve_drive_webhook_url", urlToUse);
-    }).catch(() => {
-      const fallback = localStorage.getItem("steve_drive_webhook_url") || DEFAULT_DRIVE_VAULT_URL;
-      setDriveWebhookUrl(fallback);
-    });
-    api.getDriveTemplate().then((code) => setDriveTemplateCode(code)).catch(() => {});
-    api.getIntegrationSecrets().then((sec) => {
-      setSecretStatus({
-        hasGithubToken: sec.hasGithubToken,
-        hasCfToken: sec.hasCfToken,
-        hasDriveToken: sec.hasDriveToken,
-      });
-      if (sec.cfAccountId) setCfAccountId(sec.cfAccountId);
-      if (sec.driveClientId) setDriveClientId(sec.driveClientId);
-    }).catch(() => {});
+    };
   }, [isOpen, systemPrompt]);
 
   if (!isOpen) return null;
@@ -296,6 +352,161 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     navigator.clipboard.writeText(driveTemplateCode);
     setDriveCopied(true);
     setTimeout(() => setDriveCopied(false), 2000);
+  };
+
+  // ── Isolated Dual-Account Google OAuth & Encrypted Vault Handlers ──
+  const refreshGoogleAccounts = async () => {
+    try {
+      const res = await api.getGoogleAccounts();
+      setGmailAccount(res.gmail);
+      setDriveAccount(res.drive);
+      setDriveQuota(res.quota);
+      setSecretStatus((s) => ({ ...s, hasDriveToken: Boolean(res.drive?.connected) }));
+    } catch {}
+  };
+
+  const launchGoogleSlotOAuth = (slot: "gmail_primary" | "drive_5tb_vault") => {
+    const clientId = (slot === "gmail_primary" ? gmailClientId : driveClientId).trim();
+    const clientSecret = (slot === "gmail_primary" ? gmailClientSecret : driveClientSecret).trim();
+    if (!clientId) {
+      setOauthFeedback(
+        slot === "gmail_primary"
+          ? "Enter your Gmail OAuth Client ID before opening Google Account A sign-in."
+          : "Enter your 5TB Drive OAuth Client ID before opening Google Account B sign-in."
+      );
+      return;
+    }
+
+    const redirectUri = window.location.origin;
+    const scope =
+      slot === "gmail_primary"
+        ? "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+        : "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
+    const useCodeFlow = Boolean(clientSecret);
+    const stateParam = `slot:${slot}`;
+    const authUrl =
+      `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&response_type=${useCodeFlow ? "code" : "token"}` +
+      (useCodeFlow ? "&access_type=offline&include_granted_scopes=true" : "") +
+      `&scope=${encodeURIComponent(scope)}` +
+      `&state=${encodeURIComponent(stateParam)}` +
+      `&prompt=${encodeURIComponent("select_account consent")}`;
+
+    if (slot === "gmail_primary") setConnectingGmail(true);
+    else setConnectingDrive(true);
+    setOauthFeedback(null);
+
+    const popup = window.open(authUrl, `steve_${slot}_oauth`, "width=540,height=660");
+    const onMsg = async (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const isUnified = ev.data?.type === "steve:google-oauth-callback" && ev.data?.slot === slot;
+      const isLegacyDrive = ev.data?.type === "steve:gdrive-oauth-token" && slot === "drive_5tb_vault";
+      if (!isUnified && !isLegacyDrive) return;
+
+      window.removeEventListener("message", onMsg);
+      try {
+        const res = await api.connectGoogleOAuthSlot({
+          slot,
+          accessToken: ev.data.accessToken || undefined,
+          code: ev.data.code || undefined,
+          clientId,
+          clientSecret: clientSecret || undefined,
+          redirectUri,
+          scopes: scope,
+        });
+        if (res.success && res.account) {
+          await refreshGoogleAccounts();
+          setOauthFeedback(
+            slot === "gmail_primary"
+              ? `Account A (Gmail) connected as ${res.account.email} (AES-256-GCM encrypted).`
+              : `Account B (5TB Drive Vault) connected as ${res.account.email} (AES-256-GCM encrypted).`
+          );
+        } else {
+          setOauthFeedback(`OAuth failed: ${res.error || "Check Client ID / Redirect URI"}`);
+        }
+      } catch (err: any) {
+        setOauthFeedback(`OAuth failed: ${err?.message || "error"}`);
+      } finally {
+        if (slot === "gmail_primary") setConnectingGmail(false);
+        else setConnectingDrive(false);
+        try {
+          popup?.close();
+        } catch {}
+      }
+    };
+    window.addEventListener("message", onMsg);
+  };
+
+  const handleSaveManualGoogleToken = async (slot: "gmail_primary" | "drive_5tb_vault") => {
+    const token = (slot === "gmail_primary" ? gmailAccessToken : driveAccessToken).trim();
+    const clientId = (slot === "gmail_primary" ? gmailClientId : driveClientId).trim();
+    const clientSecret = (slot === "gmail_primary" ? gmailClientSecret : driveClientSecret).trim();
+    if (!token) return;
+    if (slot === "gmail_primary") setConnectingGmail(true);
+    else setConnectingDrive(true);
+    setOauthFeedback(null);
+    try {
+      const res = await api.connectGoogleOAuthSlot({
+        slot,
+        accessToken: token,
+        clientId: clientId || undefined,
+        clientSecret: clientSecret || undefined,
+      });
+      if (res.success) {
+        if (slot === "gmail_primary") setGmailAccessToken("");
+        else setDriveAccessToken("");
+        await refreshGoogleAccounts();
+        setOauthFeedback(`Saved & encrypted ${slot === "gmail_primary" ? "Gmail (Account A)" : "5TB Drive Vault (Account B)"} token.`);
+      } else {
+        setOauthFeedback(res.error || "Failed to validate token");
+      }
+    } catch (err: any) {
+      setOauthFeedback(`Save failed: ${err?.message || "error"}`);
+    } finally {
+      if (slot === "gmail_primary") setConnectingGmail(false);
+      else setConnectingDrive(false);
+    }
+  };
+
+  const handleDisconnectGoogleSlot = async (slot: "gmail_primary" | "drive_5tb_vault") => {
+    try {
+      await api.disconnectGoogleOAuthSlot(slot);
+      await refreshGoogleAccounts();
+      setOauthFeedback(
+        slot === "gmail_primary"
+          ? "Disconnected Google Account A (Gmail). Account B (5TB Drive) remained untouched."
+          : "Disconnected Google Account B (5TB Drive Vault). Account A (Gmail) remained untouched."
+      );
+    } catch (err: any) {
+      setOauthFeedback(`Disconnect failed: ${err?.message || "error"}`);
+    }
+  };
+
+  const handleSaveVaultNote = async () => {
+    if (!newNoteContent.trim()) return;
+    setSavingNote(true);
+    try {
+      await api.saveVaultNote({
+        title: newNoteTitle.trim() || "Encrypted Secret Note",
+        content: newNoteContent.trim(),
+        tags: "vault,aes-256-gcm",
+      });
+      setNewNoteTitle("");
+      setNewNoteContent("");
+      const refreshed = await api.getVaultNotes();
+      if (Array.isArray(refreshed.notes)) setVaultNotes(refreshed.notes);
+    } catch {}
+    finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteVaultNote = async (id: string) => {
+    try {
+      await api.deleteVaultNote(id);
+      setVaultNotes((prev) => prev.filter((n) => n.id !== id));
+    } catch {}
   };
 
   // ── General settings save ────────────────────────────────────────
@@ -1002,32 +1213,256 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {/* ────────────────────────────────────────────────────── */}
-          {/* TAB 4: ☁️ Vault & Telegram                           */}
+          {/* TAB 4: ☁️ Vault, Dual Google Accounts & Telegram       */}
           {/* ────────────────────────────────────────────────────── */}
           {activeTab === "vault" && (
-            <div className="p-5 space-y-6">
-              {/* ── Inline Drive Vault ──────────────────────────── */}
-              <div className="space-y-4">
-                <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/50 text-cyan-300">
-                    <Cloud className="w-5 h-5 text-cyan-400" />
+            <div className="p-4 sm:p-5 space-y-5">
+              {/* Security Status Banner */}
+              <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                <div className="flex items-center space-x-2 text-emerald-300">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span className="font-bold">AES-256-GCM Zero-Trust Vault Active</span>
+                </div>
+                <span className="text-[10px] text-slate-300">
+                  Isolated Account A (Gmail) &amp; Account B (5TB Drive) • Never returns raw secrets
+                </span>
+              </div>
+
+              {oauthFeedback && (
+                <div className="p-2.5 rounded-xl bg-cyan-950/60 border border-cyan-500/40 text-cyan-200 text-xs font-mono flex items-center justify-between gap-2">
+                  <span>{oauthFeedback}</span>
+                  <button type="button" onClick={() => setOauthFeedback(null)} className="text-slate-400 hover:text-white">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* ── CARD A: Isolated Google Account A — Gmail ────── */}
+              <div className="glass-panel p-4 rounded-xl border border-rose-500/35 space-y-3 bg-[#0d1424]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2.5">
+                    <div className="p-2 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-300">
+                      <Mail className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono flex flex-wrap items-center gap-2">
+                        <span>Google Account A — Primary Gmail</span>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full border ${
+                            gmailAccount?.connected
+                              ? "bg-emerald-950/80 border-emerald-500/40 text-emerald-300"
+                              : "bg-slate-900 border-slate-700 text-slate-400"
+                          }`}
+                        >
+                          {gmailAccount?.connected ? `✓ ${gmailAccount.email || "Connected"}` : "Not Connected"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Isolated slot <code>gmail_primary</code> — used strictly for reading, searching, drafting, and replying to emails.
+                      </p>
+                    </div>
+                  </div>
+                  {gmailAccount?.connected && (
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnectGoogleSlot("gmail_primary")}
+                      className="px-2.5 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-300 text-[11px] font-mono cursor-pointer"
+                    >
+                      Disconnect Account A
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+                  <div>
+                    <label className="text-slate-300 mb-1 block text-[11px]">Gmail OAuth Client ID</label>
+                    <input
+                      type="text"
+                      value={gmailClientId}
+                      onChange={(e) => setGmailClientId(e.target.value)}
+                      placeholder="12345-gmail.apps.googleusercontent.com"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white font-mono flex items-center space-x-2">
-                      <span>5TB Google Drive Cloud Storage Vault</span>
-                      <span className={`text-[10px] font-sans px-2 py-0.5 rounded-full border ${
-                        driveStatus?.linked || driveWebhookUrl.includes("AKfycbyGE7DYYaylfz8AFmNHw2tbOsVx4EiH6qwKuflApX4coioUxhWTXvYztchlf5s2tUB8")
-                          ? "bg-emerald-950/80 border-emerald-500/40 text-emerald-300"
-                          : "bg-slate-900 border-slate-700 text-slate-400"
-                      }`}>
-                        {driveStatus?.linked || driveWebhookUrl.includes("AKfycbyGE7DYYaylfz8AFmNHw2tbOsVx4EiH6qwKuflApX4coioUxhWTXvYztchlf5s2tUB8")
-                          ? "🟢 Linked — 5.0 TB Cloud Active"
-                          : "⚪ Not Linked"}
-                      </span>
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Offload all projects, skills, chat archives & tools into your 5TB Google Drive.
-                    </p>
+                    <label className="text-slate-300 mb-1 block text-[11px]">Client Secret (Optional Offline Refresh)</label>
+                    <input
+                      type="password"
+                      value={gmailClientSecret}
+                      onChange={(e) => setGmailClientSecret(e.target.value)}
+                      placeholder="GOCSPX-... (enables auto-refresh)"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={connectingGmail || !gmailClientId.trim()}
+                    onClick={() => launchGoogleSlotOAuth("gmail_primary")}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 hover:bg-rose-600/30 text-rose-200 text-xs font-mono font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {connectingGmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
+                    <span>Connect Gmail Account (Account A)</span>
+                  </button>
+
+                  <label className="flex items-center space-x-2 text-[11px] font-mono text-slate-300 cursor-pointer ml-auto">
+                    <input
+                      type="checkbox"
+                      checked={gmailRequireConfirm}
+                      onChange={async (e) => {
+                        const checked = e.target.checked;
+                        setGmailRequireConfirm(checked);
+                        await api.saveIntegrationSecrets({ gmailRequireConfirm: checked }).catch(() => {});
+                      }}
+                      className="w-4 h-4 rounded border-rose-500/40 cursor-pointer"
+                    />
+                    <span>Require confirmation before sending emails</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 text-xs font-mono">
+                  <input
+                    type="password"
+                    value={gmailAccessToken}
+                    onChange={(e) => setGmailAccessToken(e.target.value)}
+                    placeholder="Or paste Account A Gmail OAuth ya29... token"
+                    className="glass-input flex-1 p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={connectingGmail || !gmailAccessToken.trim()}
+                    onClick={() => handleSaveManualGoogleToken("gmail_primary")}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    Save Token
+                  </button>
+                </div>
+              </div>
+
+              {/* ── CARD B: Isolated Google Account B — 5TB Drive Vault ── */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2.5">
+                    <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/50 text-cyan-300">
+                      <Cloud className="w-5 h-5 text-cyan-400" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white font-mono flex flex-wrap items-center gap-2">
+                        <span>Google Account B — 5TB Drive Vault</span>
+                        <span
+                          className={`text-[10px] font-sans px-2 py-0.5 rounded-full border ${
+                            driveAccount?.connected || driveStatus?.linked
+                              ? "bg-emerald-950/80 border-emerald-500/40 text-emerald-300"
+                              : "bg-slate-900 border-slate-700 text-slate-400"
+                          }`}
+                        >
+                          {driveAccount?.connected
+                            ? `🟢 OAuth (${driveAccount.email || "Account B"})`
+                            : driveStatus?.linked
+                            ? "🟢 Apps Script 5.0 TB Active"
+                            : "⚪ Not Linked"}
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Isolated slot <code>drive_5tb_vault</code> — stores projects &amp; archives and purges D1 only after verified upload.
+                      </p>
+                    </div>
+                  </div>
+                  {driveAccount?.connected && (
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnectGoogleSlot("drive_5tb_vault")}
+                      className="px-2.5 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-300 text-[11px] font-mono cursor-pointer"
+                    >
+                      Disconnect Account B
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Stats + Live Quota Bar */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 uppercase">
+                      <span>5TB Vault Quota</span>
+                      <span>{driveQuota?.connected ? `${driveQuota.percentUsed}%` : "Ready"}</span>
+                    </div>
+                    <span className="text-xs sm:text-sm font-bold text-cyan-300 font-mono block">
+                      {driveQuota?.connected
+                        ? `${driveQuota.usageFormatted} / ${driveQuota.limitFormatted}`
+                        : "5.0 TB Cloud"}
+                    </span>
+                    <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400"
+                        style={{ width: `${Math.min(100, Math.max(2, driveQuota?.percentUsed || 2))}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border">
+                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">Synced Projects</span>
+                    <span className="text-sm font-bold text-emerald-300 font-mono">{driveStatus?.totalProjectsSynced || 0} Saved</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border">
+                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">Mastered Skills</span>
+                    <span className="text-sm font-bold text-purple-300 font-mono">{driveStatus?.totalSkillsSynced || 0} Modules</span>
+                  </div>
+                </div>
+
+                {/* Isolated 5TB Drive OAuth Popup Controls */}
+                <div className="glass-panel p-4 rounded-xl border border-emerald-500/35 space-y-2.5 bg-[#0d1424]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-emerald-300 font-mono">
+                      Direct Google Drive API OAuth (Resumable Uploads + Quota)
+                    </span>
+                    {driveAccount?.hasRefreshToken && (
+                      <span className="text-[10px] font-mono text-emerald-400">✓ Offline Refresh Active</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+                    <input
+                      type="text"
+                      value={driveClientId}
+                      onChange={(e) => setDriveClientId(e.target.value)}
+                      placeholder="5TB Account Client ID (.apps.googleusercontent.com)"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
+                    <input
+                      type="password"
+                      value={driveClientSecret}
+                      onChange={(e) => setDriveClientSecret(e.target.value)}
+                      placeholder="Client Secret (optional for Refresh Token)"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={connectingDrive || !driveClientId.trim()}
+                      onClick={() => launchGoogleSlotOAuth("drive_5tb_vault")}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-xs font-mono font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {connectingDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
+                      <span>Connect 5TB Google Drive Vault (Account B)</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs font-mono">
+                    <input
+                      type="password"
+                      value={driveAccessToken}
+                      onChange={(e) => setDriveAccessToken(e.target.value)}
+                      placeholder="Or paste Account B 5TB Drive OAuth ya29... token"
+                      className="glass-input flex-1 p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={connectingDrive || !driveAccessToken.trim()}
+                      onClick={() => handleSaveManualGoogleToken("drive_5tb_vault")}
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-slate-200 text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                    >
+                      Save Token
+                    </button>
                   </div>
                 </div>
 
@@ -1042,34 +1477,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {/* Quick Stats Grid */}
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border">
-                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">Storage Quota</span>
-                    <span className="text-sm font-bold text-cyan-300 font-mono">5.0 TB Cloud</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border">
-                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">Synced Projects</span>
-                    <span className="text-sm font-bold text-emerald-300 font-mono">{driveStatus?.totalProjectsSynced || 0} Saved</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#0d1424] border border-cyber-border">
-                    <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">Mastered Skills</span>
-                    <span className="text-sm font-bold text-purple-300 font-mono">{driveStatus?.totalSkillsSynced || 0} Modules</span>
-                  </div>
-                </div>
-
-                {/* Webhook Config */}
+                {/* Apps Script Webhook Bridge (Legacy/Backup) */}
                 <div className="glass-panel p-4 rounded-xl border border-cyan-500/40 space-y-3 bg-[#0d1424]">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-cyan-200 uppercase tracking-wider font-mono">
-                      Google Apps Script Web App URL
+                      Google Apps Script Web App Bridge
                     </span>
                     <span className="text-[10px] font-mono text-slate-400">
-                      Executes in your 5TB Drive
+                      AES-256-GCM Encrypted URL
                     </span>
                   </div>
 
-                  <div className="flex items-center space-x-2">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <div className="flex-1 flex items-center bg-[#060a14] border border-[#1e2d44] focus-within:border-cyan-500/70 rounded-xl px-3 py-2 shadow-inner">
                       <Cloud className="w-4 h-4 text-cyan-400 mr-2 shrink-0" />
                       <input
@@ -1077,23 +1496,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         value={driveWebhookUrl}
                         onChange={(e) => setDriveWebhookUrl(e.target.value)}
                         placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                        className="w-full bg-transparent text-xs text-cyan-200 placeholder-slate-600 outline-none font-mono"
+                        className="w-full bg-transparent text-base sm:text-xs text-cyan-200 placeholder-slate-600 outline-none font-mono"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={handleDriveTestAndSave}
                       disabled={driveSaving || !driveWebhookUrl.trim()}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 text-white font-bold text-xs font-mono flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer disabled:opacity-50 shrink-0"
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:brightness-110 text-white font-bold text-xs font-mono flex items-center justify-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer disabled:opacity-50 shrink-0"
                     >
                       {driveSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
                       <span>{driveSaving ? "Testing..." : "Test & Link Vault"}</span>
                     </button>
                   </div>
 
-                  {/* Bulk Sync */}
                   {(driveStatus?.linked || Boolean(driveWebhookUrl.trim())) && (
-                    <div className="pt-2 flex items-center justify-between border-t border-[#1a273e]">
+                    <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#1a273e]">
                       <span className="text-[11px] font-mono text-slate-400">
                         Target: <code>Steve_AI_5TB_Vault/</code>
                       </span>
@@ -1116,11 +1534,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {/* Setup Guide / Template */}
-                <div className="glass-panel p-4 rounded-xl border border-cyber-border space-y-3 bg-[#0d1424]">
+                {/* Apps Script Code Collapse */}
+                <div className="glass-panel p-4 rounded-xl border border-cyber-border space-y-2 bg-[#0d1424]">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-300 font-mono">
-                      1-Minute Setup Guide (No Coding Needed)
+                      Apps Script Backup Guide (5TB Account B)
                     </span>
                     <button
                       type="button"
@@ -1130,15 +1548,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {showDriveTemplate ? "Hide Script Code" : "View Google Apps Script Code"}
                     </button>
                   </div>
-
-                  <ol className="text-[11px] text-slate-400 space-y-1.5 list-decimal pl-4 leading-relaxed font-sans">
-                    <li>Open <a href="https://script.google.com" target="_blank" rel="noreferrer" className="text-cyan-400 underline">script.google.com</a> on your Google account with the 5TB Drive.</li>
-                    <li>Click <strong>New Project</strong> and replace the code with the script below.</li>
-                    <li>Click <strong>Deploy → New Deployment</strong> → Select <strong>Web App</strong>.</li>
-                    <li>Set <em>Execute as:</em> <strong>Me</strong> and <em>Who has access:</em> <strong>Anyone</strong>.</li>
-                    <li>Click <strong>Deploy</strong> and paste your Web App URL into the box above!</li>
-                  </ol>
-
                   {showDriveTemplate && (
                     <div className="space-y-2 pt-2 animate-fade-in">
                       <div className="flex items-center justify-between">
@@ -1160,14 +1569,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* ── GitHub Auto-Push & Cloudflare Deploy Credentials ─── */}
+              {/* ── GitHub, Cloudflare & Telegram AES-256-GCM Credentials ─── */}
               <div className="glass-panel p-4 rounded-xl border border-purple-500/40 space-y-3 bg-[#0d1424]">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-purple-200 uppercase tracking-wider font-mono">
-                    🚀 Autonomous GitHub & Cloudflare Deploy Keys
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-purple-200 uppercase tracking-wider font-mono flex items-center space-x-1.5">
+                    <KeyRound className="w-4 h-4 text-purple-400" />
+                    <span>AES-256-GCM Deploy &amp; Bot Secrets</span>
                   </span>
                   <span className="text-[10px] font-mono text-emerald-300">
-                    Stored in D1 Vault
+                    Encrypted in D1 • Masked Readback
                   </span>
                 </div>
 
@@ -1176,7 +1586,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
                       <span>GitHub Personal Access Token (PAT):</span>
                       <span className={secretStatus.hasGithubToken ? "text-emerald-400" : "text-slate-500"}>
-                        {secretStatus.hasGithubToken ? "✓ Saved" : "Not configured"}
+                        {secretStatus.hasGithubToken ? `✓ Saved (${secretStatus.githubMasked || "••••"})` : "Not configured"}
                       </span>
                     </label>
                     <input
@@ -1184,7 +1594,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={githubPat}
                       onChange={(e) => setGithubPat(e.target.value)}
                       placeholder="ghp_... (repo + workflow scope)"
-                      className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
                     />
                   </div>
 
@@ -1193,7 +1603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
                         <span>Cloudflare API Token:</span>
                         <span className={secretStatus.hasCfToken ? "text-emerald-400" : "text-slate-500"}>
-                          {secretStatus.hasCfToken ? "✓ Saved" : "Not set"}
+                          {secretStatus.hasCfToken ? `✓ (${secretStatus.cfTokenMasked || "••••"})` : "Not set"}
                         </span>
                       </label>
                       <input
@@ -1201,88 +1611,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         value={cfApiToken}
                         onChange={(e) => setCfApiToken(e.target.value)}
                         placeholder="Cloudflare Pages/Workers Token"
-                        className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                        className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
                       />
                     </div>
                     <div>
-                      <label className="text-slate-300 mb-1 block text-[11px]">
-                        Cloudflare Account ID:
-                      </label>
+                      <label className="text-slate-300 mb-1 block text-[11px]">Cloudflare Account ID:</label>
                       <input
                         type="text"
                         value={cfAccountId}
                         onChange={(e) => setCfAccountId(e.target.value)}
                         placeholder="32-char Cloudflare Account ID"
-                        className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                        className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
                       />
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-slate-300 mb-1 block text-[11px]">
-                          Google OAuth Client ID (for 1-Click Drive Auth):
-                        </label>
-                        <input
-                          type="text"
-                          value={driveClientId}
-                          onChange={(e) => setDriveClientId(e.target.value)}
-                          placeholder="12345-xxxx.apps.googleusercontent.com"
-                          className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
-                        />
-                      </div>
-                      <div>
-                        <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
-                          <span>Google Drive OAuth Access Token:</span>
-                          <span className={secretStatus.hasDriveToken ? "text-emerald-400" : "text-slate-500"}>
-                            {secretStatus.hasDriveToken ? "✓ OAuth Active" : "Optional / Apps Script"}
-                          </span>
-                        </label>
-                        <input
-                          type="password"
-                          value={driveAccessToken}
-                          onChange={(e) => setDriveAccessToken(e.target.value)}
-                          placeholder="ya29.... (or click Authorize OAuth)"
-                          className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
-                        />
-                      </div>
-                    </div>
-
-                    {driveClientId.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const redirectUri = window.location.origin;
-                          const authUrl =
-                            `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(driveClientId.trim())}` +
-                            `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-                            `&response_type=token&scope=${encodeURIComponent("https://www.googleapis.com/auth/drive.file")}&prompt=consent`;
-                          const popup = window.open(authUrl, "steve_gdrive_oauth", "width=520,height=640");
-                          const onMsg = async (ev: MessageEvent) => {
-                            if (ev.origin !== window.location.origin || ev.data?.type !== "steve:gdrive-oauth-token") return;
-                            window.removeEventListener("message", onMsg);
-                            const token = String(ev.data.accessToken || "").trim();
-                            if (token) {
-                              setDriveAccessToken(token);
-                              await api.saveIntegrationSecrets({
-                                driveClientId: driveClientId.trim(),
-                                driveAccessToken: token,
-                              }).catch(() => {});
-                              setSecretStatus((s) => ({ ...s, hasDriveToken: true }));
-                              setSecretsSavedMsg("Google Drive OAuth authorized & token saved to D1!");
-                              setTimeout(() => setSecretsSavedMsg(null), 4000);
-                            }
-                            try { popup?.close(); } catch {}
-                          };
-                          window.addEventListener("message", onMsg);
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-[11px] font-bold flex items-center space-x-1.5 cursor-pointer"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Authorize Google Drive OAuth Popup</span>
-                      </button>
-                    )}
+                  <div>
+                    <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
+                      <span>Telegram Bot Token (Encrypted Vault):</span>
+                      <span className={secretStatus.hasTelegramToken ? "text-emerald-400" : "text-slate-500"}>
+                        {secretStatus.hasTelegramToken ? `✓ Saved (${secretStatus.telegramMasked || "••••"})` : "Optional / Env"}
+                      </span>
+                    </label>
+                    <input
+                      type="password"
+                      value={telegramBotToken}
+                      onChange={(e) => setTelegramBotToken(e.target.value)}
+                      placeholder="123456:ABC-DEF... (stored AES-256-GCM encrypted in D1)"
+                      className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                    />
                   </div>
 
                   <button
@@ -1292,24 +1649,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setSavingSecrets(true);
                       setSecretsSavedMsg(null);
                       try {
-                        await api.saveIntegrationSecrets({
+                        const sec = await api.saveIntegrationSecrets({
                           githubToken: githubPat.trim() || undefined,
                           cfApiToken: cfApiToken.trim() || undefined,
                           cfAccountId: cfAccountId.trim() || undefined,
-                          driveClientId: driveClientId.trim() || undefined,
-                          driveAccessToken: driveAccessToken.trim() || undefined,
+                          telegramBotToken: telegramBotToken.trim() || undefined,
+                          gmailRequireConfirm,
                         });
-                        const sec = await api.getIntegrationSecrets();
                         setSecretStatus({
                           hasGithubToken: sec.hasGithubToken,
+                          githubMasked: sec.githubMasked,
                           hasCfToken: sec.hasCfToken,
+                          cfTokenMasked: sec.cfTokenMasked,
+                          hasTelegramToken: sec.hasTelegramToken,
+                          telegramMasked: sec.telegramMasked,
                           hasDriveToken: sec.hasDriveToken,
                         });
                         setGithubPat("");
                         setCfApiToken("");
-                        setDriveAccessToken("");
-                        setSecretsSavedMsg("Integration credentials saved to D1!");
-                        setTimeout(() => setSecretsSavedMsg(null), 3000);
+                        setTelegramBotToken("");
+                        setSecretsSavedMsg("Credentials AES-256-GCM encrypted & stored in D1!");
+                        setTimeout(() => setSecretsSavedMsg(null), 3500);
                       } catch (err: any) {
                         setSecretsSavedMsg(`Failed: ${err?.message || "error"}`);
                       } finally {
@@ -1318,8 +1678,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                     className="w-full px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-600 hover:brightness-110 text-white font-bold text-xs flex items-center justify-center space-x-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    {savingSecrets ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    <span>Save Deploy & Drive Credentials</span>
+                    {savingSecrets ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                    <span>Encrypt &amp; Save Secrets to D1</span>
                   </button>
 
                   {secretsSavedMsg && (
@@ -1330,6 +1690,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* ── AES-256-GCM Encrypted Vault Notes ─────────────── */}
+              <div className="glass-panel p-4 rounded-xl border border-white/10 space-y-3 bg-[#0d1424]">
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="font-bold text-white flex items-center space-x-1.5">
+                    <Lock className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Encrypted D1 Vault Notes ({vaultNotes.length})</span>
+                  </span>
+                </div>
+                <div className="space-y-2 text-xs font-mono">
+                  <input
+                    type="text"
+                    value={newNoteTitle}
+                    onChange={(e) => setNewNoteTitle(e.target.value)}
+                    placeholder="Note Title (e.g. Staging API Keys / Bug Bounty Scope)"
+                    className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600"
+                  />
+                  <textarea
+                    rows={2}
+                    value={newNoteContent}
+                    onChange={(e) => setNewNoteContent(e.target.value)}
+                    placeholder="Sensitive note content (encrypted via AES-256-GCM before D1 insert)..."
+                    className="glass-input w-full p-2 rounded-xl text-base sm:text-xs text-slate-200 placeholder-slate-600 resize-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingNote || !newNoteContent.trim()}
+                    onClick={handleSaveVaultNote}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-200 text-xs font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{savingNote ? "Encrypting..." : "Save Encrypted Note"}</span>
+                  </button>
+                </div>
+                {vaultNotes.length > 0 && (
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {vaultNotes.map((n) => (
+                      <div key={n.id} className="p-2 rounded-lg bg-[#070c18] border border-white/10 text-xs font-mono flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-cyan-300 truncate">{n.title}</div>
+                          <div className="text-[11px] text-slate-300 whitespace-pre-wrap break-words">{n.content}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteVaultNote(n.id)}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                          title="Delete Encrypted Note"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* ── Divider ─────────────────────────────────────── */}
               <div className="flex items-center space-x-3">
                 <div className="flex-1 border-t border-cyber-border" />
@@ -1337,7 +1752,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex-1 border-t border-cyber-border" />
               </div>
 
-              {/* ── Telegram Settings (rendered inline) ─────────── */}
               <TelegramSettings />
             </div>
           )}

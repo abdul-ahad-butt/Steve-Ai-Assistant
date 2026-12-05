@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   BookOpen,
   Search,
@@ -23,86 +23,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { LessonItem, DistillResponse, TrainingSession, BrainTelemetryResponse, DomainMasteryItem } from "../lib/api";
-
-export const CURRICULUM_PILLARS: Array<{
-  domain: string;
-  icon: string;
-  description: string;
-  sampleTopic: string;
-}> = [
-  {
-    domain: "Full Stack Development",
-    icon: "💻",
-    description: "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
-    sampleTopic: "Modern React/Next.js State Architecture, Micro-Frontends & Edge SSR",
-  },
-  {
-    domain: "Cybersecurity",
-    icon: "🛡️",
-    description: "Zero-Trust Architecture, Penetration Testing & Exploit Mitigation",
-    sampleTopic: "Zero-Trust Architecture, Penetration Testing & Exploit Mitigation",
-  },
-  {
-    domain: "Problem-Solving & Troubleshooting",
-    icon: "🔍",
-    description: "Systematic Root Cause Analysis (5 Whys) & Distributed Debugging",
-    sampleTopic: "Systematic Root Cause Analysis (5 Whys) & Distributed Systems Debugging",
-  },
-  {
-    domain: "Operating Systems & Navigation",
-    icon: "🐧",
-    description: "Linux Kernel Internals, systemd, eBPF & Advanced Bash Navigation",
-    sampleTopic: "Linux Kernel Internals, systemd, eBPF & Advanced Bash Navigation",
-  },
-  {
-    domain: "Office Productivity Tools",
-    icon: "📊",
-    description: "Advanced Excel Financial Models, Array Formulas & Pivot Automation",
-    sampleTopic: "Advanced Excel Financial Models, Array Formulas & Pivot Automation",
-  },
-  {
-    domain: "Artificial Intelligence & Machine Learning",
-    icon: "🤖",
-    description: "LLM Architecture, RAG Pipelines, Vector DBs & Agentic Workflows",
-    sampleTopic: "LLM Architecture, RAG Pipelines, Vector Databases & Agentic Workflows",
-  },
-  {
-    domain: "DevOps",
-    icon: "⚙️",
-    description: "Docker, Kubernetes, CI/CD Actions, Terraform & SRE Observability",
-    sampleTopic: "Docker Containerization, Kubernetes Orchestration & Zero-Downtime Deployments",
-  },
-  {
-    domain: "Data Analysis",
-    icon: "📈",
-    description: "Advanced SQL Window Functions, Python Pandas/Polars & ETL",
-    sampleTopic: "Advanced SQL Window Functions, Python Pandas/Polars & ETL Pipelines",
-  },
-  {
-    domain: "Cloud Computing",
-    icon: "☁️",
-    description: "Cloudflare Pages/Workers/D1/R2 Edge Computing & Serverless Routing",
-    sampleTopic: "Cloudflare Pages/Workers/D1/R2 Edge Computing & Global State Routing",
-  },
-  {
-    domain: "Systems & Networks",
-    icon: "🌐",
-    description: "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC & TLS 1.3",
-    sampleTopic: "TCP/IP Stack, BGP Routing, DNSSEC, HTTP/3 QUIC & TLS 1.3",
-  },
-  {
-    domain: "Programming & Scripting",
-    icon: "📝",
-    description: "Clean Architecture, SOLID Principles & Polyglot Mastery (TS, Rust, Go)",
-    sampleTopic: "Clean Architecture, SOLID Principles & Polyglot Mastery (TS, Python, Rust, Go)",
-  },
-  {
-    domain: "Business & Executive Strategy",
-    icon: "💼",
-    description: "SaaS Unit Economics (ARR, LTV/CAC), GTM & Proposal Writing",
-    sampleTopic: "SaaS Unit Economics (ARR, LTV/CAC, Churn) & Go-To-Market Strategy",
-  },
-];
+import { CURRICULUM_PILLARS } from "../lib/curriculum";
 
 const PRESET_TOPICS = CURRICULUM_PILLARS.map((p) => p.sampleTopic);
 
@@ -134,7 +55,7 @@ export const LessonsTab: React.FC = () => {
   >([
     {
       id: "init-log",
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      time: "Active",
       text: "Continuous Socratic Auto-Study Daemon online. Monitoring 12 core disciplines.",
       type: "info",
     },
@@ -276,9 +197,44 @@ export const LessonsTab: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchLessons();
-    fetchTrainingSessions();
-    fetchTelemetry();
+    let active = true;
+    const kick = setTimeout(() => {
+      if (!active) return;
+      api.getLessons()
+        .then((data) => {
+          if (active) {
+            setLessons(data.lessons || []);
+            setLoading(false);
+          }
+        })
+        .catch(() => {
+          if (active) setLoading(false);
+        });
+      api.getTrainingSessions()
+        .then((data) => {
+          if (active) {
+            setTrainingSessions(Array.isArray(data) ? data : []);
+            setLoadingSessions(false);
+          }
+        })
+        .catch(() => {
+          if (active) setLoadingSessions(false);
+        });
+      api.getBrainTelemetry()
+        .then((data) => {
+          if (active) {
+            setTelemetry(data);
+            setLoadingTelemetry(false);
+          }
+        })
+        .catch(() => {
+          if (active) setLoadingTelemetry(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(kick);
+    };
   }, []);
 
   const executeAutonomousStudyTurn = async (triggerSource = "Continuous Daemon") => {
@@ -325,17 +281,21 @@ export const LessonsTab: React.FC = () => {
     }
   };
 
+  const studyTurnRef = useRef(executeAutonomousStudyTurn);
+  useEffect(() => {
+    studyTurnRef.current = executeAutonomousStudyTurn;
+  });
+
   // Continuous Auto-Study 60s Interval Daemon Loop
   useEffect(() => {
     if (!autoStudyEnabled) {
-      setCountdown(60);
       return;
     }
 
     const timer = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          executeAutonomousStudyTurn("Continuous Auto-Study Daemon");
+          studyTurnRef.current("Continuous Auto-Study Daemon");
           return 60;
         }
         return prev - 1;

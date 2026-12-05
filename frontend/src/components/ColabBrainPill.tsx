@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { Brain, Cpu, Zap, Activity } from "lucide-react";
 import { api, type LiveBrainStatusResponse } from "../lib/api";
 
@@ -10,40 +10,40 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
   const [brainStatus, setBrainStatus] = useState<LiveBrainStatusResponse | null>(null);
   const [isThinking, setIsThinking] = useState<boolean>(false);
 
-  const fetchStatus = useCallback(async () => {
-    try {
-      // Strictly query via Edge Worker (/api/health/brains) — ZERO loopback 127.0.0.1 fetches
-      const status = await api.getLiveBrainStatus();
-      setBrainStatus(status);
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
   useEffect(() => {
-    fetchStatus();
-    const interval = setInterval(fetchStatus, 15000);
+    let active = true;
+    const syncStatus = () => {
+      api
+        .getLiveBrainStatus()
+        .then((status) => {
+          if (active) setBrainStatus(status);
+        })
+        .catch(() => {});
+    };
 
-    const handleFocus = () => fetchStatus();
-    const handleUpdated = () => fetchStatus();
+    const kick = setTimeout(syncStatus, 0);
+    const interval = setInterval(syncStatus, 15000);
+
     const handleThinkingStart = () => setIsThinking(true);
     const handleThinkingEnd = () => setIsThinking(false);
 
-    window.addEventListener("focus", handleFocus);
-    window.addEventListener("steve:brain-endpoints-updated", handleUpdated);
-    window.addEventListener("steve:colab-url-changed", handleUpdated);
+    window.addEventListener("focus", syncStatus);
+    window.addEventListener("steve:brain-endpoints-updated", syncStatus);
+    window.addEventListener("steve:colab-url-changed", syncStatus);
     window.addEventListener("steve:stream-start", handleThinkingStart);
     window.addEventListener("steve:stream-end", handleThinkingEnd);
 
     return () => {
+      active = false;
+      clearTimeout(kick);
       clearInterval(interval);
-      window.removeEventListener("focus", handleFocus);
-      window.removeEventListener("steve:brain-endpoints-updated", handleUpdated);
-      window.removeEventListener("steve:colab-url-changed", handleUpdated);
+      window.removeEventListener("focus", syncStatus);
+      window.removeEventListener("steve:brain-endpoints-updated", syncStatus);
+      window.removeEventListener("steve:colab-url-changed", syncStatus);
       window.removeEventListener("steve:stream-start", handleThinkingStart);
       window.removeEventListener("steve:stream-end", handleThinkingEnd);
     };
-  }, [fetchStatus]);
+  }, []);
 
   const brain1Online = brainStatus?.primaryBrain?.online ?? false;
   const brain1Latency = brainStatus?.primaryBrain?.latencyMs;

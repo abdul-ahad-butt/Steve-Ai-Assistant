@@ -51,6 +51,7 @@ import {
   syncSkillToDrive,
   syncChatSessionToDrive,
   syncVaultItemToDrive,
+  getDriveVaultQuota,
   DEFAULT_DRIVE_VAULT_URL,
   GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE,
   DriveSyncResult,
@@ -71,13 +72,39 @@ import {
   deployToCloudflare,
   saveProjectToGoogleDriveAndPurgeD1,
   getStoredDeploySecrets,
+  getMaskedDeploySecrets,
   saveDeploySecrets,
 } from "./deployEngine";
+import {
+  checkVaultStartupConfig,
+  decryptSecret,
+  decryptSecretOrLegacyPlaintext,
+  encryptJsonPayload,
+  encryptSecret,
+  isEncryptedPayload,
+  maskSecret,
+} from "./cryptoVault";
+import {
+  assertValidGoogleSlot,
+  disconnectGoogleSlot,
+  ensureGoogleOAuthTable,
+  exchangeGoogleCodeForTokens,
+  getGoogleSlotStatus,
+  saveGoogleOAuthSlot,
+} from "./googleOAuth";
+import {
+  gmailCreateDraft,
+  gmailReadThread,
+  gmailReplyThread,
+  gmailSearchEmails,
+  gmailSendEmail,
+} from "./gmailEngine";
 
 export interface Env {
   ENVIRONMENT: string;
   ENGINE_API_URL?: string;
   ENGINE_URL?: string;
+  ENCRYPTION_MASTER_KEY?: string;
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD_HASH: string;
   JWT_SECRET: string;
@@ -224,7 +251,7 @@ app.use("*", async (c, next) => {
   c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   c.header(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.trycloudflare.com https://*.pages.dev https://api.openai.com https://api.anthropic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; media-src 'self' data: blob:; connect-src 'self' https://*.trycloudflare.com https://*.pages.dev https://*.workers.dev https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com https://gmail.googleapis.com https://api.openai.com https://api.anthropic.com; frame-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com;"
   );
 });
 
@@ -312,15 +339,17 @@ async function optionalAuth(c: any, next: () => Promise<void>) {
 // ----------------------------------------------------
 
 app.get("/api/health", (c) => {
-  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "";
+  const vaultEnc = checkVaultStartupConfig(c.env);
   return c.json({
     status: "healthy",
     service: "Steve Edge Backend (Cloudflare Workers)",
     environment: c.env.ENVIRONMENT || "development",
-    engineGateway: engineUrl,
+    engineGateway: engineUrl || "Tunnel via D1/KV",
     model: "Gemma-4-12b-it",
     d1_connected: Boolean(c.env.DB || (c.env as any).STEVE_DB),
     kv_connected: Boolean(c.env.KV_MEMORY),
+    encryption: vaultEnc,
     timestamp: new Date().toISOString(),
   });
 });
@@ -785,9 +814,11 @@ export async function ensureDatabaseSchema(db: any) {
       VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)
     `).bind(DEFAULT_DRIVE_VAULT_URL).run().catch(() => {});
 
-    // Migration columns for autonomous skills & tool execution history
+    // Migration columns for autonomous skills, tool execution history & encrypted vault
     await db.prepare("ALTER TABLE steve_skills ADD COLUMN source TEXT DEFAULT 'custom'").run().catch(() => {});
     await db.prepare("ALTER TABLE chat_messages ADD COLUMN tool_executions_json TEXT DEFAULT '[]'").run().catch(() => {});
+    await db.prepare("ALTER TABLE notes ADD COLUMN is_encrypted INTEGER DEFAULT 0").run().catch(() => {});
+    await ensureGoogleOAuthTable(db).catch(() => {});
 
     isSchemaInitialized = true;
   } catch (err: any) {
@@ -1082,7 +1113,7 @@ app.get("/api/projects/:id", optionalAuth, async (c) => {
 });
 
 // POST /api/projects - Save/update project in Cloudflare D1 (D1 Default — Drive offload happens explicitly via Save to Drive)
-app.post("/api/projects", optionalAuth, async (c) => {
+app.post("/api/projects", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
   await ensureDatabaseSchema(db);
@@ -1118,7 +1149,7 @@ app.post("/api/projects", optionalAuth, async (c) => {
 });
 
 // PUT /api/projects/:id - Rename folder, update files, or update deployment metadata in D1
-app.put("/api/projects/:id", optionalAuth, async (c) => {
+app.put("/api/projects/:id", requireAuth, async (c) => {
   const projectId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1162,7 +1193,7 @@ app.put("/api/projects/:id", optionalAuth, async (c) => {
 });
 
 // POST /api/projects/:id/save-to-drive - Upload project to Google Drive & automatically purge from Cloudflare D1 upon confirmation
-app.post("/api/projects/:id/save-to-drive", optionalAuth, async (c) => {
+app.post("/api/projects/:id/save-to-drive", requireAuth, async (c) => {
   const projectId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1208,7 +1239,7 @@ app.post("/api/projects/:id/save-to-drive", optionalAuth, async (c) => {
 });
 
 // DELETE /api/projects/:id - Purge project completely from Cloudflare D1 (and unlink chat sessions)
-app.delete("/api/projects/:id", optionalAuth, async (c) => {
+app.delete("/api/projects/:id", requireAuth, async (c) => {
   const projectId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (db) {
@@ -1256,7 +1287,7 @@ app.get("/api/skills", optionalAuth, async (c) => {
   return c.json({ skills: allSkills });
 });
 
-app.post("/api/skills", optionalAuth, async (c) => {
+app.post("/api/skills", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
   await ensureDatabaseSchema(db);
@@ -1290,7 +1321,7 @@ app.post("/api/skills", optionalAuth, async (c) => {
   }
 });
 
-app.put("/api/skills/:id", optionalAuth, async (c) => {
+app.put("/api/skills/:id", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const id = c.req.param("id");
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1310,7 +1341,7 @@ app.put("/api/skills/:id", optionalAuth, async (c) => {
   }
 });
 
-app.delete("/api/skills/:id", optionalAuth, async (c) => {
+app.delete("/api/skills/:id", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const id = c.req.param("id");
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1325,7 +1356,7 @@ app.delete("/api/skills/:id", optionalAuth, async (c) => {
 });
 
 // POST /api/skills/mentor-upgrade - Mentor-Assisted Skill Evolution (Strictly Isolated to Offline Upgrading)
-app.post("/api/skills/mentor-upgrade", optionalAuth, async (c) => {
+app.post("/api/skills/mentor-upgrade", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
   await ensureDatabaseSchema(db);
@@ -1450,11 +1481,87 @@ Format your response as strict raw JSON only (no markdown, no quotes around json
   }
 });
 
+// POST /api/skills/self-evolve - Steve's own Active Brains author/upgrade a D1 skill (zero Mentor hijacking)
+app.post("/api/skills/self-evolve", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const topic = String(body.topic || "Full-Stack Architecture & AppSec").trim();
+    const evolvePrompt = `Using your own active engineering & security capabilities, synthesize a concise, high-signal reusable skill playbook for: "${topic}".
+Return strictly JSON (no markdown fences):
+{
+  "name": "Skill Name",
+  "slug": "unique_snake_case_slug",
+  "category": "engineering|security|automation|browser|custom",
+  "description": "Concise 1-sentence summary",
+  "promptPayload": "### MASTER SKILL: ...\\n- Actionable architectural and security rules...",
+  "tags": ["Tag1", "Tag2"]
+}`;
+
+    const brainRes = await orchestrateChat(
+      { messages: [{ role: "user", content: evolvePrompt }], temperature: 0.35, maxTokens: 1600 },
+      c.env
+    );
+    const raw = (brainRes.reply || brainRes.text || "").replace(/```json/gi, "").replace(/```/g, "").trim();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const m = raw.match(/\{[\s\S]*\}/);
+      if (m) {
+        try { parsed = JSON.parse(m[0]); } catch {}
+      }
+    }
+
+    const fallbackSlug = topic.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 42) || "self_skill";
+    const name = String(parsed?.name || topic).trim();
+    const slug = String(parsed?.slug || `self_${fallbackSlug}`).trim();
+    const category = String(parsed?.category || "engineering").trim();
+    const description = String(parsed?.description || `Active-brain evolved skill for ${topic}`).trim();
+    const promptPayload = String(
+      parsed?.promptPayload ||
+      `### SELF-EVOLVED SKILL: ${name.toUpperCase()}\n- Domain focus: ${topic}\n- Enforce strict validation, clean modular helpers, error boundaries, and zero-trust security hygiene.`
+    ).trim();
+
+    const saveRes = await executeToolCall(
+      {
+        tool: "self_evolve_skill",
+        args: { name, slug, domain: category, description, playbookPrompt: promptPayload, source: "self_brain" },
+      },
+      c.env,
+      db,
+      brainRes.brainProvider
+    );
+
+    return c.json({
+      success: saveRes.status === "success",
+      providerUsed: brainRes.brainProvider,
+      skill: {
+        id: saveRes.output?.skillId || slug,
+        name,
+        slug,
+        category,
+        description,
+        promptPayload,
+        isEnabled: true,
+        isBuiltin: false,
+        source: "self_brain",
+        tags: Array.isArray(parsed?.tags) ? parsed.tags : [category, "self_brain"],
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: err?.message || "Failed self-evolving skill" }, err?.status || 500);
+  }
+});
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 3B. AUTONOMOUS CUSTOM TOOLS & TOOL EXECUTION API
 // ═════════════════════════════════════════════════════════════════════════════
 
-app.get("/api/custom-tools", optionalAuth, async (c) => {
+app.get("/api/custom-tools", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   await ensureDatabaseSchema(db);
 
@@ -1464,6 +1571,34 @@ app.get("/api/custom-tools", optionalAuth, async (c) => {
       slug: "send_to_app_builder",
       description: "Generates and dispatches complete multi-file HTML/React/Tailwind projects directly into Steve's live App Builder.",
       category: "Builder",
+      isBuiltin: true
+    },
+    {
+      name: "Real-Time Chrome Browser Inspector",
+      slug: "browser_open_and_inspect",
+      description: "Opens live URLs in headless Chrome (with Edge fallback) to inspect DOM, console errors, and stream screenshots.",
+      category: "Browser",
+      isBuiltin: true
+    },
+    {
+      name: "Chrome Form & Online Tool Automator",
+      slug: "browser_interact_and_run_online_tool",
+      description: "Clicks, fills inputs, extracts elements, and operates online tools interactively in Chrome.",
+      category: "Browser",
+      isBuiltin: true
+    },
+    {
+      name: "Live App Chrome QA Verifier",
+      slug: "browser_verify_built_app",
+      description: "Loads newly built App Builder apps in Chrome to catch runtime JS/CSS errors before delivery.",
+      category: "Browser",
+      isBuiltin: true
+    },
+    {
+      name: "Gmail Search / Read / Draft / Send / Reply",
+      slug: "gmail_search_emails",
+      description: "Isolated Account A Gmail REST suite (search, read thread, draft, send, in-thread reply).",
+      category: "Gmail",
       isBuiltin: true
     },
     {
@@ -1495,16 +1630,16 @@ app.get("/api/custom-tools", optionalAuth, async (c) => {
       isBuiltin: true
     },
     {
-      name: "Autonomous Skill Synthesizer",
-      slug: "learn_and_save_skill",
-      description: "Autonomously synthesizes new engineering, security, and architectural playbooks directly into D1 and active brain prompts.",
+      name: "Active-Brain Self-Evolving Skill",
+      slug: "self_evolve_skill",
+      description: "Allows Steve's active brains to author and upgrade permanent D1 skill playbooks autonomously.",
       category: "Autonomous",
       isBuiltin: true
     },
     {
       name: "Autonomous Tool Synthesizer",
       slug: "synthesize_and_run_tool",
-      description: "Dynamically authors missing custom tools, saves them to D1, executes them immediately, and returns execution metrics.",
+      description: "Dynamically authors missing custom tools with encrypted headers, saves to D1, executes immediately, and returns telemetry.",
       category: "Autonomous",
       isBuiltin: true
     }
@@ -1514,14 +1649,18 @@ app.get("/api/custom-tools", optionalAuth, async (c) => {
   if (db) {
     try {
       const res: any = await db.prepare("SELECT * FROM steve_custom_tools ORDER BY createdAt DESC").all();
-      customTools = res?.results || [];
+      customTools = (res?.results || []).map((t: any) => ({
+        ...t,
+        headersEncrypted: isEncryptedPayload(t.headersJson),
+        headersJson: isEncryptedPayload(t.headersJson) ? '{"encrypted":"AES-256-GCM"}' : (t.headersJson && t.headersJson !== "{}" ? '{"masked":true}' : "{}"),
+      }));
     } catch {}
   }
 
   return c.json({ builtinTools, customTools });
 });
 
-app.post("/api/custom-tools", optionalAuth, async (c) => {
+app.post("/api/custom-tools", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
   await ensureDatabaseSchema(db);
@@ -1533,7 +1672,8 @@ app.post("/api/custom-tools", optionalAuth, async (c) => {
     const description = String(body.description || "").trim();
     const endpointUrl = String(body.endpointUrl || "").trim();
     const method = String(body.method || "POST").toUpperCase();
-    const headersJson = typeof body.headers === "object" ? JSON.stringify(body.headers) : String(body.headersJson || "{}");
+    const rawHeaders = typeof body.headers === "object" ? body.headers : (() => { try { return JSON.parse(String(body.headersJson || "{}")); } catch { return {}; } })();
+    const headersJson = await encryptJsonPayload(rawHeaders || {}, c.env);
     const schemaJson = typeof body.schema === "object" ? JSON.stringify(body.schema) : String(body.schemaJson || "{}");
     const id = String(body.id || `tool_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 
@@ -1554,13 +1694,13 @@ app.post("/api/custom-tools", optionalAuth, async (c) => {
         updatedAt = CURRENT_TIMESTAMP
     `).bind(id, name, slug, description, endpointUrl, method, headersJson, schemaJson).run();
 
-    return c.json({ success: true, tool: { id, name, slug, description, endpointUrl, method } });
+    return c.json({ success: true, tool: { id, name, slug, description, endpointUrl, method, encrypted: true } });
   } catch (err: any) {
     return c.json({ error: "Failed to create custom tool", details: err.message }, 500);
   }
 });
 
-app.put("/api/custom-tools/:id", optionalAuth, async (c) => {
+app.put("/api/custom-tools/:id", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const id = c.req.param("id");
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1580,7 +1720,7 @@ app.put("/api/custom-tools/:id", optionalAuth, async (c) => {
   }
 });
 
-app.delete("/api/custom-tools/:id", optionalAuth, async (c) => {
+app.delete("/api/custom-tools/:id", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const id = c.req.param("id");
   if (!db) return c.json({ error: "Database not connected" }, 500);
@@ -1594,7 +1734,7 @@ app.delete("/api/custom-tools/:id", optionalAuth, async (c) => {
   }
 });
 
-app.post("/api/tools/execute", optionalAuth, async (c) => {
+app.post("/api/tools/execute", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const body = await c.req.json().catch(() => ({}));
   const tool = String(body.tool || "").trim();
@@ -1613,7 +1753,7 @@ app.post("/api/tools/execute", optionalAuth, async (c) => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 // GET /api/drive/status - Check Drive Vault linkage & latency
-app.get("/api/drive/status", optionalAuth, async (c) => {
+app.get("/api/drive/status", requireAuth, async (c) => {
   const webhookUrl = await resolveDriveWebhookUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
 
@@ -1628,32 +1768,43 @@ app.get("/api/drive/status", optionalAuth, async (c) => {
     } catch {}
   }
 
-  if (!webhookUrl) {
+  const quotaInfo = await getDriveVaultQuota(db, c.env);
+
+  if (!webhookUrl && !quotaInfo.connected) {
     return c.json({
       linked: false,
       webhookConfigured: false,
       vaultFolder: "Steve_AI_5TB_Vault",
       totalProjectsSynced,
       totalSkillsSynced,
-      message: "Google Drive Vault Webhook URL is not configured. Configure in Settings.",
+      quota: quotaInfo,
+      message: "Connect Account B (5TB Google Drive Vault) or configure Webhook in Settings.",
     });
   }
 
-  const probe = await testDriveConnection(webhookUrl);
+  const probe = webhookUrl ? await testDriveConnection(webhookUrl) : { connected: quotaInfo.connected, latencyMs: 0, folder: "Steve AI Projects" };
   return c.json({
-    linked: probe.connected,
-    webhookConfigured: true,
-    webhookUrl,
+    linked: quotaInfo.connected || probe.connected,
+    webhookConfigured: Boolean(webhookUrl),
     vaultFolder: probe.folder || "Steve_AI_5TB_Vault",
     latencyMs: probe.latencyMs,
     totalProjectsSynced,
     totalSkillsSynced,
-    error: probe.error,
+    quota: quotaInfo,
+    error: quotaInfo.connected ? undefined : probe.error,
   });
 });
 
-// POST /api/drive/config - Configure Google Drive Webhook URL
-app.post("/api/drive/config", optionalAuth, async (c) => {
+// GET /api/drive/quota - Query live storage quota strictly from 'drive_5tb_vault' slot
+app.get("/api/drive/quota", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const quota = await getDriveVaultQuota(db, c.env);
+  return c.json(quota);
+});
+
+// POST /api/drive/config - Configure Google Drive Webhook URL (encrypted at rest)
+app.post("/api/drive/config", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const rawUrl = String(body.webhookUrl || body.url || "").trim();
@@ -1661,13 +1812,14 @@ app.post("/api/drive/config", optionalAuth, async (c) => {
       return c.json({ error: "webhookUrl is required" }, 400);
     }
 
+    const encUrl = await encryptSecret(rawUrl, c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
     if (db) {
       await db.prepare("CREATE TABLE IF NOT EXISTS system_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
-      await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)").bind(rawUrl).run();
+      await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)").bind(encUrl).run();
     }
     if (c.env.KV_MEMORY) {
-      try { await c.env.KV_MEMORY.put("GOOGLE_DRIVE_VAULT_WEBHOOK_URL", rawUrl); } catch {}
+      try { await c.env.KV_MEMORY.put("GOOGLE_DRIVE_VAULT_WEBHOOK_URL", encUrl); } catch {}
     }
 
     setActiveDriveWebhookUrl(rawUrl);
@@ -1677,8 +1829,9 @@ app.post("/api/drive/config", optionalAuth, async (c) => {
     return c.json({
       success: true,
       linked: probe.connected,
+      encrypted: true,
       latencyMs: probe.latencyMs,
-      message: probe.connected ? "5TB Google Drive Vault connected successfully!" : "Saved URL, but test ping timed out.",
+      message: probe.connected ? "5TB Google Drive Vault connected & encrypted cleanly!" : "Saved URL (encrypted), but test ping failed.",
       error: probe.error,
     });
   } catch (err: any) {
@@ -1687,7 +1840,7 @@ app.post("/api/drive/config", optionalAuth, async (c) => {
 });
 
 // POST /api/drive/sync-all - Bulk mirror all projects & skills to Drive Vault
-app.post("/api/drive/sync-all", optionalAuth, async (c) => {
+app.post("/api/drive/sync-all", requireAuth, async (c) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (!db) return c.json({ error: "Database not connected" }, 500);
 
@@ -1742,18 +1895,203 @@ app.post("/api/drive/sync-all", optionalAuth, async (c) => {
 });
 
 // GET /api/drive/template - Download Google Apps Script code for 5TB Google Drive setup
-app.get("/api/drive/template", optionalAuth, (c) => {
+app.get("/api/drive/template", requireAuth, (c) => {
   return c.text(GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE, 200, {
     "Content-Type": "text/plain; charset=utf-8",
   });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 5. TERMINAL EXECUTION, LOCAL DISK PROXY & INTERACTIVE CLOUD DEPLOYMENT
+// 4B. DUAL-ACCOUNT GOOGLE OAUTH, GMAIL ENGINE, LIVE BROWSER & ENCRYPTED VAULT
+// ═════════════════════════════════════════════════════════════════════════════
+
+// GET /api/google/accounts - Isolated Account A (Gmail) & Account B (5TB Drive Vault) status
+app.get("/api/google/accounts", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const [gmail, drive, quota] = await Promise.all([
+    getGoogleSlotStatus(db, "gmail_primary"),
+    getGoogleSlotStatus(db, "drive_5tb_vault"),
+    getDriveVaultQuota(db, c.env),
+  ]);
+  return c.json({ gmail, drive, quota, encrypted: true });
+});
+
+// POST /api/google/oauth/connect - Save or exchange OAuth code STRICTLY for requested slot
+app.post("/api/google/oauth/connect", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const slot = assertValidGoogleSlot(String(body.slot || ""));
+
+    let accessToken = String(body.accessToken || "").trim();
+    let refreshToken = String(body.refreshToken || "").trim();
+    let scopes = String(body.scopes || "").trim();
+    let expiresInSeconds = Number(body.expiresIn || 3600);
+
+    if (!accessToken && body.code && body.clientId && body.redirectUri) {
+      const exchanged = await exchangeGoogleCodeForTokens({
+        code: String(body.code),
+        clientId: String(body.clientId),
+        clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+        redirectUri: String(body.redirectUri),
+        codeVerifier: body.codeVerifier ? String(body.codeVerifier) : undefined,
+      });
+      accessToken = exchanged.accessToken;
+      refreshToken = exchanged.refreshToken || refreshToken;
+      scopes = exchanged.scope || scopes;
+      expiresInSeconds = exchanged.expiresIn;
+    }
+
+    if (!accessToken && !refreshToken) {
+      return c.json({ error: "Provide an OAuth accessToken, refreshToken, or authorization code." }, 400);
+    }
+
+    const status = await saveGoogleOAuthSlot(db, c.env, {
+      slot,
+      accessToken,
+      refreshToken,
+      clientId: body.clientId ? String(body.clientId) : undefined,
+      clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+      scopes,
+      expiresInSeconds,
+    });
+
+    return c.json({ success: true, account: status });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Google OAuth slot connection failed" }, 400);
+  }
+});
+
+// POST /api/google/oauth/disconnect - Disconnect ONLY the specified slot
+app.post("/api/google/oauth/disconnect", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const slot = assertValidGoogleSlot(String(body.slot || ""));
+    await disconnectGoogleSlot(db, slot);
+    return c.json({ success: true, slot, disconnected: true });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Invalid slot" }, 400);
+  }
+});
+
+// Gmail Routes (Strictly bound to 'gmail_primary')
+app.get("/api/gmail/messages", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const query = c.req.query("q") || "in:inbox";
+    const maxResults = parseInt(c.req.query("maxResults") || "10", 10);
+    const res = await gmailSearchEmails(db, c.env, { query, maxResults });
+    return c.json({ success: true, ...res });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Gmail search failed" }, 400);
+  }
+});
+
+app.get("/api/gmail/threads/:id", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const res = await gmailReadThread(db, c.env, { threadId: c.req.param("id") });
+    return c.json({ success: true, ...res });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Gmail thread read failed" }, 400);
+  }
+});
+
+app.post("/api/gmail/drafts", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const res = await gmailCreateDraft(db, c.env, body);
+    return c.json(res);
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Gmail draft failed" }, 400);
+  }
+});
+
+app.post("/api/gmail/send", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const res = await gmailSendEmail(db, c.env, body);
+    return c.json(res);
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Gmail send failed" }, 400);
+  }
+});
+
+app.post("/api/gmail/reply", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const res = await gmailReplyThread(db, c.env, body);
+    return c.json(res);
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Gmail reply failed" }, 400);
+  }
+});
+
+// Encrypted Vault Notes Routes (AES-256-GCM encrypted at rest in D1 notes)
+app.get("/api/vault/notes", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ notes: [] });
+  await ensureDatabaseSchema(db);
+  const res: any = await db.prepare("SELECT id, title, content, tags, is_encrypted, created_at, updated_at FROM notes ORDER BY updated_at DESC LIMIT 50").all().catch(() => ({ results: [] }));
+  const notes = await Promise.all(
+    (res?.results || []).map(async (row: any) => {
+      const dec = await decryptSecretOrLegacyPlaintext(row.content, c.env).catch(() => ({ value: "[Decryption key mismatch]", needsMigration: false }));
+      return {
+        id: row.id,
+        title: row.title,
+        content: dec.value,
+        tags: row.tags || "",
+        encrypted: isEncryptedPayload(row.content) || Boolean(row.is_encrypted),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      };
+    })
+  );
+  return c.json({ notes, encrypted: true });
+});
+
+app.post("/api/vault/notes", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+  const body = await c.req.json().catch(() => ({}));
+  const title = String(body.title || "Encrypted Note").trim();
+  const plaintext = String(body.content || "");
+  if (!plaintext.trim()) return c.json({ error: "Content is required" }, 400);
+  const id = String(body.id || `note_${crypto.randomUUID()}`);
+  const encContent = await encryptSecret(plaintext, c.env);
+  await db
+    .prepare("INSERT OR REPLACE INTO notes (id, title, content, tags, is_encrypted, updated_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)")
+    .bind(id, title, encContent, String(body.tags || ""))
+    .run();
+  return c.json({ success: true, note: { id, title, tags: body.tags || "", encrypted: true } });
+});
+
+app.delete("/api/vault/notes/:id", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await db.prepare("DELETE FROM notes WHERE id = ?").bind(c.req.param("id")).run();
+  return c.json({ success: true });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 5. TERMINAL EXECUTION, BROWSER AGENT PROXY & INTERACTIVE CLOUD DEPLOYMENT
 // ═════════════════════════════════════════════════════════════════════════════
 
 // Helper: Proxy safely to Brain 2 laptop tunnel, intercepting HTTP 530/502/503 stale tunnels cleanly
-async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
+async function proxyToBrain2Engine(env: any, path: string, payload?: unknown, method: "GET" | "POST" = "POST") {
   const { engineUrl } = await resolveDynamicBrainUrls(env);
   const cleanEngine = (engineUrl || "").replace(/\/+$/, "");
 
@@ -1775,9 +2113,9 @@ async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
     const ctrl = new AbortController();
     const tid = setTimeout(() => ctrl.abort(), 30000);
     const res = await fetch(`${cleanEngine}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/4.5" },
-      body: JSON.stringify(payload),
+      method,
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/5.0" },
+      body: method === "POST" ? JSON.stringify(payload || {}) : undefined,
       signal: ctrl.signal,
     });
     clearTimeout(tid);
@@ -1815,22 +2153,49 @@ async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
   }
 }
 
+// Live Chrome Browser Proxy Routes (/api/browser/* — strictly zero 127.0.0.1 in frontend)
+app.post("/api/browser/navigate", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/navigate", body, "POST");
+  if (data?.offline && body.url) {
+    const fb = await executeToolCall({ tool: "browser_open_and_inspect", args: { url: String(body.url) } }, c.env, c.env.DB, "Edge Fallback");
+    return c.json(fb.output || data, 200);
+  }
+  return c.json(data, 200);
+});
+
+app.post("/api/browser/act", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/act", body, "POST");
+  return c.json(data, 200);
+});
+
+app.get("/api/browser/state", requireAuth, async (c) => {
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/state", undefined, "GET");
+  return c.json(data, 200);
+});
+
+app.post("/api/browser/close", requireAuth, async (c) => {
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/close", {}, "POST");
+  return c.json(data, 200);
+});
+
 // POST /api/local/write-project - Proxy project write requests to laptop Brain 2 engine via dynamic tunnel
-app.post("/api/local/write-project", optionalAuth, async (c) => {
+app.post("/api/local/write-project", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { data } = await proxyToBrain2Engine(c.env, "/api/local/write-project", body);
   return c.json(data, 200);
 });
 
 // POST /api/local/exec-shell - Proxy shell execution requests to laptop Brain 2 engine via dynamic tunnel
-app.post("/api/local/exec-shell", optionalAuth, async (c) => {
+app.post("/api/local/exec-shell", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { data } = await proxyToBrain2Engine(c.env, "/api/local/exec-shell", body);
   return c.json(data, 200);
 });
 
 // POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
-app.post("/api/terminal/execute", optionalAuth, async (c) => {
+app.post("/api/terminal/execute", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const command = String(body.command || "").trim();
   const projectName = String(body.projectName || "").trim();
@@ -1848,37 +2213,42 @@ app.post("/api/terminal/execute", optionalAuth, async (c) => {
   return c.json(data, 200);
 });
 
-// GET /api/integrations/secrets - Check configured GitHub/Cloudflare/Google Drive credentials
-app.get("/api/integrations/secrets", optionalAuth, async (c) => {
+// GET /api/integrations/secrets & /api/settings - Masked non-secret integration indicators ONLY (never raw keys)
+const handleGetMaskedSecrets = async (c: any) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   await ensureDatabaseSchema(db);
-  const secrets = await getStoredDeploySecrets(db);
-  return c.json({
-    hasGithubToken: Boolean(secrets.githubToken),
-    hasCfToken: Boolean(secrets.cfApiToken),
-    cfAccountId: secrets.cfAccountId || "",
-    driveClientId: secrets.driveClientId || "",
-    hasDriveToken: Boolean(secrets.driveAccessToken),
-  });
-});
+  const masked = await getMaskedDeploySecrets(db, c.env);
+  return c.json(masked);
+};
+app.get("/api/integrations/secrets", requireAuth, handleGetMaskedSecrets);
+app.get("/api/settings", requireAuth, handleGetMaskedSecrets);
 
-// POST /api/integrations/secrets - Persist GitHub PAT, Cloudflare API Token/Account ID, Drive OAuth credentials
-app.post("/api/integrations/secrets", optionalAuth, async (c) => {
+// POST /api/integrations/secrets & /api/settings - Save credentials encrypted with AES-256-GCM
+const handleSaveEncryptedSecrets = async (c: any) => {
   const db = c.env.DB || (c.env as any).STEVE_DB;
   await ensureDatabaseSchema(db);
   const body = await c.req.json().catch(() => ({}));
-  await saveDeploySecrets(db, {
-    githubToken: body.githubToken,
-    cfApiToken: body.cfApiToken,
-    cfAccountId: body.cfAccountId,
-    driveClientId: body.driveClientId,
-    driveAccessToken: body.driveAccessToken,
-  });
-  return c.json({ success: true });
-});
+  await saveDeploySecrets(
+    db,
+    {
+      githubToken: body.githubToken,
+      cfApiToken: body.cfApiToken,
+      cfAccountId: body.cfAccountId,
+      telegramBotToken: body.telegramBotToken,
+      gmailRequireConfirm: body.gmailRequireConfirm,
+      driveClientId: body.driveClientId,
+      driveAccessToken: body.driveAccessToken,
+    },
+    c.env
+  );
+  const masked = await getMaskedDeploySecrets(db, c.env);
+  return c.json({ success: true, ...masked });
+};
+app.post("/api/integrations/secrets", requireAuth, handleSaveEncryptedSecrets);
+app.post("/api/settings", requireAuth, handleSaveEncryptedSecrets);
 
 // POST /api/deploy/github - Autonomous GitHub REST & Git Data API Multi-File Auto-Commit/Push
-app.post("/api/deploy/github", optionalAuth, async (c) => {
+app.post("/api/deploy/github", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const db = c.env.DB || (c.env as any).STEVE_DB;
@@ -1921,7 +2291,7 @@ app.post("/api/deploy/github", optionalAuth, async (c) => {
 });
 
 // POST /api/deploy/cloudflare - Direct Cloudflare Pages & Workers API Deployment
-app.post("/api/deploy/cloudflare", optionalAuth, async (c) => {
+app.post("/api/deploy/cloudflare", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const db = c.env.DB || (c.env as any).STEVE_DB;
@@ -1964,7 +2334,7 @@ app.post("/api/deploy/cloudflare", optionalAuth, async (c) => {
 });
 
 // POST /api/deploy/firebase - Inject Firebase Credentials into Project
-app.post("/api/deploy/firebase", optionalAuth, async (c) => {
+app.post("/api/deploy/firebase", requireAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const projectId = String(body.projectId || "").trim();
@@ -2221,14 +2591,21 @@ app.post("/api/telegram/webhook", async (c) => {
   }
 
   try {
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    let botToken = c.env.TELEGRAM_BOT_TOKEN || "";
+    if (!botToken && db) {
+      const stored = await getStoredDeploySecrets(db, c.env);
+      botToken = stored.telegramBotToken || "";
+    }
+    const brainUrls = await resolveDynamicBrainUrls(c.env);
     const update = (await c.req.json()) as TelegramUpdate;
     return await handleTelegramWebhook(update, {
       ...c.env,
-      TELEGRAM_BOT_TOKEN: c.env.TELEGRAM_BOT_TOKEN,
+      TELEGRAM_BOT_TOKEN: botToken,
       TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
-      ENGINE_API_URL: c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
-      COLAB_QWYTHOS_API_URL: c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
-      DB: c.env.DB || (c.env as any).STEVE_DB,
+      ENGINE_API_URL: brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      DB: db,
       AI: c.env.AI,
     });
   } catch (e: unknown) {
@@ -2956,7 +3333,9 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
 app.post("/api/telegram/setup", requireAuth, async (c) => {
   try {
     const body = await c.req.json();
-    const botToken = body.botToken?.trim() || c.env.TELEGRAM_BOT_TOKEN;
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    const stored = db ? await getStoredDeploySecrets(db, c.env) : ({} as { telegramBotToken?: string });
+    const botToken = body.botToken?.trim() || c.env.TELEGRAM_BOT_TOKEN || stored.telegramBotToken || "";
     const webhookUrl = body.webhookUrl?.trim();
     const secretToken = body.secretToken?.trim() || c.env.TELEGRAM_SECRET_TOKEN;
 
@@ -2968,6 +3347,9 @@ app.post("/api/telegram/setup", requireAuth, async (c) => {
     }
 
     const setupResult = await setTelegramWebhook(botToken, webhookUrl, secretToken);
+    if (body.botToken?.trim() && db) {
+      await saveDeploySecrets(db, { telegramBotToken: botToken }, c.env);
+    }
 
     return c.json({
       success: setupResult.success,
@@ -2982,12 +3364,16 @@ app.post("/api/telegram/setup", requireAuth, async (c) => {
 
 app.get("/api/telegram/status", requireAuth, async (c) => {
   const queryToken = c.req.query("botToken");
-  const botToken = queryToken?.trim() || c.env.TELEGRAM_BOT_TOKEN;
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  const stored = !queryToken?.trim() && !c.env.TELEGRAM_BOT_TOKEN && db
+    ? await getStoredDeploySecrets(db, c.env)
+    : ({} as { telegramBotToken?: string });
+  const botToken = queryToken?.trim() || c.env.TELEGRAM_BOT_TOKEN || stored.telegramBotToken || "";
 
   if (!botToken) {
     return c.json({
       configured: false,
-      message: "No Telegram Bot Token configured yet in environment or request.",
+      message: "No Telegram Bot Token configured yet in environment or vault.",
     });
   }
 

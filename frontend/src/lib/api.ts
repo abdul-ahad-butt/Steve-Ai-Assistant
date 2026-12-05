@@ -90,12 +90,12 @@ export interface SteveSkillItem {
   id: string;
   name: string;
   slug: string;
-  category: "engineering" | "security" | "mobile_3d" | "automation" | "business" | "custom";
+  category: "engineering" | "security" | "mobile_3d" | "automation" | "business" | "browser" | "custom";
   description: string;
   promptPayload: string;
   isEnabled: boolean;
   isBuiltin: boolean;
-  source?: "core" | "self" | "mentor" | "custom";
+  source?: "core" | "self" | "self_brain" | "mentor" | "custom";
   tags: string[];
 }
 
@@ -1475,7 +1475,11 @@ export const api = {
   },
 
   async getDriveTemplate(): Promise<string> {
-    const res = await fetch("/api/drive/template");
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetchWithRetry("/api/drive/template", { method: "GET", headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.text();
   },
 
@@ -1532,23 +1536,19 @@ export const api = {
     return (await res.json()) as GitHubDeployResponse;
   },
 
-  async getIntegrationSecrets(): Promise<{
-    hasGithubToken: boolean;
-    hasCfToken: boolean;
-    cfAccountId: string;
-    driveClientId: string;
-    hasDriveToken: boolean;
-  }> {
-    return this.request("/api/integrations/secrets", { method: "GET" });
+  async getIntegrationSecrets(): Promise<IntegrationSecretsResponse> {
+    return this.request<IntegrationSecretsResponse>("/api/integrations/secrets", { method: "GET" });
   },
 
   async saveIntegrationSecrets(secrets: {
     githubToken?: string;
     cfApiToken?: string;
     cfAccountId?: string;
+    telegramBotToken?: string;
+    gmailRequireConfirm?: boolean;
     driveClientId?: string;
     driveAccessToken?: string;
-  }): Promise<{ success: boolean }> {
+  }): Promise<{ success: boolean } & IntegrationSecretsResponse> {
     return this.request("/api/integrations/secrets", {
       method: "POST",
       body: JSON.stringify(secrets),
@@ -1561,7 +1561,288 @@ export const api = {
       body: JSON.stringify({ projectId, firebaseConfig }),
     });
   },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 6. DUAL-ACCOUNT GOOGLE OAUTH (GMAIL ACCOUNT A vs 5TB DRIVE VAULT B)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async getGoogleAccounts(): Promise<GoogleAccountsResponse> {
+    return this.request<GoogleAccountsResponse>("/api/google/accounts", { method: "GET" });
+  },
+
+  async connectGoogleOAuthSlot(params: {
+    slot: "gmail_primary" | "drive_5tb_vault";
+    accessToken?: string;
+    refreshToken?: string;
+    code?: string;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+    codeVerifier?: string;
+    scopes?: string;
+    expiresIn?: number;
+  }): Promise<{ success: boolean; account?: GoogleSlotPublicStatus; error?: string }> {
+    return this.request("/api/google/oauth/connect", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async disconnectGoogleOAuthSlot(
+    slot: "gmail_primary" | "drive_5tb_vault"
+  ): Promise<{ success: boolean; slot: string; disconnected: boolean }> {
+    return this.request("/api/google/oauth/disconnect", {
+      method: "POST",
+      body: JSON.stringify({ slot }),
+    });
+  },
+
+  async getDriveQuota(): Promise<DriveQuotaResponse> {
+    return this.request<DriveQuotaResponse>("/api/drive/quota", { method: "GET" });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 7. GMAIL AUTONOMOUS REST ENGINE (Account A: gmail_primary)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async searchGmailMessages(
+    query = "in:inbox",
+    maxResults = 10
+  ): Promise<{ success: boolean; accountEmail?: string; messages: GmailMessageSummary[]; error?: string }> {
+    const params = new URLSearchParams({ q: query, maxResults: String(maxResults) });
+    return this.request(`/api/gmail/messages?${params.toString()}`, { method: "GET" });
+  },
+
+  async readGmailThread(threadId: string): Promise<GmailThreadResponse> {
+    return this.request(`/api/gmail/threads/${encodeURIComponent(threadId)}`, { method: "GET" });
+  },
+
+  async createGmailDraft(params: {
+    to: string;
+    subject: string;
+    body: string;
+    threadId?: string;
+  }): Promise<{ success: boolean; draftId?: string; messageId?: string; accountEmail?: string; error?: string }> {
+    return this.request("/api/gmail/drafts", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async sendGmail(params: {
+    to: string;
+    subject: string;
+    body: string;
+    threadId?: string;
+    confirmed?: boolean;
+  }): Promise<{ success: boolean; needsConfirmation?: boolean; message?: string; id?: string; threadId?: string; error?: string }> {
+    return this.request("/api/gmail/send", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async replyGmailThread(params: {
+    threadId: string;
+    body: string;
+    confirmed?: boolean;
+  }): Promise<{ success: boolean; needsConfirmation?: boolean; id?: string; threadId?: string; error?: string }> {
+    return this.request("/api/gmail/reply", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 8. SELF-EVOLVING SKILLS, ENCRYPTED VAULT NOTES & LIVE CHROME BROWSER
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async selfEvolveSkill(topic: string): Promise<{
+    success: boolean;
+    skill?: SteveSkillItem;
+    brainUsed?: string;
+    error?: string;
+  }> {
+    return this.request("/api/skills/self-evolve", {
+      method: "POST",
+      body: JSON.stringify({ topic }),
+    });
+  },
+
+  async browserNavigate(params: {
+    url: string;
+    waitUntil?: "load" | "domcontentloaded" | "networkidle";
+    fullPage?: boolean;
+    viewport?: { width: number; height: number };
+  }): Promise<BrowserSnapshotState> {
+    return this.request<BrowserSnapshotState>("/api/browser/navigate", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async browserAct(params: {
+    action: "click" | "type" | "fill" | "select" | "scroll" | "press" | "eval" | "extract" | "snapshot" | "wait";
+    selector?: string;
+    text?: string;
+    key?: string;
+    value?: string;
+    script?: string;
+    deltaY?: number;
+    waitMs?: number;
+  }): Promise<BrowserSnapshotState> {
+    return this.request<BrowserSnapshotState>("/api/browser/act", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async browserState(): Promise<BrowserSnapshotState> {
+    return this.request<BrowserSnapshotState>("/api/browser/state", { method: "GET" });
+  },
+
+  async browserClose(): Promise<{ success: boolean }> {
+    return this.request("/api/browser/close", { method: "POST", body: JSON.stringify({}) });
+  },
+
+  async getVaultNotes(): Promise<{ notes: VaultNoteItem[]; encrypted: boolean }> {
+    return this.request("/api/vault/notes", { method: "GET" });
+  },
+
+  async saveVaultNote(note: {
+    id?: string;
+    title: string;
+    content: string;
+    tags?: string;
+  }): Promise<{ success: boolean; note?: VaultNoteItem }> {
+    return this.request("/api/vault/notes", {
+      method: "POST",
+      body: JSON.stringify(note),
+    });
+  },
+
+  async deleteVaultNote(id: string): Promise<{ success: boolean }> {
+    return this.request(`/api/vault/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
 };
+
+export interface GoogleSlotPublicStatus {
+  slot: "gmail_primary" | "drive_5tb_vault";
+  connected: boolean;
+  email: string;
+  displayName: string;
+  scopes: string;
+  clientId: string;
+  hasRefreshToken: boolean;
+  encrypted: boolean;
+  expiresAt: number;
+  storageUsedBytes: number;
+  storageLimitBytes: number;
+  updatedAt: number;
+}
+
+export interface DriveQuotaResponse {
+  connected: boolean;
+  mode: "google_oauth_api" | "apps_script_vault" | "offline";
+  email: string;
+  displayName: string;
+  usageBytes: number;
+  limitBytes: number;
+  usageFormatted: string;
+  limitFormatted: string;
+  percentUsed: number;
+  error?: string;
+}
+
+export interface GoogleAccountsResponse {
+  gmail: GoogleSlotPublicStatus;
+  drive: GoogleSlotPublicStatus;
+  quota: DriveQuotaResponse;
+  encrypted: boolean;
+}
+
+export interface IntegrationSecretsResponse {
+  hasGithubToken: boolean;
+  githubMasked?: string;
+  hasCfToken: boolean;
+  cfTokenMasked?: string;
+  cfAccountId: string;
+  hasTelegramToken?: boolean;
+  telegramMasked?: string;
+  gmailRequireConfirm?: boolean;
+  encrypted?: boolean;
+  driveClientId: string;
+  hasDriveToken: boolean;
+  gmailAccount?: GoogleSlotPublicStatus;
+  driveAccount?: GoogleSlotPublicStatus;
+}
+
+export interface GmailMessageSummary {
+  id: string;
+  threadId: string;
+  subject: string;
+  from: string;
+  to: string;
+  date: string;
+  snippet: string;
+}
+
+export interface GmailThreadResponse {
+  success: boolean;
+  accountEmail?: string;
+  threadId: string;
+  subject?: string;
+  messages: Array<{
+    id: string;
+    from: string;
+    to: string;
+    date: string;
+    subject: string;
+    body: string;
+  }>;
+  error?: string;
+}
+
+export interface BrowserSnapshotState {
+  success?: boolean;
+  active?: boolean;
+  url?: string;
+  title?: string;
+  driver?: string;
+  viewport?: { width: number; height: number };
+  domSummary?: string;
+  interactiveElements?: Array<{
+    tag: string;
+    selector: string;
+    text?: string;
+    placeholder?: string;
+    type?: string;
+  }>;
+  consoleLogs?: Array<{ type: string; text: string }>;
+  screenshotBase64?: string;
+  consoleErrors?: string[];
+  consoleWarnings?: string[];
+  networkFailures?: string[];
+  failedRequests?: string[];
+  textExcerpt?: string;
+  htmlSnippet?: string;
+  mode?: string;
+  offline?: boolean;
+  fallback?: boolean;
+  error?: string;
+  latencyMs?: number;
+  updatedAt?: number;
+}
+
+export interface VaultNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  tags: string;
+  encrypted: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export interface ChatSessionItem {
   id: string;

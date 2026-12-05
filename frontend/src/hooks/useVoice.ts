@@ -618,7 +618,7 @@ export async function speakAsSteve(
         const duration = Math.max(0.5, audioEl.duration || cleanText.length * 0.065);
         const charIdx = Math.min(cleanText.length - 1, Math.floor((t / duration) * cleanText.length));
         const ch = (cleanText[charIdx] || "a").toLowerCase();
-        const isPause = /[\s.,!?;:\-]/.test(ch);
+        const isPause = /[\s.,!?;:-]/.test(ch);
         const isOpenVowel = /[aouآا]/.test(ch);
         const isWideVowel = /[eiیے]/.test(ch);
         const syllablePulse = 0.55 + 0.45 * Math.sin(t * 26) * Math.cos(t * 13);
@@ -785,15 +785,19 @@ export function useVoice(
     }
     return "auto";
   });
-  const [hasSTTSupport, setHasSTTSupport] = useState(false);
-  const [hasTTSSupport, setHasTTSSupport] = useState(typeof window !== "undefined" && typeof Audio !== "undefined");
+  const [hasSTTSupport] = useState<boolean>(() =>
+    typeof window !== "undefined" &&
+    Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
+  );
+  const [hasTTSSupport] = useState<boolean>(() =>
+    typeof window !== "undefined" && (typeof Audio !== "undefined" || "speechSynthesis" in window)
+  );
   const [transcript, setTranscript] = useState("");
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      setHasTTSSupport(true);
       window.speechSynthesis.getVoices();
       window.speechSynthesis.onvoiceschanged = () => {
         window.speechSynthesis.getVoices();
@@ -823,7 +827,6 @@ export function useVoice(
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
       if (SpeechRecognition) {
-        setHasSTTSupport(true);
         const recognition = new SpeechRecognition() as SpeechRecognitionInstance;
         recognition.continuous = true;
         recognition.interimResults = true;

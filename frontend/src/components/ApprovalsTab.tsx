@@ -44,9 +44,31 @@ export const ApprovalsTab: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 10000);
-    return () => clearInterval(interval);
+    let active = true;
+    const syncWorkspace = () => {
+      Promise.all([
+        api.getWorkspaceApprovals(),
+        api.getWorkspaceAudit(50),
+        api.getWorkspaceFiles(".").catch(() => ({ success: true, items: [], relative_path: "." })),
+      ])
+        .then(([apprRes, auditRes, filesRes]) => {
+          if (!active) return;
+          if (apprRes.success) setApprovals(apprRes.approvals);
+          if (auditRes.success) setAuditLogs(auditRes.logs);
+          if (filesRes.success && filesRes.items) setFiles(filesRes.items);
+        })
+        .catch((e) => {
+          console.error("Failed to load workspace data:", e);
+        });
+    };
+
+    const kick = setTimeout(syncWorkspace, 0);
+    const interval = setInterval(syncWorkspace, 10000);
+    return () => {
+      active = false;
+      clearTimeout(kick);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleOpenModal = (appr: WorkspaceApprovalItem) => {

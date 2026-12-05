@@ -264,5 +264,22 @@ CREATE TABLE IF NOT EXISTS steve_custom_tools (
 );
 CREATE INDEX IF NOT EXISTS idx_steve_custom_tools_slug ON steve_custom_tools(slug);
 
+-- 20. Dual-Account Isolated Google OAuth Vault (gmail_primary vs drive_5tb_vault)
+CREATE TABLE IF NOT EXISTS google_oauth_accounts (
+  slot TEXT PRIMARY KEY,
+  email TEXT DEFAULT '',
+  display_name TEXT DEFAULT '',
+  scopes TEXT DEFAULT '',
+  client_id TEXT DEFAULT '',
+  client_secret_enc TEXT DEFAULT '',
+  access_token_enc TEXT NOT NULL DEFAULT '',
+  refresh_token_enc TEXT DEFAULT '',
+  expires_at INTEGER DEFAULT 0,
+  storage_used_bytes INTEGER DEFAULT 0,
+  storage_limit_bytes INTEGER DEFAULT 0,
+  updated_at INTEGER DEFAULT 0
+);
+
+
 
 

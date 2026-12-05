@@ -39,15 +39,23 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
   // Load existing endpoints on open
   useEffect(() => {
     if (!isOpen) return;
-    setSaveSuccess(null);
-    setSaveError(null);
-    setTestResult1(null);
-    setTestResult2(null);
+    let active = true;
 
-    api.getEngineConfig().then((cfg) => {
-      if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
-      if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
-    }).catch(() => {});
+    api.getEngineConfig()
+      .then((cfg) => {
+        if (!active) return;
+        setSaveSuccess(null);
+        setSaveError(null);
+        setTestResult1(null);
+        setTestResult2(null);
+        if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
+        if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;

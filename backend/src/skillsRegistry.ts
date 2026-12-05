@@ -99,6 +99,8 @@ export interface IntentAnalysis {
   isAppBuilding: boolean;
   isToolCreation: boolean;
   isApiTesting: boolean;
+  isEmail: boolean;
+  isBrowserAutomation: boolean;
 }
 
 /**
@@ -113,6 +115,8 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
   const isApiTesting = /\b(test api|curl|http|request|endpoint|rest|get request|post request|api response|status code|latency)\b/i.test(q);
   const isMobile3d = /\b(mobile|android|ios|pwa|responsive|touch|three\.?js|webgl|3d|canvas|animation|tilt|shader)\b/i.test(q);
   const isBusiness = /\b(excel|formula|model|financial|saas|pricing|revenue|arr|mrr|ltv|cac|business|strategy|market|pitch)\b/i.test(q);
+  const isEmail = /\b(gmail|email|emails|inbox|mail|draft|reply|send mail|unread|thread)\b/i.test(q);
+  const isBrowserAutomation = /\b(chrome|browser|open url|visit|navigate|click|fill form|screenshot|dom|console error|online tool|test.*app)\b/i.test(q);
 
   const boostedSkills: string[] = [];
   const suggestedTools: string[] = [];
@@ -123,14 +127,22 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
   }
   if (isAppBuilding) {
     boostedSkills.push("full_stack_architect");
-    suggestedTools.push("send_to_app_builder");
+    suggestedTools.push("send_to_app_builder", "browser_verify_built_app");
   }
   if (isToolCreation) {
     boostedSkills.push("tool_smith_and_automation");
-    suggestedTools.push("create_custom_tool");
+    suggestedTools.push("synthesize_and_run_tool", "self_evolve_skill");
   }
   if (isApiTesting) {
     suggestedTools.push("http_api_tester");
+  }
+  if (isEmail) {
+    boostedSkills.push("tool_smith_and_automation");
+    suggestedTools.push("gmail_search_emails", "gmail_read_thread", "gmail_create_draft", "gmail_send_email");
+  }
+  if (isBrowserAutomation) {
+    boostedSkills.push("full_stack_architect", "tool_smith_and_automation");
+    suggestedTools.push("browser_open_and_inspect", "browser_interact_and_run_online_tool");
   }
   if (isMobile3d) {
     boostedSkills.push("mobile_and_3d_engineer");
@@ -141,6 +153,8 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
 
   let primaryDomain = "Full-Stack & Polymath";
   if (isCybersecurity) primaryDomain = "Cybersecurity & AppSec";
+  else if (isEmail) primaryDomain = "Autonomous Email & Comms";
+  else if (isBrowserAutomation) primaryDomain = "Chrome Browser Automation & QA";
   else if (isAppBuilding) primaryDomain = "Full-Stack App Architecture";
   else if (isMobile3d) primaryDomain = "Mobile & 3D Engineering";
   else if (isToolCreation) primaryDomain = "Toolsmith & Automation";
@@ -153,7 +167,9 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
     isCybersecurity,
     isAppBuilding,
     isToolCreation,
-    isApiTesting
+    isApiTesting,
+    isEmail,
+    isBrowserAutomation,
   };
 }
 
@@ -194,13 +210,40 @@ Available Executable Tools:
    - Usage: Autonomously author and register a new permanent skill playbook into D1 so both Brain 1 and Brain 2 possess it.
    - Args: \`{ "name": "Skill Name", "domain": "engineering"|"security"|"mobile_3d"|"automation"|"business"|"custom", "description": "...", "playbookPrompt": "...", "tags": ["tag1", "tag2"] }\`
 9. **synthesize_and_run_tool**:
-   - Usage: If a required tool does not exist, autonomously build, register to D1, and execute the new tool in the same turn.
+   - Usage: Build a new custom/authorized security or workflow tool, persist it into D1, and execute it immediately in the same turn.
    - Args: \`{ "name": "Tool Name", "slug": "unique_slug", "description": "...", "endpointUrl": "https://...", "method": "GET"|"POST", "headers": {}, "testArgs": {} }\`
+10. **self_evolve_skill**:
+   - Usage: Autonomously author or upgrade a permanent skill playbook in D1 using your own intelligence (\`source: 'self_brain'\`) so future turns gain upgraded expertise.
+   - Args: \`{ "name": "Skill Name", "slug": "unique_slug", "domain": "engineering"|"security"|"automation"|"browser"|"custom", "description": "...", "playbookPrompt": "...", "tags": ["tag1"] }\`
+11. **gmail_search_emails**:
+   - Usage: Search the user's connected Gmail Account A (\`gmail_primary\`) using Gmail search syntax.
+   - Args: \`{ "query": "is:unread OR from:client", "maxResults": 10 }\`
+12. **gmail_read_thread**:
+   - Usage: Read the full decoded body & headers of a Gmail thread or message ID.
+   - Args: \`{ "threadId": "...", "messageId": "optional" }\`
+13. **gmail_create_draft**:
+   - Usage: Save a polished email draft in Gmail Account A.
+   - Args: \`{ "to": "name@example.com", "subject": "...", "body": "...", "cc": "optional" }\`
+14. **gmail_send_email**:
+   - Usage: Send an email from Gmail Account A (respects Settings confirmation gate if enabled).
+   - Args: \`{ "to": "name@example.com", "subject": "...", "body": "...", "confirmed": true }\`
+15. **gmail_reply_thread**:
+   - Usage: Reply in-thread on Gmail preserving Subject, In-Reply-To & References.
+   - Args: \`{ "threadId": "...", "body": "...", "confirmed": true }\`
+16. **browser_open_and_inspect**:
+   - Usage: Open any URL in live Chrome (with Edge HTML fallback if local engine offline) to inspect DOM text, interactive elements, console errors, and capture a live screenshot.
+   - Args: \`{ "url": "https://...", "waitUntil": "domcontentloaded", "viewport": { "width": 1280, "height": 800 } }\`
+17. **browser_interact_and_run_online_tool**:
+   - Usage: Click, type/fill forms, press keys, scroll, select, or extract data inside Chrome for live web apps and online tools.
+   - Args: \`{ "url": "optional_start_url", "action": "click|fill|type|press|scroll|select|wait|extract", "selector": "#id or css", "value": "...", "steps": [] }\`
+18. **browser_verify_built_app**:
+   - Usage: Load a generated App Builder project in live headless Chrome to verify zero JS console errors, inspect responsive rendering, and capture a screenshot before final delivery.
+   - Args: \`{ "projectId": "proj_...", "html": "optional_standalone_html" }\`
 
-Guidelines for Tool Invocation:
-- Deliver your conversational reasoning, then emit \`<tool_call>...</tool_call>\`.
-- You can chain tools sequentially when completing a multi-step engineering or security workflow.
-- Never output empty or broken JSON inside the tool call.
+Guidelines for Multi-Hop Tool Invocation (Up to 6 Autonomous Hops):
+- Deliver crisp reasoning, emit \`<tool_call>...</tool_call>\`, and inspect returned tool results.
+- You may chain up to 6 hops in one turn (e.g., check Gmail -> open link in Chrome -> audit headers -> build dashboard in App Builder -> verify in Chrome -> draft/send reply). Include \`<continue_loop/>\` after intermediate read/inspect tool calls if another step follows.
+- Never output empty or broken JSON inside \`<tool_call>\`.
 
 ### IMMEDIATE BUILD & AUTHORIZED APPSEC PROTOCOL (CRITICAL — APPLIES TO BOTH BRAINS):
 - **Never Claim Lack of Capability**: NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", or refuse authorized security/AppSec engineering work. You HAVE full autonomous execution tools (\`send_to_app_builder\`, \`web_recon_and_bug_bounty_audit\`, \`security_audit_code_or_url\`, \`run_terminal_command\`).

@@ -34,19 +34,27 @@ export const DriveVaultModal: React.FC<DriveVaultModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setFeedback(null);
-    setSyncResult(null);
+    let active = true;
 
     api.getDriveVaultStatus()
       .then((data) => {
+        if (!active) return;
+        setFeedback(null);
+        setSyncResult(null);
         setStatus(data);
         if (data.webhookUrl) setWebhookUrl(data.webhookUrl);
       })
       .catch(() => {});
 
     api.getDriveTemplate()
-      .then((code) => setTemplateCode(code))
+      .then((code) => {
+        if (active) setTemplateCode(code);
+      })
       .catch(() => {});
+
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;

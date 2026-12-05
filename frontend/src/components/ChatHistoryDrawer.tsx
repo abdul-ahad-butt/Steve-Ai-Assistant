@@ -45,11 +45,24 @@ export const ChatHistoryDrawer: React.FC<ChatHistoryDrawerProps> = ({
   }, []);
 
   useEffect(() => {
-    fetchSessions();
-    const handleRefresh = () => fetchSessions();
-    window.addEventListener("steve:sessions-updated", handleRefresh);
-    return () => window.removeEventListener("steve:sessions-updated", handleRefresh);
-  }, [fetchSessions]);
+    let active = true;
+    const syncSessions = () => {
+      api
+        .getChatSessions()
+        .then((res) => {
+          if (active) setSessions(res.sessions || []);
+        })
+        .catch(() => {});
+    };
+
+    const kick = setTimeout(syncSessions, 0);
+    window.addEventListener("steve:sessions-updated", syncSessions);
+    return () => {
+      active = false;
+      clearTimeout(kick);
+      window.removeEventListener("steve:sessions-updated", syncSessions);
+    };
+  }, []);
 
   const handleDelete = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();

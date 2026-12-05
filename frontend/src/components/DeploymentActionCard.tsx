@@ -34,20 +34,28 @@ export const DeploymentActionCard: React.FC<DeploymentActionCardProps> = ({
   onDeployed,
 }) => {
   const [activeTab, setActiveTab] = useState<"github" | "cloudflare" | "firebase">(initialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
   const [expanded, setExpanded] = useState(true);
 
-  useEffect(() => {
-    if (initialTab) setActiveTab(initialTab);
-  }, [initialTab]);
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
 
   // Saved secret state checks
   const [hasSavedGithub, setHasSavedGithub] = useState(false);
   const [hasSavedCf, setHasSavedCf] = useState(false);
 
   // GitHub Auto-Push State
+  const [prevProjectName, setPrevProjectName] = useState(projectName);
   const [repoName, setRepoName] = useState(projectName || "steve-generated-app");
   const [branch, setBranch] = useState("main");
   const [commitMessage, setCommitMessage] = useState(`feat: autonomous deploy (${projectName || "app"})`);
+  if (projectName !== prevProjectName) {
+    setPrevProjectName(projectName);
+    setRepoName(projectName || "steve-generated-app");
+    setCommitMessage(`feat: autonomous deploy (${projectName || "app"})`);
+  }
   const [githubToken, setGithubToken] = useState("");
   const [isPrivateRepo, setIsPrivateRepo] = useState(false);
   const [pushingGithub, setPushingGithub] = useState(false);
@@ -71,16 +79,16 @@ export const DeploymentActionCard: React.FC<DeploymentActionCardProps> = ({
   const [fbInjectSuccess, setFbInjectSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    setRepoName(projectName || "steve-generated-app");
-    setCommitMessage(`feat: autonomous deploy (${projectName || "app"})`);
-  }, [projectName]);
-
-  useEffect(() => {
+    let active = true;
     api.getIntegrationSecrets().then((sec) => {
+      if (!active) return;
       setHasSavedGithub(sec.hasGithubToken);
       setHasSavedCf(sec.hasCfToken);
-      if (sec.cfAccountId && !cfAccountId) setCfAccountId(sec.cfAccountId);
+      if (sec.cfAccountId) setCfAccountId((prev) => prev || sec.cfAccountId);
     }).catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handlePushToGitHub = async () => {

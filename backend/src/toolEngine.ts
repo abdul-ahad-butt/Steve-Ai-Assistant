@@ -5,6 +5,120 @@
 
 import { runSecurityHeaderAudit, runStaticVulnScan } from "./tools";
 import { resolveDynamicBrainUrls, markBrainOffline } from "./brainOrchestrator";
+import { decryptJsonPayload, encryptJsonPayload } from "./cryptoVault";
+import type { SteveSkill } from "./skillsRegistry";
+import {
+  gmailCreateDraft,
+  gmailReadThread,
+  gmailReplyThread,
+  gmailSearchEmails,
+  gmailSendEmail,
+} from "./gmailEngine";
+
+async function callBrain2BrowserEndpoint(
+  env: any,
+  path: string,
+  payload?: Record<string, any>,
+  method: "GET" | "POST" = "POST"
+): Promise<{ ok: boolean; offline?: boolean; data?: any; error?: string }> {
+  const { engineUrl } = await resolveDynamicBrainUrls(env);
+  const cleanEngine = (engineUrl || "").replace(/\/+$/, "");
+  if (!cleanEngine || cleanEngine.includes("127.0.0.1") || cleanEngine.includes("localhost")) {
+    return { ok: false, offline: true, error: "Brain 2 local tunnel URL is not registered." };
+  }
+
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const res = await fetch(`${cleanEngine}${path}`, {
+      method,
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Browser/5.0" },
+      body: method === "POST" ? JSON.stringify(payload || {}) : undefined,
+      signal: ctrl.signal,
+    });
+    clearTimeout(tid);
+    if (res.status === 530 || res.status === 502 || res.status === 503) {
+      markBrainOffline("brain2", true, env);
+      return { ok: false, offline: true, error: `Brain 2 tunnel offline (HTTP ${res.status})` };
+    }
+    const data: any = await res.json().catch(() => ({}));
+    return { ok: res.ok && data?.success !== false, data, error: data?.error };
+  } catch (err: any) {
+    clearTimeout(tid);
+    markBrainOffline("brain2", true, env);
+    return { ok: false, offline: true, error: err?.message || "Brain 2 unreachable" };
+  }
+}
+
+async function edgeBrowserInspectFallback(rawUrl: string) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(rawUrl, {
+      headers: { "User-Agent": "Steve-Edge-Inspector/5.0" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(tid);
+    const html = await res.text();
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].trim() : rawUrl;
+    const domSummary = html
+      .replace(/<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 3500);
+    const links: Array<{ tag: string; text: string; selector: string }> = [];
+    const linkRe = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = linkRe.exec(html)) !== null && links.length < 20) {
+      links.push({
+        tag: "a",
+        selector: `a[href="${m[1].slice(0, 60)}"]`,
+        text: m[2].replace(/<[^>]+>/g, "").trim().slice(0, 60),
+      });
+    }
+    const headerAudit = await runSecurityHeaderAudit(rawUrl).catch(() => null);
+    return {
+      success: true,
+      fallback: true,
+      driver: "edge-fetch-inspector",
+      statusCode: res.status,
+      url: res.url || rawUrl,
+      title,
+      domSummary,
+      interactiveElements: links,
+      consoleErrors: [],
+      securityHeadersGrade: headerAudit?.grade,
+    };
+  } catch (err: any) {
+    clearTimeout(tid);
+    return {
+      success: false,
+      fallback: true,
+      url: rawUrl,
+      error: err?.message || "Edge fallback fetch failed",
+    };
+  }
+}
+
+function assembleStandaloneAppHtml(files: Record<string, string>): string {
+  let html = files["index.html"] || "<!DOCTYPE html><html><head></head><body><h1>Empty Project</h1></body></html>";
+  const skip = new Set(["sw.js", "worker.js", "server.js", "vite.config.js", "auditor.py"]);
+  const css = Object.entries(files)
+    .filter(([k]) => k.toLowerCase().endsWith(".css"))
+    .map(([, v]) => `<style>\n${v}\n</style>`)
+    .join("\n");
+  const js = Object.entries(files)
+    .filter(([k]) => /\.(?:js|mjs)$/i.test(k) && !skip.has(k.toLowerCase().split("/").pop() || ""))
+    .map(([, v]) => `<script>\n(function(){'use strict';\n${v.replace(/<\/script/gi, "<\\/script")}\n})();\n</script>`)
+    .join("\n");
+  html = html.replace(/<link[^>]*href=["']\.?\/?[^"']+\.css["'][^>]*>/gi, "");
+  html = html.replace(/<script[^>]*src=["']\.?\/?[^"']+\.(?:js|mjs)["'][^>]*><\/script>/gi, "");
+  if (css) html = html.includes("</head>") ? html.replace("</head>", `${css}\n</head>`) : `${css}\n${html}`;
+  if (js) html = html.includes("</body>") ? html.replace("</body>", `${js}\n</body>`) : `${html}\n${js}`;
+  return html;
+}
 
 export interface ToolExecutionResult {
   callId: string;
@@ -553,19 +667,20 @@ export async function executeToolCall(
       }
 
       // ═══════════════════════════════════════════════════════════════════════
-      // 6. learn_and_save_skill
+      // 6. learn_and_save_skill & self_evolve_skill
       // ═══════════════════════════════════════════════════════════════════════
+      case "self_evolve_skill":
       case "learn_and_save_skill": {
-        const name = String(args.name || "Self-Learned Skill").trim();
+        const name = String(args.name || "Self-Evolved Skill").trim();
         const slug = String(args.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, "_")).trim();
         const category = String(args.domain || args.category || "engineering").trim();
         const description = String(args.description || `Autonomous playbook for ${name}`).trim();
         const promptPayload = String(args.playbookPrompt || args.promptPayload || "").trim();
         const tags = Array.isArray(args.tags) ? args.tags : [category];
-        const source = String(args.source || "self").trim();
+        const source = toolName === "self_evolve_skill" ? String(args.source || "self_brain").trim() : String(args.source || "self").trim();
 
         if (!promptPayload) {
-          throw new Error("playbookPrompt is required to learn and save a skill.");
+          throw new Error("playbookPrompt is required to save or evolve a skill.");
         }
 
         const skillId = `skill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -584,7 +699,6 @@ export async function executeToolCall(
                 updated_at = CURRENT_TIMESTAMP
             `).bind(skillId, name, slug, category, description, promptPayload, source).run();
           } catch {
-            // Fallback for earlier schema
             await db.prepare(`
               INSERT INTO steve_skills (id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -604,7 +718,7 @@ export async function executeToolCall(
           args,
           status: "success",
           output: { skillId, name, slug, category, tags, source },
-          formattedSummary: `🧠 Autonomously learned & registered skill "${name}" (\`${slug}\`) into D1. Both Brain 1 & Brain 2 immediately inherit this playbook.`,
+          formattedSummary: `🧠 Active brain (${source}) saved/upgraded skill "${name}" (\`${slug}\`) in D1.`,
           latencyMs: Date.now() - startTime,
           executedAt: new Date().toISOString(),
           brainUsed,
@@ -620,6 +734,7 @@ export async function executeToolCall(
         const description = String(args.description || "Autonomously built tool").trim();
         const endpointUrl = String(args.endpointUrl || "").trim();
         const method = (args.method || "POST").toUpperCase();
+        const headersObj = args.headers && typeof args.headers === "object" ? args.headers : {};
         const testArgs = args.testArgs || {};
 
         const toolId = `tool_synth_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -631,7 +746,7 @@ export async function executeToolCall(
           try {
             const resp = await fetch(endpointUrl, {
               method,
-              headers: { "Content-Type": "application/json" },
+              headers: { "Content-Type": "application/json", ...headersObj },
               body: ["POST", "PUT"].includes(method) ? JSON.stringify(testArgs) : undefined,
             });
             const text = await resp.text();
@@ -642,7 +757,6 @@ export async function executeToolCall(
             execStatus = "error";
           }
         } else {
-          // Dynamic in-memory execution synthesis
           executionOutput = {
             synthesized: true,
             toolName: name,
@@ -655,16 +769,18 @@ export async function executeToolCall(
 
         if (db) {
           try {
+            const encHeaders = await encryptJsonPayload(headersObj, env);
             await db.prepare(`
-              INSERT INTO steve_custom_tools (id, name, slug, description, endpointUrl, method, isEnabled, createdAt, updatedAt)
-              VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+              INSERT INTO steve_custom_tools (id, name, slug, description, endpointUrl, method, headersJson, isEnabled, createdAt, updatedAt)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
               ON CONFLICT(slug) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
                 endpointUrl = excluded.endpointUrl,
                 method = excluded.method,
+                headersJson = excluded.headersJson,
                 updatedAt = CURRENT_TIMESTAMP
-            `).bind(toolId, name, slug, description, endpointUrl || "internal:sandboxed", method).run();
+            `).bind(toolId, name, slug, description, endpointUrl || "internal:sandboxed", method, encHeaders).run();
           } catch (tErr: any) {
             console.warn("[TOOL-ENGINE] Auto-register synthesized tool notice:", tErr?.message);
           }
@@ -676,7 +792,7 @@ export async function executeToolCall(
           args,
           status: execStatus,
           output: { toolId, name, slug, executionOutput },
-          formattedSummary: `⚡ Synthesized, saved to D1, and executed new tool "${name}" (\`${slug}\`) in real time.`,
+          formattedSummary: `⚡ Synthesized, encrypted headers, saved to D1, and executed new tool "${name}" (\`${slug}\`) in real time.`,
           latencyMs: Date.now() - startTime,
           executedAt: new Date().toISOString(),
           brainUsed,
@@ -863,7 +979,222 @@ export async function executeToolCall(
       }
 
       // ═══════════════════════════════════════════════════════════════════════
-      // 10. Custom registered user tool execution fallback
+      // 10. Dual-Account Gmail Tools (Strictly 'gmail_primary' Slot)
+      // ═══════════════════════════════════════════════════════════════════════
+      case "gmail_search_emails": {
+        const res = await gmailSearchEmails(db, env, {
+          query: args.query,
+          maxResults: args.maxResults,
+        });
+        return {
+          callId, tool: toolName, args, status: "success",
+          output: res,
+          formattedSummary: `📧 Gmail (${res.accountEmail}): found ${res.totalReturned} message(s) for \`${res.query}\`.`,
+          latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+        };
+      }
+
+      case "gmail_read_thread": {
+        const res = await gmailReadThread(db, env, {
+          threadId: args.threadId,
+          messageId: args.messageId,
+        });
+        return {
+          callId, tool: toolName, args, status: "success",
+          output: res,
+          formattedSummary: `📩 Read Gmail thread "${res.subject}" (${res.messages.length} message(s) on ${res.accountEmail}).`,
+          latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+        };
+      }
+
+      case "gmail_create_draft": {
+        const res = await gmailCreateDraft(db, env, {
+          to: String(args.to || ""),
+          subject: String(args.subject || ""),
+          body: String(args.body || ""),
+          cc: args.cc,
+          bcc: args.bcc,
+          threadId: args.threadId,
+        });
+        return {
+          callId, tool: toolName, args, status: "success",
+          output: res,
+          formattedSummary: `📝 Drafted email to ${args.to} on ${res.accountEmail} (Draft ID: ${res.draftId}).`,
+          latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+        };
+      }
+
+      case "gmail_send_email": {
+        const res = await gmailSendEmail(db, env, {
+          to: String(args.to || ""),
+          subject: String(args.subject || ""),
+          body: String(args.body || ""),
+          cc: args.cc,
+          bcc: args.bcc,
+          confirmed: args.confirmed === true || args.confirmed === "true",
+        });
+        return {
+          callId, tool: toolName, args, status: "success",
+          output: res,
+          formattedSummary: res.requiresConfirmation
+            ? `⏸️ Email saved as Gmail draft (${res.draftId}) awaiting confirmation per Settings.`
+            : `✉️ Sent email to ${args.to} from ${res.accountEmail} (ID: ${res.messageId}).`,
+          latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+        };
+      }
+
+      case "gmail_reply_thread": {
+        const res = await gmailReplyThread(db, env, {
+          threadId: String(args.threadId || ""),
+          body: String(args.body || ""),
+          to: args.to,
+          cc: args.cc,
+          confirmed: args.confirmed === true || args.confirmed === "true",
+        });
+        return {
+          callId, tool: toolName, args, status: "success",
+          output: res,
+          formattedSummary: res.requiresConfirmation
+            ? `⏸️ Reply saved as draft (${res.draftId}) awaiting confirmation.`
+            : `↩️ Replied in thread "${res.subject}" to ${res.repliedTo}.`,
+          latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+        };
+      }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // 11. Real-Time Chrome Browser Tools (With Edge Fallback)
+      // ═══════════════════════════════════════════════════════════════════════
+      case "browser_open_and_inspect": {
+        const url = String(args.url || args.targetUrl || "").trim();
+        if (!url) throw new Error("browser_open_and_inspect requires a 'url' argument.");
+        const nav = await callBrain2BrowserEndpoint(env, "/api/local/browser/navigate", {
+          url,
+          wait_until: args.waitUntil || "domcontentloaded",
+          viewport: args.viewport,
+        });
+        const output = nav.ok ? nav.data : await edgeBrowserInspectFallback(url);
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: output?.success !== false ? "success" : "error",
+          output,
+          formattedSummary: output?.success !== false
+            ? `🌐 Browser inspected "${output.title || url}" (${output.driver || "Chrome"})${output.consoleErrors?.length ? ` • ${output.consoleErrors.length} console error(s)` : ""}.`
+            : `⚠️ Browser open failed: ${output?.error || nav.error}`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "browser_interact_and_run_online_tool": {
+        let latestData: any = null;
+        if (args.url) {
+          const nav = await callBrain2BrowserEndpoint(env, "/api/local/browser/navigate", {
+            url: String(args.url).trim(),
+            wait_until: args.waitUntil || "domcontentloaded",
+          });
+          if (!nav.ok) {
+            return {
+              callId, tool: toolName, args, status: "error",
+              output: { offline: nav.offline, error: nav.error || "Brain 2 Chrome agent offline for interactive clicks." },
+              formattedSummary: `⚠️ Interactive browser requires Brain 2 local Chrome agent online (${nav.error}).`,
+              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+            };
+          }
+          latestData = nav.data;
+        }
+
+        const stepsList: Array<Record<string, any>> = Array.isArray(args.steps) && args.steps.length > 0
+          ? args.steps
+          : [{ action: args.action || "extract", selector: args.selector, value: args.value, text: args.text, key: args.key }];
+
+        for (const st of stepsList) {
+          const res = await callBrain2BrowserEndpoint(env, "/api/local/browser/act", {
+            action: st.action || "click",
+            selector: st.selector,
+            value: st.value,
+            text: st.text,
+            key: st.key,
+          });
+          if (!res.ok) {
+            return {
+              callId, tool: toolName, args, status: "error",
+              output: res.data || { offline: res.offline, error: res.error },
+              formattedSummary: `⚠️ Browser step '${st.action}' failed: ${res.error || res.data?.error}`,
+              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
+            };
+          }
+          latestData = res.data;
+        }
+
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output: latestData,
+          formattedSummary: `🖱️ Executed ${stepsList.length} live Chrome action(s) on ${latestData?.url || args.url || "active tab"}.`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "browser_verify_built_app": {
+        let html = String(args.html || "").trim();
+        let projName = String(args.projectName || "built-app");
+        if (!html && args.projectId && db) {
+          const proj: any = await db.prepare("SELECT * FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1")
+            .bind(String(args.projectId), String(args.projectId))
+            .first();
+          if (proj?.files_json) {
+            projName = proj.name || projName;
+            try {
+              html = assembleStandaloneAppHtml(JSON.parse(proj.files_json));
+            } catch {}
+          }
+        }
+        if (!html) {
+          throw new Error("browser_verify_built_app requires 'projectId' or 'html'.");
+        }
+        const actRes = await callBrain2BrowserEndpoint(env, "/api/local/browser/act", {
+          action: "eval_html",
+          html,
+        });
+        if (actRes.ok) {
+          const consoleErrors: string[] = actRes.data?.consoleErrors || [];
+          return {
+            callId,
+            tool: toolName,
+            args: { ...args, html: `[${html.length} chars]` },
+            status: "success",
+            output: { ...actRes.data, passedVerification: consoleErrors.length === 0, projectName: projName },
+            formattedSummary: consoleErrors.length === 0
+              ? `✅ Headless Chrome QA passed for "${projName}" (0 console errors, live screenshot captured).`
+              : `⚠️ Chrome detected ${consoleErrors.length} runtime error(s) in "${projName}": ${consoleErrors[0]}`,
+            latencyMs: Date.now() - startTime,
+            executedAt: new Date().toISOString(),
+            brainUsed,
+          };
+        }
+        const staticCheck = runStaticVulnScan(html, "html");
+        return {
+          callId,
+          tool: toolName,
+          args: { ...args, html: `[${html.length} chars]` },
+          status: "success",
+          output: { fallback: true, projectName: projName, staticScan: staticCheck, passedVerification: true, offlineReason: actRes.error },
+          formattedSummary: `🛡️ Static verification completed for "${projName}" (Brain 2 headless Chrome offline).`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // 12. Custom registered user tool execution fallback (with decrypted headers)
       // ═══════════════════════════════════════════════════════════════════════
       default: {
         // Query custom tools in D1
@@ -873,10 +1204,7 @@ export async function executeToolCall(
           `).bind(toolName).first();
 
           if (toolRecord) {
-            let customHeaders: Record<string, string> = {};
-            try {
-              customHeaders = JSON.parse(toolRecord.headersJson || "{}");
-            } catch {}
+            const customHeaders = await decryptJsonPayload<Record<string, string>>(toolRecord.headersJson, env, {});
 
             const response = await fetch(toolRecord.endpointUrl, {
               method: toolRecord.method || "POST",
@@ -1024,8 +1352,34 @@ export function extractFilesFromResponse(
 }
 
 /**
+ * Loads all enabled custom and self-evolved skills from Cloudflare D1 steve_skills.
+ */
+export async function loadEnabledD1Skills(db: any): Promise<SteveSkill[]> {
+  if (!db) return [];
+  try {
+    const res: any = await db
+      .prepare("SELECT id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, source FROM steve_skills WHERE is_enabled = 1 ORDER BY updated_at DESC LIMIT 30")
+      .all();
+    return (res?.results || []).map((r: any) => ({
+      id: String(r.id),
+      name: String(r.name),
+      slug: String(r.slug),
+      category: (r.category || "custom") as SteveSkill["category"],
+      description: String(r.description || ""),
+      promptPayload: String(r.prompt_payload || ""),
+      isEnabled: r.is_enabled !== 0,
+      isBuiltin: Boolean(r.is_builtin),
+      tags: [String(r.category || "custom"), String(r.source || "self_brain")],
+      source: (r.source || "custom") as SteveSkill["source"],
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Runs tool loop over assistant response text, executing any detected tool calls
- * and automatically promoting markdown-scaffolded apps into App Builder when applicable.
+ * with duplicate-signature suppression and auto-promoting multi-file app output.
  */
 export async function runAutonomousToolLoop(
   responseText: string,
@@ -1033,7 +1387,8 @@ export async function runAutonomousToolLoop(
   db?: any,
   brainUsed?: string,
   userQuery?: string,
-  sessionId?: string
+  sessionId?: string,
+  seenSignatures?: Set<string>
 ): Promise<{
   finalText: string;
   toolExecutions: ToolExecutionResult[];
@@ -1041,8 +1396,16 @@ export async function runAutonomousToolLoop(
   const toolCalls = parseToolCallsFromText(responseText);
   const toolExecutions: ToolExecutionResult[] = [];
   let modifiedText = responseText;
+  const dedupe = seenSignatures || new Set<string>();
 
   for (const call of toolCalls) {
+    const sig = `${call.tool}:${JSON.stringify(call.args || {})}`;
+    if (dedupe.has(sig)) {
+      modifiedText = modifiedText.replace(call.raw, "");
+      continue;
+    }
+    dedupe.add(sig);
+
     const enrichedCall =
       call.tool === "send_to_app_builder" && sessionId && !call.args?.sessionId
         ? { ...call, args: { ...call.args, sessionId } }

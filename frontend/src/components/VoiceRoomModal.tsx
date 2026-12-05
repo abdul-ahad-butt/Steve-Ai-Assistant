@@ -207,18 +207,27 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-  }, []);
+  }, [disableCamera]);
+
+  const handleEndCall = useCallback(() => {
+    terminateAllVoiceAndMedia();
+    onClose();
+  }, [terminateAllVoiceAndMedia, onClose]);
 
   // Synchronize open state and teardown on unmount / modal close
   useEffect(() => {
+    let cleanupTimer: ReturnType<typeof setTimeout> | null = null;
     if (isOpen) {
       isOpenRef.current = true;
       isCallActiveRef.current = true;
       shouldRestartRecognitionRef.current = true;
     } else {
-      terminateAllVoiceAndMedia();
+      cleanupTimer = setTimeout(() => {
+        terminateAllVoiceAndMedia();
+      }, 0);
     }
     return () => {
+      if (cleanupTimer) clearTimeout(cleanupTimer);
       terminateAllVoiceAndMedia();
     };
   }, [isOpen, terminateAllVoiceAndMedia]);
@@ -757,7 +766,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen]);
+  }, [isOpen, handleEndCall]);
 
   const handleMicClick = () => {
     if (callStatus === "speaking" || callStatus === "thinking") return;
@@ -803,11 +812,6 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         recognitionRef.current.start();
       } catch {}
     }
-  };
-
-  const handleEndCall = () => {
-    terminateAllVoiceAndMedia();
-    onClose();
   };
 
   if (!isOpen) return null;
@@ -1049,7 +1053,7 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
               )}
             </div>
 
-            {cameraPermissionError && !isCameraActive && !cameraStreamRef.current?.active && (
+            {cameraPermissionError && !isCameraActive && (
               <p className="text-[10px] text-rose-400 font-mono mt-1 max-w-[220px] text-center">
                 {cameraPermissionError}
               </p>
