@@ -391,6 +391,23 @@ def _launch_cloudflared_with_drain(cf_bin: str, cf_cmd: list[str], creationflags
     return proc, found_url["value"]
 
 
+def _wait_for_tunnel_warmup(tunnel_url: str, max_wait: float = 16.0) -> None:
+    """Waits briefly for cloudflared readyConnections>=1 and external DNS propagation before registration."""
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        ready_ok = False
+        try:
+            req = urllib.request.Request("http://127.0.0.1:20242/ready", headers={"User-Agent": "Steve-AutoWake"})
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                ready_ok = int(data.get("readyConnections", 0)) >= 1
+        except Exception:
+            ready_ok = False
+        if ready_ok and _is_external_tunnel_reachable(tunnel_url, timeout=3.0):
+            return
+        time.sleep(1.2)
+
+
 def _persist_tunnel_info(tunnel_url: str) -> None:
     with open(INFO_FILE, "w", encoding="utf-8") as f:
         json.dump({
@@ -461,8 +478,9 @@ def run_wake_loop():
 
     if tunnel_url:
         last_registered_url = tunnel_url
-        logger.info(f"Tunnel Established! Active public URL: {tunnel_url}")
+        logger.info(f"Tunnel Established! Waiting briefly for edge warmup: {tunnel_url}")
         _persist_tunnel_info(tunnel_url)
+        _wait_for_tunnel_warmup(tunnel_url)
         if is_local_engine_healthy():
             register_tunnel_with_edge(tunnel_url)
     else:
@@ -515,6 +533,7 @@ def run_wake_loop():
                     last_registered_url = new_url
                     logger.info(f"New tunnel URL established: {tunnel_url}")
                     _persist_tunnel_info(tunnel_url)
+                    _wait_for_tunnel_warmup(tunnel_url)
                     if is_local_engine_healthy():
                         register_tunnel_with_edge(tunnel_url)
                         last_sync_at = time.time()

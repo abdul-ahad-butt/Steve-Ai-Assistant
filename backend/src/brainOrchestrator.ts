@@ -455,6 +455,11 @@ async function probeSingleBrain(
   };
 
   let probeRes = await tryProbe("/health");
+  if (probeRes.res && probeRes.res.status === 530) {
+    // Quick Tunnels can briefly return HTTP 530 during edge POP DNS propagation; retry once cleanly
+    await new Promise((r) => setTimeout(r, 600));
+    probeRes = await tryProbe("/health");
+  }
   if (probeRes.res && (probeRes.res.status === 404 || probeRes.res.status === 405 || probeRes.res.status === 501)) {
     probeRes = await tryProbe("/v1/models");
   }
