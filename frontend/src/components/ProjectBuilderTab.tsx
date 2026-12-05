@@ -31,7 +31,7 @@ import { api, type SavedProjectItem, type AttachmentItem } from "../lib/api";
 import { DeploymentActionCard } from "./DeploymentActionCard";
 import { TerminalDrawer } from "./TerminalDrawer";
 import { AttachmentButtons, AttachmentPreviewList } from "./AttachmentBar";
-import { extractClipboardAttachments, processFileList } from "../lib/attachments";
+import { extractClipboardAttachments, extractDropAttachments } from "../lib/attachments";
 
 // Pre-packaged Starter Templates
 const STARTER_TEMPLATES: Record<
@@ -469,8 +469,24 @@ export const ProjectBuilderTab: React.FC = () => {
       if (newPid) {
         setCurrentProjectId(newPid);
         localStorage.setItem("steve_active_project_id", newPid);
+        setSavedProjects((prev) => {
+          const item: SavedProjectItem = {
+            id: newPid,
+            name: newName || "Generated App",
+            slug: newName || "generated-app",
+            framework: newFw || "pwa",
+            files: newFiles,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          };
+          const filtered = prev.filter((p) => p.id !== newPid);
+          return [item, ...filtered];
+        });
       }
       if (newFw) setAppFramework(newFw);
+      api.getSavedProjects().then((pRes) => {
+        if (pRes.projects) setSavedProjects(pRes.projects);
+      }).catch(() => {});
       setGenerationStatus(`Project "${newName || 'Generated App'}" loaded live into Builder canvas.`);
       setTimeout(() => setGenerationStatus(null), 5000);
     };
@@ -548,7 +564,12 @@ export const ProjectBuilderTab: React.FC = () => {
           url: res.driveViewUrl,
         });
       } else {
-        alert(`Google Drive upload failed (project kept safely in D1): ${res.error || "Check Drive settings"}`);
+        const shouldOpenDrive = window.confirm(
+          `Google Drive upload failed (your project remains safely stored in D1):\n${res.error || "Drive credentials or Apps Script need setup."}\n\nOpen Vault & Google Drive OAuth Settings now?`
+        );
+        if (shouldOpenDrive) {
+          window.dispatchEvent(new CustomEvent("steve:open-drive-vault"));
+        }
       }
     } catch (err: any) {
       alert(`Google Drive upload error (project kept safely in D1): ${err?.message || String(err)}`);
@@ -723,17 +744,22 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   };
 
-  // Add new file
+  // Add new file (and sync to D1 if persisted)
   const handleAddFile = () => {
     const name = prompt("Enter new filename (e.g. utils.js, components/Header.jsx):");
     if (!name) return;
-    const cleanName = name.trim();
+    const cleanName = name.trim().replace(/^\/+/, "");
+    if (!cleanName) return;
     if (files[cleanName] !== undefined) {
       alert("A file with this name already exists.");
       return;
     }
-    setFiles((prev) => ({ ...prev, [cleanName]: "// " + cleanName + "\n" }));
+    const nextFiles = { ...files, [cleanName]: "// " + cleanName + "\n" };
+    setFiles(nextFiles);
     setActiveFile(cleanName);
+    if (currentProjectId && currentProjectId !== "active-builder") {
+      api.updateProjectFiles(currentProjectId, nextFiles).catch(() => {});
+    }
   };
 
   // Delete current file (and sync deletion to D1 if project is persisted)
@@ -760,13 +786,23 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   };
 
-  // Generate live preview HTML bundle
+  // Generate live preview HTML bundle with IIFE isolation & early localStorage shim
   const livePreviewHtml = useMemo(() => {
     const html = files["index.html"] || "<h1>No index.html found</h1>";
-    const css = files["style.css"] || "";
-    const js = files["app.js"] || "";
+    const nonPreviewScripts = new Set(["sw.js", "worker.js", "server.js", "vite.config.js", "tailwind.config.js", "auditor.py"]);
 
-    // In-memory localStorage fallback shim to prevent any SecurityError in sandboxed previews
+    const cssEntries = Object.entries(files)
+      .filter(([name]) => name.toLowerCase().endsWith(".css"))
+      .sort(([a], [b]) => (a === "style.css" ? -1 : b === "style.css" ? 1 : a.localeCompare(b)));
+
+    const jsEntries = Object.entries(files)
+      .filter(([name]) => {
+        const lower = name.toLowerCase();
+        return /\.(?:js|mjs)$/i.test(lower) && !nonPreviewScripts.has(lower.split("/").pop() || lower);
+      })
+      .sort(([a], [b]) => (a === "app.js" ? 1 : b === "app.js" ? -1 : a.localeCompare(b)));
+
+    // In-memory localStorage fallback shim to prevent SecurityError in sandboxed previews
     const storageShim = `<script>
 (function() {
   var _mem = {};
@@ -810,65 +846,80 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   }
 })();
-</script>`;
+<\\/script>`.replace("<\\/script>", "</script>");
 
-    // Inline style.css and app.js into index.html using function replacers ($-safe) and isolated IIFE scope
-    const safeStyleBlock = css ? `<style>\n${css}\n</style>` : "";
-    const safeJsBlock = js
-      ? `<script>\n(function(){\n'use strict';\n${js}\n})();\n</script>`
-      : "";
+    const escapeInlineScript = (code: string) => code.replace(/<\/script/gi, "<\\/script");
+    const wrapScriptBlock = (code: string) => {
+      const safe = escapeInlineScript(code);
+      if (/^\s*(?:import|export)\s+/m.test(code)) {
+        return `<script type="module">\n${safe}\n</script>`;
+      }
+      return `<script>\n(function(){\n'use strict';\n${safe}\n})();\n</script>`;
+    };
 
-    let cssInjected = false;
-    let jsInjected = false;
-    let shimInjected = false;
+    const injectedCss = new Set<string>();
+    const injectedJs = new Set<string>();
     let bundled = html;
 
+    // Strip external relative stylesheet tags and inline matching project CSS
     bundled = bundled.replace(
-      /<link[^>]*href=["']\.?\/?style\.css["'][^>]*>/gi,
-      () => {
-        if (!css || cssInjected) return "";
-        cssInjected = true;
-        return safeStyleBlock;
-      }
-    );
-    bundled = bundled.replace(
-      /<script[^>]*src=["']\.?\/?app\.js["'][^>]*><\/script>/gi,
-      () => {
-        if (jsInjected) return "";
-        jsInjected = true;
-        if (!shimInjected) {
-          shimInjected = true;
-          return js ? `${storageShim}\n${safeJsBlock}` : storageShim;
-        }
-        return safeJsBlock;
+      /<link[^>]*href=["']\.?\/?([^"']+\.css)["'][^>]*>/gi,
+      (fullMatch, hrefPath) => {
+        const cleanHref = String(hrefPath || "").replace(/^\.\//, "");
+        const matched = cssEntries.find(([n]) => n === cleanHref || n.endsWith("/" + cleanHref));
+        if (!matched) return fullMatch;
+        if (injectedCss.has(matched[0])) return "";
+        injectedCss.add(matched[0]);
+        return `<style>\n${matched[1]}\n</style>`;
       }
     );
 
-    // If style.css or app.js wasn't linked via tag, inject each at most once into head/body
-    if (css && !cssInjected) {
-      cssInjected = true;
-      if (bundled.includes("</head>")) {
-        bundled = bundled.replace("</head>", () => `${safeStyleBlock}</head>`);
+    // Strip external relative script tags and inline matching project JS in isolated scopes
+    bundled = bundled.replace(
+      /<script[^>]*src=["']\.?\/?([^"']+\.(?:js|mjs))["'][^>]*><\/script>/gi,
+      (fullMatch, srcPath) => {
+        const cleanSrc = String(srcPath || "").replace(/^\.\//, "");
+        const matched = jsEntries.find(([n]) => n === cleanSrc || n.endsWith("/" + cleanSrc));
+        if (!matched) return fullMatch;
+        if (injectedJs.has(matched[0])) return "";
+        injectedJs.add(matched[0]);
+        return wrapScriptBlock(matched[1]);
+      }
+    );
+
+    const remainingCss = cssEntries
+      .filter(([name]) => !injectedCss.has(name) && name !== "style.css" ? true : !injectedCss.has(name))
+      .map(([, code]) => `<style>\n${code}\n</style>`)
+      .join("\n");
+
+    const remainingJs = jsEntries
+      .filter(([name]) => !injectedJs.has(name))
+      .map(([, code]) => wrapScriptBlock(code))
+      .join("\n");
+
+    // Inject storageShim at top of <head> BEFORE any inline script executes
+    if (/<head[^>]*>/i.test(bundled)) {
+      bundled = bundled.replace(/<head[^>]*>/i, (m) => `${m}\n${storageShim}`);
+    } else {
+      bundled = `${storageShim}\n${bundled}`;
+    }
+
+    if (remainingCss) {
+      if (/<\/head>/i.test(bundled)) {
+        bundled = bundled.replace(/<\/head>/i, () => `${remainingCss}\n</head>`);
       } else {
-        bundled = `${safeStyleBlock}${bundled}`;
+        bundled = `${remainingCss}\n${bundled}`;
       }
     }
-    if (!shimInjected) {
-      shimInjected = true;
-      if (bundled.includes("<head>")) {
-        bundled = bundled.replace("<head>", () => `<head>\n${storageShim}`);
+
+    if (remainingJs) {
+      if (/<\/body>/i.test(bundled)) {
+        bundled = bundled.replace(/<\/body>/i, () => `${remainingJs}\n</body>`);
       } else {
-        bundled = `${storageShim}\n${bundled}`;
+        bundled = `${bundled}\n${remainingJs}`;
       }
     }
-    if (js && !jsInjected) {
-      jsInjected = true;
-      if (bundled.includes("</body>")) {
-        bundled = bundled.replace("</body>", () => `${safeJsBlock}</body>`);
-      } else {
-        bundled = `${bundled}\n${safeJsBlock}`;
-      }
-    }
+
     return bundled;
   }, [files]);
 
@@ -1169,10 +1220,8 @@ export const ProjectBuilderTab: React.FC = () => {
         onDrop={async (e) => {
           e.preventDefault();
           setIsDraggingBuilder(false);
-          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            const added = await processFileList(e.dataTransfer.files, false);
-            if (added.length > 0) setBuilderAttachments((prev) => [...prev, ...added]);
-          }
+          const added = await extractDropAttachments(e.dataTransfer);
+          if (added.length > 0) setBuilderAttachments((prev) => [...prev, ...added]);
         }}
         className={`border-b px-4 py-2.5 flex flex-col gap-2 shrink-0 transition-colors ${
           isDraggingBuilder ? "bg-cyan-950/25 border-cyan-400" : "bg-[#080e1b] border-cyber-border/80"
@@ -1420,7 +1469,7 @@ export const ProjectBuilderTab: React.FC = () => {
                         e.stopPropagation();
                         handleDeleteFile(fileName);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-rose-400 transition-opacity"
+                      className="opacity-75 sm:opacity-0 sm:group-hover:opacity-100 p-1 text-slate-500 hover:text-rose-400 transition-opacity"
                       title="Delete file"
                     >
                       <Trash2 className="w-3 h-3" />

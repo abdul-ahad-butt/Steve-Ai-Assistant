@@ -56,7 +56,7 @@ import {
   DriveSyncResult,
 } from "./drive_vault";
 import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
-import { executeToolCall, ToolExecutionResult, SteveCustomTool, extractFilesFromMarkdown } from "./toolEngine";
+import { executeToolCall, ToolExecutionResult, SteveCustomTool, extractFilesFromMarkdown, extractFilesFromResponse } from "./toolEngine";
 import {
   getBrainTopology,
   orchestrateChat,
@@ -631,10 +631,6 @@ const handleBrainRegister = async (c: any) => {
       invalidateBrainUrl("brain2");
     }
 
-    try {
-      await getBrainTopology(c.env, true);
-    } catch {}
-
     return c.json({
       success: true,
       brain,
@@ -813,7 +809,7 @@ app.get("/api/sessions", optionalAuth, async (c) => {
     const res: any = await db.prepare(`
       SELECT s.id, s.title, s.active_project_id, s.created_at, s.updated_at,
              COUNT(m.id) as message_count,
-             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC LIMIT 1) as last_message
+             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC, rowid DESC LIMIT 1) as last_message
       FROM chat_sessions s
       LEFT JOIN chat_messages m ON s.id = m.session_id
       GROUP BY s.id
@@ -838,7 +834,7 @@ app.get("/api/sessions/:id", optionalAuth, async (c) => {
     const session: any = await db.prepare("SELECT * FROM chat_sessions WHERE id = ? LIMIT 1").bind(sessionId).first();
     if (!session) return c.json({ error: "Session not found" }, 404);
 
-    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").bind(sessionId).all();
+    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC").bind(sessionId).all();
 
     let project: any = null;
     if (session.active_project_id) {
@@ -879,7 +875,7 @@ app.get("/api/history", optionalAuth, async (c) => {
     const res: any = await db.prepare(`
       SELECT s.id, s.title, s.active_project_id, s.created_at, s.updated_at,
              COUNT(m.id) as message_count,
-             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC LIMIT 1) as last_message
+             (SELECT content FROM chat_messages WHERE session_id = s.id ORDER BY created_at DESC, rowid DESC LIMIT 1) as last_message
       FROM chat_sessions s
       LEFT JOIN chat_messages m ON s.id = m.session_id
       GROUP BY s.id
@@ -904,7 +900,7 @@ app.get("/api/history/:id", optionalAuth, async (c) => {
     const session: any = await db.prepare("SELECT * FROM chat_sessions WHERE id = ? LIMIT 1").bind(sessionId).first();
     if (!session) return c.json({ error: "Session not found" }, 404);
 
-    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").bind(sessionId).all();
+    const msgs: any = await db.prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC").bind(sessionId).all();
 
     let project: any = null;
     if (session.active_project_id) {
@@ -1787,7 +1783,7 @@ async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
     clearTimeout(tid);
 
     if (res.status === 530 || res.status === 502 || res.status === 503 || res.status === 524) {
-      markBrainOffline("brain2", true);
+      markBrainOffline("brain2", true, env);
       return {
         status: 200,
         data: {
@@ -1804,7 +1800,7 @@ async function proxyToBrain2Engine(env: any, path: string, payload: unknown) {
     const data: any = await res.json().catch(() => ({}));
     return { status: res.status, data };
   } catch (err: any) {
-    markBrainOffline("brain2", true);
+    markBrainOffline("brain2", true, env);
     return {
       status: 200,
       data: {
@@ -2490,31 +2486,39 @@ app.post("/api/chat", optionalAuth, async (c) => {
     c.header("X-Steve-Latency", `${result.latencyMs}ms`);
     c.header("X-Brain-Provider", brainProvider);
 
-    const { emotion: parsedEmotion, cleanReply } = parseEmotionFromReply(result.text);
+    const { emotion: parsedEmotion, cleanReply: emotionClean } = parseEmotionFromReply(result.text);
+    const cleanReply = emotionClean
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+      .replace(/<tool_result[\s\S]*?<\/tool_result>/gi, "")
+      .trim() || emotionClean;
     const finalEmotion = parsedEmotion || detectedEmotion || "happy";
 
-    // Auto-persist conversation to D1 chat_messages (auto-title session from first user message)
-    if (body.sessionId) {
+    // Auto-persist conversation synchronously to D1 chat_messages so page reloads immediately restore full chat
+    if (body.sessionId && db) {
       const sId = String(body.sessionId);
       const thoughtMatch = result.text.match(/<thought>([\s\S]*?)<\/thought>/i);
       const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-      const persistTask = (async () => {
-        try {
-          if (db) {
-            await ensureDatabaseSchema(db);
-            const autoTitle = latestMsg.replace(/\s+/g, " ").trim().slice(0, 52) || "Active Chat";
-            const toolExecsJson = JSON.stringify((result as any).toolExecutions || []);
-            await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, autoTitle).run();
-            await db.prepare("UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = '')").bind(autoTitle, sId).run().catch(() => {});
-            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)").bind(`msg_u_${Date.now()}`, sId, latestMsg).run();
-            await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
-              .bind(`msg_a_${Date.now() + 1}`, sId, cleanReply, thought, brainProvider, result.latencyMs, toolExecsJson).run();
-            await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
-          }
-        } catch {}
-      })();
-      if ((c as any).executionCtx?.waitUntil) (c as any).executionCtx.waitUntil(persistTask);
-      else persistTask.catch(() => {});
+      try {
+        await ensureDatabaseSchema(db);
+        const cleanTitleText = latestMsg.replace(/\[Attachments?:[^\]]*\]/gi, "").replace(/\s+/g, " ").trim();
+        const autoTitle = cleanTitleText.slice(0, 52) || "Active Chat";
+        const toolExecsJson = JSON.stringify((result as any).toolExecutions || []);
+        await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sId, autoTitle).run();
+        await db.prepare("UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = 'Active Chat' OR title = '')").bind(autoTitle, sId).run().catch(() => {});
+        await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)")
+          .bind(`msg_u_${crypto.randomUUID()}`, sId, latestMsg).run();
+        await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, thought_process, brain_used, latency_ms, tool_executions_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)")
+          .bind(`msg_a_${crypto.randomUUID()}`, sId, cleanReply, thought, brainProvider, result.latencyMs, toolExecsJson).run();
+        const builtTool = (result as any).toolExecutions?.find((t: any) => t.tool === "send_to_app_builder" && t.status === "success");
+        const builtPid = builtTool?.output?.projectId;
+        if (builtPid) {
+          await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(builtPid, sId).run();
+        } else {
+          await db.prepare("UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(sId).run();
+        }
+      } catch (pErr: any) {
+        console.warn("[CHAT] Persist notice:", pErr?.message);
+      }
     }
 
     const spokenReply = deriveSpokenReply(cleanReply, requestedLang);
@@ -2679,14 +2683,15 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
     if (db && sessionId && latestMsg.trim()) {
       try {
         await ensureDatabaseSchema(db);
-        const autoTitle = latestMsg.replace(/\s+/g, " ").trim().slice(0, 52) || "Active Chat";
+        const cleanTitleText = latestMsg.replace(/\[Attachments?:[^\]]*\]/gi, "").replace(/\s+/g, " ").trim();
+        const autoTitle = cleanTitleText.slice(0, 52) || "Active Chat";
         await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, autoTitle).run();
         await db.prepare(`
           UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP
           WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = 'Active Chat' OR title = '')
         `).bind(autoTitle, sessionId).run().catch(() => {});
         await db.prepare("INSERT INTO chat_messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)")
-          .bind(`msg_u_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, sessionId, latestMsg).run();
+          .bind(`msg_u_${crypto.randomUUID()}`, sessionId, latestMsg).run();
       } catch (uErr: any) {
         console.warn("[CHAT-STREAM] User msg persist notice:", uErr?.message);
       }
@@ -2929,9 +2934,8 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
       toolExecutions = (activeResult as any).toolExecutions || [];
       model = (activeResult as any).brainProvider || activeResult.model || "Brain 2: Gemma-12B";
     } catch {
-      const chatRes = await generateSteveFastReply(c.env, transcript, requestedLang);
-      reply = chatRes.reply;
-      model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+      reply = "Brain 1 and Brain 2 are currently offline. Start Brain 2 (Gemma-12B) or Brain 1 (Colab Qwythos-9B) to answer voice prompts.";
+      model = "offline";
     }
 
     return c.json({
@@ -3453,7 +3457,9 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
         }
 
         await sendEvent({ type: "step", step: "extracting", message: "Bundling files & persisting folder to Cloudflare D1..." });
-        const files = extractFilesFromMarkdown(rawText);
+        const extracted = extractFilesFromResponse(rawText);
+        const files = extracted.files;
+        const effectiveFolderSlug = extracted.projectName || folderSlug;
 
         if (!files["index.html"] && Object.keys(files).length === 0) {
           await sendEvent({
@@ -3468,20 +3474,20 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
 
         if (!files["package.json"]) {
           files["package.json"] = JSON.stringify(
-            { name: folderSlug, version: "1.0.0", scripts: { start: "npx serve ." } },
+            { name: effectiveFolderSlug, version: "1.0.0", scripts: { start: "npx serve ." } },
             null,
             2
           );
         }
 
         const db = c.env.DB || (c.env as any).STEVE_DB;
-        const projectId = `proj_${folderSlug}_${Date.now().toString(36)}`;
+        const projectId = `proj_${effectiveFolderSlug}_${Date.now().toString(36)}`;
         if (db) {
           await ensureDatabaseSchema(db);
           await db.prepare(`
             INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
-          `).bind(projectId, sessionId, folderSlug, folderSlug, framework, JSON.stringify(files)).run();
+          `).bind(projectId, sessionId, effectiveFolderSlug, effectiveFolderSlug, framework, JSON.stringify(files)).run();
 
           if (sessionId) {
             await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
@@ -3493,7 +3499,7 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
           type: "complete",
           success: true,
           projectId,
-          projectName: folderSlug,
+          projectName: effectiveFolderSlug,
           files,
           routing: brainProvider,
           latencyMs: Date.now() - startTime,
@@ -3564,7 +3570,9 @@ app.post("/api/builder/generate", optionalAuth, async (c) => {
     const fullText = chatResponse.text || "";
     const thoughtMatch = fullText.match(/<thought>([\s\S]*?)<\/thought>/i);
     const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-    const files = extractFilesFromMarkdown(fullText);
+    const extracted = extractFilesFromResponse(fullText, (chatResponse as any).toolExecutions);
+    const files = extracted.files;
+    const effectiveProjectName = extracted.projectName || projectName;
 
     if (!files["index.html"] && Object.keys(files).length === 0) {
       return c.json({
@@ -3575,21 +3583,21 @@ app.post("/api/builder/generate", optionalAuth, async (c) => {
 
     if (!files["package.json"]) {
       files["package.json"] = JSON.stringify(
-        { name: projectName, version: "1.0.0", scripts: { start: "npx serve ." } },
+        { name: effectiveProjectName, version: "1.0.0", scripts: { start: "npx serve ." } },
         null,
         2
       );
     }
 
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const projectId = `proj_${projectName}_${Date.now().toString(36)}`;
+    const projectId = `proj_${effectiveProjectName}_${Date.now().toString(36)}`;
 
     if (db) {
       await ensureDatabaseSchema(db);
       await db.prepare(`
         INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
-      `).bind(projectId, String(body.sessionId || ""), projectName, projectName, framework, JSON.stringify(files)).run();
+      `).bind(projectId, String(body.sessionId || ""), effectiveProjectName, effectiveProjectName, framework, JSON.stringify(files)).run();
 
       if (body.sessionId) {
         await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
@@ -3729,9 +3737,14 @@ app.post("/api/prompts/:id/rollback", requireAuth, async (c) => {
 import { WorkspaceService } from "./tools/workspace";
 import { sendTelegramMessage } from "./telegram";
 
+async function resolveWorkspaceEngineUrl(env: any): Promise<string> {
+  const { engineUrl } = await resolveDynamicBrainUrls(env);
+  return engineUrl || env.ENGINE_URL || env.ENGINE_API_URL || "";
+}
+
 app.get("/api/workspace/files", requireAuth, async (c) => {
   const path = c.req.query("path") || ".";
-  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const service = new WorkspaceService(db, engineUrl);
   const user = (c.get("user") as any)?.username || "admin";
@@ -3745,7 +3758,7 @@ app.get("/api/workspace/file", requireAuth, async (c) => {
   const path = c.req.query("path");
   if (!path) return c.json({ error: "Query param 'path' is required" }, 400);
 
-  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const service = new WorkspaceService(db, engineUrl);
   const user = (c.get("user") as any)?.username || "admin";
@@ -3763,7 +3776,7 @@ app.post("/api/workspace/write", requireAuth, async (c) => {
       return c.json({ error: "Both 'path' and 'content' are required" }, 400);
     }
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const service = new WorkspaceService(db, engineUrl);
     const user = (c.get("user") as any)?.username || "admin";
@@ -3795,7 +3808,7 @@ app.post("/api/workspace/execute", requireAuth, async (c) => {
       return c.json({ error: "Field 'command' is required" }, 400);
     }
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const service = new WorkspaceService(db, engineUrl);
     const user = (c.get("user") as any)?.username || "admin";
@@ -3821,7 +3834,7 @@ app.post("/api/workspace/execute", requireAuth, async (c) => {
 
 app.get("/api/workspace/approvals", requireAuth, async (c) => {
   const status = c.req.query("status");
-  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const service = new WorkspaceService(db, engineUrl);
   const approvals = await service.getApprovals(status);
@@ -3834,7 +3847,7 @@ app.post("/api/workspace/approve", requireAuth, async (c) => {
     const { approvalId } = body;
     if (!approvalId) return c.json({ error: "approvalId is required" }, 400);
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const service = new WorkspaceService(db, engineUrl);
     const user = (c.get("user") as any)?.username || "web_admin";
@@ -3854,7 +3867,7 @@ app.post("/api/workspace/reject", requireAuth, async (c) => {
     const { approvalId, reason } = body;
     if (!approvalId) return c.json({ error: "approvalId is required" }, 400);
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
     const service = new WorkspaceService(db, engineUrl);
     const user = (c.get("user") as any)?.username || "web_admin";
@@ -3871,7 +3884,7 @@ app.post("/api/workspace/reject", requireAuth, async (c) => {
 app.get("/api/workspace/audit", requireAuth, async (c) => {
   const limit = c.req.query("limit") ? parseInt(c.req.query("limit")!, 10) : 50;
   const action = c.req.query("action");
-  const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+  const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
   const service = new WorkspaceService(db, engineUrl);
   const logs = await service.getAuditLogs(limit, action);
@@ -3883,10 +3896,26 @@ app.get("/api/workspace/audit", requireAuth, async (c) => {
 // ----------------------------------------------------
 app.get("/api/evals/results", requireAuth, async (c) => {
   try {
-    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+    const engineUrl = (await resolveWorkspaceEngineUrl(c.env)).replace(/\/+$/, "");
+    if (!engineUrl || engineUrl.includes("127.0.0.1") || engineUrl.includes("localhost")) {
+      return c.json({
+        success: true,
+        data: {
+          timestamp: new Date().toISOString(),
+          total_prompts: 40,
+          overall_score: 0.0,
+          categories: {},
+          offline: true,
+          error: "Brain 2 local tunnel is not currently registered.",
+        },
+      });
+    }
     const res = await fetch(`${engineUrl}/v1/evals/results`, {
       headers: { "User-Agent": "Steve-Edge-Backend/2.0" },
     });
+    if (res.status === 530 || res.status === 502 || res.status === 503) {
+      markBrainOffline("brain2", true, c.env);
+    }
     if (!res.ok) {
       return c.json({
         success: true,
@@ -3896,13 +3925,13 @@ app.get("/api/evals/results", requireAuth, async (c) => {
           overall_score: 0.0,
           categories: {},
           offline: true,
-          error: "Engine evaluation endpoint returned non-200 status",
+          error: `Engine evaluation endpoint returned HTTP ${res.status}`,
         },
       });
     }
     const data = await res.json();
     return c.json(data);
-  } catch (err: unknown) {
+  } catch {
     return c.json({
       success: true,
       data: {
@@ -4010,8 +4039,17 @@ app.post("/api/train/distill", requireAuth, async (c) => {
 
 app.get("/api/train/dataset", requireAuth, async (c) => {
   try {
-    const engineUrl = (c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+    const engineUrl = (await resolveWorkspaceEngineUrl(c.env)).replace(/\/+$/, "");
+    if (!engineUrl || engineUrl.includes("127.0.0.1") || engineUrl.includes("localhost")) {
+      return c.json({
+        success: true,
+        data: { total_pairs: 4, topics_count: 4, status: "Engine offline (cached stats)", offline: true },
+      });
+    }
     const res = await fetch(`${engineUrl}/v1/train/dataset/stats`);
+    if (res.status === 530 || res.status === 502 || res.status === 503) {
+      markBrainOffline("brain2", true, c.env);
+    }
     if (res.ok) {
       const data = await res.json();
       return c.json(data);
@@ -4020,7 +4058,7 @@ app.get("/api/train/dataset", requireAuth, async (c) => {
       success: true,
       data: { total_pairs: 4, topics_count: 4, status: "Local dataset ready" },
     });
-  } catch (err) {
+  } catch {
     return c.json({
       success: true,
       data: { total_pairs: 4, topics_count: 4, status: "Engine offline (cached stats)" },

@@ -85,6 +85,34 @@ export function setActiveDriveWebhookUrl(url: string) {
   lastDriveConfigCheck = Date.now();
 }
 
+async function parseDriveWebhookJson(res: Response): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+  const raw = await res.text().catch(() => "");
+  if (!res.ok) {
+    return { ok: false, error: `Drive webhook returned HTTP ${res.status}: ${res.statusText}` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Drive webhook returned an empty response body instead of JSON confirmation." };
+  }
+  let data: any;
+  try {
+    data = JSON.parse(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error: "Google Apps Script returned a non-JSON / HTML response instead of JSON confirmation. Check Web App access (Anyone) or use Google Drive OAuth.",
+    };
+  }
+  if (!data || typeof data !== "object" || data.status === "error" || data.error) {
+    return { ok: false, error: String(data?.error || "Drive Apps Script reported an upload error.") };
+  }
+  const verified = data.status === "ok" || data.status === "success" || data.success === true || data.ok === true || Boolean(data.fileId);
+  if (!verified) {
+    return { ok: false, error: "Drive webhook response lacked explicit status:'ok' or fileId confirmation." };
+  }
+  return { ok: true, data };
+}
+
 /**
  * Pings Google Drive Webhook Bridge to verify connectivity.
  */
@@ -113,12 +141,12 @@ export async function testDriveConnection(webhookUrl: string): Promise<{
     clearTimeout(timeout);
 
     const latencyMs = Date.now() - startTime;
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({ status: "ok" }));
+    const parsed = await parseDriveWebhookJson(res);
+    if (parsed.ok) {
       return {
         connected: true,
         latencyMs,
-        folder: data.folder || "Steve_AI_5TB_Vault",
+        folder: parsed.data.folder || "Steve_AI_5TB_Vault",
       };
     }
 
@@ -126,7 +154,7 @@ export async function testDriveConnection(webhookUrl: string): Promise<{
       connected: false,
       latencyMs,
       folder: "Steve_AI_5TB_Vault",
-      error: `HTTP ${res.status}: ${res.statusText}`,
+      error: parsed.error,
     };
   } catch (err: any) {
     return {
@@ -178,17 +206,17 @@ export async function syncVaultItemToDrive(
     });
     clearTimeout(timeout);
 
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({ status: "ok" }));
+    const parsed = await parseDriveWebhookJson(res);
+    if (parsed.ok) {
       return {
         success: true,
-        driveFileId: data.fileId || `drive_${item.category.toLowerCase()}_${Date.now()}`,
-        driveViewUrl: data.viewUrl || "",
+        driveFileId: parsed.data.fileId || `drive_${item.category.toLowerCase()}_${Date.now()}`,
+        driveViewUrl: parsed.data.viewUrl || "",
         folder: `Steve_AI_5TB_Vault/${item.category}`,
         latencyMs: Date.now() - startTime,
       };
     }
-    return { success: false, error: `Drive webhook returned ${res.status}` };
+    return { success: false, error: parsed.error };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed syncing item to Drive Vault" };
   }
@@ -250,17 +278,17 @@ export async function syncProjectToDrive(
     });
     clearTimeout(timeout);
 
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({ status: "ok" }));
+    const parsed = await parseDriveWebhookJson(res);
+    if (parsed.ok) {
       return {
         success: true,
-        driveFileId: data.fileId || `drive_${project.slug}_${Date.now()}`,
-        driveViewUrl: data.viewUrl || "",
+        driveFileId: parsed.data.fileId || `drive_${project.slug}_${Date.now()}`,
+        driveViewUrl: parsed.data.viewUrl || "",
         folder: "Steve_AI_5TB_Vault/Projects",
         latencyMs: Date.now() - startTime,
       };
     }
-    return { success: false, error: `Drive webhook returned ${res.status}` };
+    return { success: false, error: parsed.error };
   } catch (err: any) {
     return { success: false, error: err.message || "Network error syncing project to Drive" };
   }
@@ -322,17 +350,17 @@ export async function syncSkillToDrive(
     });
     clearTimeout(timeout);
 
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({ status: "ok" }));
+    const parsed = await parseDriveWebhookJson(res);
+    if (parsed.ok) {
       return {
         success: true,
-        driveFileId: data.fileId || `drive_skill_${skill.domain}`,
-        driveViewUrl: data.viewUrl || "",
+        driveFileId: parsed.data.fileId || `drive_skill_${skill.domain}`,
+        driveViewUrl: parsed.data.viewUrl || "",
         folder: "Steve_AI_5TB_Vault/Skills",
         latencyMs: Date.now() - startTime,
       };
     }
-    return { success: false, error: `Drive webhook returned ${res.status}` };
+    return { success: false, error: parsed.error };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -388,17 +416,17 @@ export async function syncChatSessionToDrive(
     });
     clearTimeout(timeout);
 
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({ status: "ok" }));
+    const parsed = await parseDriveWebhookJson(res);
+    if (parsed.ok) {
       return {
         success: true,
-        driveFileId: data.fileId || `drive_chat_${session.id}`,
-        driveViewUrl: data.viewUrl || "",
+        driveFileId: parsed.data.fileId || `drive_chat_${session.id}`,
+        driveViewUrl: parsed.data.viewUrl || "",
         folder: "Steve_AI_5TB_Vault/Chats",
         latencyMs: Date.now() - startTime,
       };
     }
-    return { success: false, error: `Drive webhook returned ${res.status}` };
+    return { success: false, error: parsed.error };
   } catch (err: any) {
     return { success: false, error: err.message };
   }

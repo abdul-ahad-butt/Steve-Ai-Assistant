@@ -30,7 +30,7 @@ import { api } from "../lib/api";
 import { downloadZip } from "../lib/zip";
 import type { ChatMessage, ToolActivityItem, EscalationConfig, ToolExecutionItem, AttachmentItem } from "../lib/api";
 import { AttachmentButtons, AttachmentPreviewList } from "./AttachmentBar";
-import { extractClipboardAttachments, processFileList } from "../lib/attachments";
+import { extractClipboardAttachments, extractDropAttachments } from "../lib/attachments";
 import { ToolExecutionCard } from "./ToolExecutionCard";
 import { SteveAvatar } from "./SteveAvatar";
 import type { AvatarStatus, SteveEmotion } from "./SteveAvatar";
@@ -300,7 +300,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const urlSid = new URLSearchParams(window.location.search).get("session");
       if (urlSid) return urlSid;
     } catch {}
-    return localStorage.getItem("steve_active_session_id") || `session_${Date.now()}`;
+    return localStorage.getItem("steve_active_session_id") || "";
   });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [activeProject, setActiveProject] = useState<SavedProjectItem | null>(null);
@@ -327,42 +327,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Auto-restore previous chat session and project from Cloudflare D1 on page reload
   useEffect(() => {
+    let cancelled = false;
     const initSession = async () => {
       try {
         const urlSid = new URLSearchParams(window.location.search).get("session");
-        const stored = urlSid || localStorage.getItem("steve_active_session_id");
-        const res = await api.getChatSessions();
+        const stored = urlSid || localStorage.getItem("steve_active_session_id") || "";
+        const res = await api.getChatSessions().catch(() => ({ sessions: [] as ChatSessionItem[] }));
         const existing = res.sessions || [];
 
-        const targetId = stored && existing.some((s) => s.id === stored)
+        let targetId = stored && existing.some((s) => s.id === stored)
           ? stored
-          : stored || existing[0]?.id;
+          : existing[0]?.id || stored;
 
-        if (targetId) {
-          setCurrentSessionId(targetId);
-          localStorage.setItem("steve_active_session_id", targetId);
-          const data = await api.getChatSession(targetId).catch(() => null);
-          if (data?.messages && data.messages.length > 0) {
-            const formatted: DisplayMessage[] = data.messages.map((m: any) => ({
-              id: m.id || `msg-${Date.now()}`,
-              role: m.role,
-              content: m.content,
-              thought: m.thought_process,
-              finalContent: m.content,
-              latencyMs: m.latency_ms,
-              brainProvider: m.brain_used,
-              toolExecutions: m.toolExecutions || [],
-              timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            }));
-            setMessages(formatted);
-          }
-          if (data?.activeProject) {
-            setActiveProject(data.activeProject);
-          }
+        if (!targetId) {
+          targetId = `session_${Date.now()}`;
         }
-      } catch {}
+
+        if (cancelled) return;
+        setCurrentSessionId(targetId);
+        localStorage.setItem("steve_active_session_id", targetId);
+
+        const data = await api.getChatSession(targetId).catch(() => null);
+        if (cancelled) return;
+
+        if (data?.messages && data.messages.length > 0) {
+          const formatted: DisplayMessage[] = data.messages.map((m: any) => ({
+            id: m.id || `msg-${Date.now()}`,
+            role: m.role,
+            content: m.content,
+            thought: m.thought_process,
+            finalContent: m.content,
+            latencyMs: m.latency_ms,
+            brainProvider: m.brain_used,
+            toolExecutions: m.toolExecutions || [],
+            timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          }));
+          setMessages(formatted);
+        }
+        if (data?.activeProject) {
+          setActiveProject(data.activeProject);
+        }
+      } catch {
+        if (!cancelled) {
+          setCurrentSessionId((prev) => prev || `session_${Date.now()}`);
+        }
+      }
     };
     initSession();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Auto-detect Dual Brains (Brain 1 Colab & Brain 2 Tunnel) strictly via Edge Worker
@@ -400,6 +414,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           finalContent: m.content,
           latencyMs: m.latency_ms,
           brainProvider: m.brain_used,
+          toolExecutions: m.toolExecutions || [],
           timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         }));
         setMessages(formatted);
@@ -621,6 +636,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     stopSpeaking();
 
+    const activeSessionId = currentSessionId || `session_${Date.now()}`;
+    if (!currentSessionId) {
+      setCurrentSessionId(activeSessionId);
+      localStorage.setItem("steve_active_session_id", activeSessionId);
+    }
+
     const currentAtts = [...attachments];
     const imageUrls: string[] = [];
     if (lastSnapshot) imageUrls.push(lastSnapshot);
@@ -709,7 +730,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           );
         },
         {
-          sessionId: currentSessionId,
+          sessionId: activeSessionId,
           systemOverride: systemPromptOverride,
           temperature,
           image: imageToSend,
@@ -945,17 +966,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleClearHistory = () => {
-    if (window.confirm("Clear active conversation history with Steve?")) {
+    if (window.confirm("Start a fresh conversation? (Your saved sessions remain accessible in History)")) {
       stopSpeaking();
-      setMessages([
-        {
-          id: `init-${Date.now()}`,
-          role: "assistant",
-          content: "Conversation history cleared. Ready for your next directive.",
-          finalContent: "Conversation history cleared. Ready for your next directive.",
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        },
-      ]);
+      handleNewChat();
     }
   };
 
@@ -986,8 +999,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Render markdown content
   const renderMessageContent = (content: string, msgId: string) => {
-    // Strip <quick_options> tags — they are rendered as chips below the message bubble
-    const cleanedContent = content.replace(/<quick_options>[\s\S]*?<\/quick_options>/gi, "").trim();
+    // Strip <quick_options>, <tool_call>, and <tool_result> XML tags — UI cards handle tool state
+    const cleanedContent = content
+      .replace(/<quick_options>[\s\S]*?<\/quick_options>/gi, "")
+      .replace(/<tool_result[\s\S]*?<\/tool_result>/gi, "")
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+      .replace(/<tool_call>[\s\S]*$/gi, "\n\n*Executing autonomous workspace action...*")
+      .trim();
     const parts = cleanedContent.split(/(```[\s\S]*?```)/g);
 
     return parts.map((part, index) => {
@@ -1796,10 +1814,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onDrop={async (e) => {
             e.preventDefault();
             setIsDraggingFiles(false);
-            if (e.dataTransfer?.files?.length) {
-              const processed = await processFileList(e.dataTransfer.files, false);
-              if (processed.length > 0) setAttachments((prev) => [...prev, ...processed]);
-            }
+            const processed = await extractDropAttachments(e.dataTransfer);
+            if (processed.length > 0) setAttachments((prev) => [...prev, ...processed]);
           }}
           className={`w-full relative flex items-center gap-2 bg-[#0b1320]/95 backdrop-blur-md border rounded-2xl p-2 sm:p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all ${
             isDraggingFiles ? "border-cyan-400 ring-2 ring-cyan-400/50 bg-cyan-950/20" : "border-[#1e2d42]"

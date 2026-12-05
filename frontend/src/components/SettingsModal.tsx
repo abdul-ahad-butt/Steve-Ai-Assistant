@@ -23,6 +23,7 @@ import {
   Copy,
   RefreshCw,
   BookOpen,
+  ExternalLink,
 } from "lucide-react";
 import { api, DEFAULT_DRIVE_VAULT_URL } from "../lib/api";
 import type { HealthResponse, User, DriveVaultStatusResponse } from "../lib/api";
@@ -110,6 +111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [githubPat, setGithubPat] = useState<string>("");
   const [cfApiToken, setCfApiToken] = useState<string>("");
   const [cfAccountId, setCfAccountId] = useState<string>("");
+  const [driveClientId, setDriveClientId] = useState<string>("");
   const [driveAccessToken, setDriveAccessToken] = useState<string>("");
   const [secretStatus, setSecretStatus] = useState<{ hasGithubToken: boolean; hasCfToken: boolean; hasDriveToken: boolean }>({
     hasGithubToken: false,
@@ -186,6 +188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         hasDriveToken: sec.hasDriveToken,
       });
       if (sec.cfAccountId) setCfAccountId(sec.cfAccountId);
+      if (sec.driveClientId) setDriveClientId(sec.driveClientId);
     }).catch(() => {});
   }, [isOpen, systemPrompt]);
 
@@ -896,7 +899,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="p-3 rounded-xl bg-cyber-900/80 border border-cyber-border">
                       <span className="text-slate-500 block mb-1">Local Inference Gateway:</span>
                       <span className="text-cyan-300 break-all">
-                        {healthData?.engineGateway || "Cloudflare Edge AI / Tunnel"}
+                        {healthData?.engineGateway || "Cloudflare Tunnel Gateway"}
                       </span>
                     </div>
                     <div className="p-3 rounded-xl bg-cyber-900/80 border border-cyber-border">
@@ -1215,20 +1218,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
-                      <span>Google Drive OAuth Access Token (Optional):</span>
-                      <span className={secretStatus.hasDriveToken ? "text-emerald-400" : "text-slate-500"}>
-                        {secretStatus.hasDriveToken ? "✓ Connected" : "Using 5TB Apps Script"}
-                      </span>
-                    </label>
-                    <input
-                      type="password"
-                      value={driveAccessToken}
-                      onChange={(e) => setDriveAccessToken(e.target.value)}
-                      placeholder="ya29.... (leave empty to use 5TB Vault Webhook)"
-                      className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
-                    />
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-slate-300 mb-1 block text-[11px]">
+                          Google OAuth Client ID (for 1-Click Drive Auth):
+                        </label>
+                        <input
+                          type="text"
+                          value={driveClientId}
+                          onChange={(e) => setDriveClientId(e.target.value)}
+                          placeholder="12345-xxxx.apps.googleusercontent.com"
+                          className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="flex items-center justify-between text-slate-300 mb-1 text-[11px]">
+                          <span>Google Drive OAuth Access Token:</span>
+                          <span className={secretStatus.hasDriveToken ? "text-emerald-400" : "text-slate-500"}>
+                            {secretStatus.hasDriveToken ? "✓ OAuth Active" : "Optional / Apps Script"}
+                          </span>
+                        </label>
+                        <input
+                          type="password"
+                          value={driveAccessToken}
+                          onChange={(e) => setDriveAccessToken(e.target.value)}
+                          placeholder="ya29.... (or click Authorize OAuth)"
+                          className="glass-input w-full p-2 rounded-xl text-xs text-slate-200 placeholder-slate-600"
+                        />
+                      </div>
+                    </div>
+
+                    {driveClientId.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const redirectUri = window.location.origin;
+                          const authUrl =
+                            `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(driveClientId.trim())}` +
+                            `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+                            `&response_type=token&scope=${encodeURIComponent("https://www.googleapis.com/auth/drive.file")}&prompt=consent`;
+                          const popup = window.open(authUrl, "steve_gdrive_oauth", "width=520,height=640");
+                          const onMsg = async (ev: MessageEvent) => {
+                            if (ev.origin !== window.location.origin || ev.data?.type !== "steve:gdrive-oauth-token") return;
+                            window.removeEventListener("message", onMsg);
+                            const token = String(ev.data.accessToken || "").trim();
+                            if (token) {
+                              setDriveAccessToken(token);
+                              await api.saveIntegrationSecrets({
+                                driveClientId: driveClientId.trim(),
+                                driveAccessToken: token,
+                              }).catch(() => {});
+                              setSecretStatus((s) => ({ ...s, hasDriveToken: true }));
+                              setSecretsSavedMsg("Google Drive OAuth authorized & token saved to D1!");
+                              setTimeout(() => setSecretsSavedMsg(null), 4000);
+                            }
+                            try { popup?.close(); } catch {}
+                          };
+                          window.addEventListener("message", onMsg);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-[11px] font-bold flex items-center space-x-1.5 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Authorize Google Drive OAuth Popup</span>
+                      </button>
+                    )}
                   </div>
 
                   <button
@@ -1242,6 +1296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           githubToken: githubPat.trim() || undefined,
                           cfApiToken: cfApiToken.trim() || undefined,
                           cfAccountId: cfAccountId.trim() || undefined,
+                          driveClientId: driveClientId.trim() || undefined,
                           driveAccessToken: driveAccessToken.trim() || undefined,
                         });
                         const sec = await api.getIntegrationSecrets();

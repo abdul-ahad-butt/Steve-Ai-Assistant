@@ -11,11 +11,10 @@ echo Waiting 3 seconds for engine to bind...
 timeout /t 3 /nobreak >nul
 
 echo.
-echo [2/2] Starting Cloudflare Tunnel...
+echo [2/2] Starting Cloudflare Tunnel (Metrics on 127.0.0.1:20242)...
 echo ---------------------------------------------------
-echo Copy the generated https://*.trycloudflare.com URL
-echo and paste it into your Steve Dashboard!
+echo Live tunnel URL auto-registers with Steve Worker!
 echo ---------------------------------------------------
 echo.
-npx cloudflared tunnel --url http://127.0.0.1:8000
+npx cloudflared tunnel --metrics 127.0.0.1:20242 --url http://127.0.0.1:8000
 pause

@@ -21,9 +21,18 @@ export function App() {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
 
-  // Deep linking: Auto-open ?project=<id> from Telegram or shared links
+  // Deep linking: Auto-open ?project=<id> & handle Google Drive OAuth popup callback
   useEffect(() => {
     try {
+      if (window.opener && window.location.hash.includes("access_token=")) {
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        const token = hashParams.get("access_token");
+        if (token) {
+          window.opener.postMessage({ type: "steve:gdrive-oauth-token", accessToken: token }, window.location.origin);
+          window.close();
+          return;
+        }
+      }
       const params = new URLSearchParams(window.location.search);
       const projectId = params.get("project");
       if (projectId) {

@@ -79,8 +79,8 @@ export function invalidateBrainUrl(brainId: BrainId): void {
  */
 export async function resolveDynamicBrainUrls(env: any, forceRefresh = false): Promise<{ colabUrl: string; engineUrl: string }> {
   const now = Date.now();
-  if (!forceRefresh && activeTunnelUrl && activeColabUrl && now - lastUrlCacheTime < 10000) {
-    return { colabUrl: activeColabUrl, engineUrl: activeTunnelUrl };
+  if (!forceRefresh && lastUrlCacheTime > 0 && (activeTunnelUrl || activeColabUrl) && now - lastUrlCacheTime < 10000) {
+    return { colabUrl: activeColabUrl || env?.COLAB_QWYTHOS_API_URL || "", engineUrl: activeTunnelUrl || env?.ENGINE_URL || env?.ENGINE_API_URL || "" };
   }
 
   let foundColab: string | null = null;
@@ -237,12 +237,33 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
   return cachedTopology;
 }
 
+export async function purgeStaleBrainUrlInStorage(env: any, brainId: BrainId): Promise<void> {
+  if (!env) return;
+  const endpointId = brainId === "brain1" ? "brain1_qwythos" : "brain2_gemma";
+  const configKey = brainId === "brain1" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+  try {
+    if (env.KV_MEMORY) {
+      await env.KV_MEMORY.delete(configKey);
+    }
+  } catch {}
+  try {
+    const db = env.DB || env.STEVE_DB;
+    if (db) {
+      await db.prepare("DELETE FROM brain_endpoints WHERE id = ? AND url LIKE '%trycloudflare.com%'").bind(endpointId).run();
+      await db.prepare("DELETE FROM system_config WHERE key = ? AND value LIKE '%trycloudflare.com%'").bind(configKey).run();
+    }
+  } catch {}
+}
+
 /**
  * Mid-flight circuit-breaker invalidation.
  */
-export function markBrainOffline(brainId: BrainId, clearCachedUrl = false): void {
+export function markBrainOffline(brainId: BrainId, clearCachedUrl = false, env?: any): void {
   if (clearCachedUrl) {
     invalidateBrainUrl(brainId);
+    if (env) {
+      void purgeStaleBrainUrlInStorage(env, brainId);
+    }
   }
   if (!cachedTopology) return;
   if (brainId === "brain1") {
@@ -348,7 +369,8 @@ async function queryBrain1(
   messages: ChatMessage[],
   options: SteveChatOptions,
   systemPrompt: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: any
 ): Promise<{ text: string; latencyMs: number; model: string }> {
   const cleanUrl = url.replace(/\/+$/, "");
   const startTime = Date.now();
@@ -377,7 +399,7 @@ async function queryBrain1(
     clearTimeout(timeoutId);
 
     if (res.status === 530 || res.status === 502 || res.status === 503) {
-      markBrainOffline("brain1", true);
+      markBrainOffline("brain1", true, env);
       throw new Error(`Brain 1 tunnel returned HTTP ${res.status}`);
     }
 
@@ -391,7 +413,7 @@ async function queryBrain1(
     throw new Error(`Brain 1 returned HTTP ${res.status}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain1", true);
+    markBrainOffline("brain1", true, env);
     throw err;
   }
 }
@@ -404,7 +426,8 @@ async function queryBrain2(
   messages: ChatMessage[],
   options: SteveChatOptions,
   systemPrompt: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: any
 ): Promise<{ text: string; latencyMs: number; model: string }> {
   const cleanUrl = url.replace(/\/+$/, "");
   const startTime = Date.now();
@@ -432,7 +455,7 @@ async function queryBrain2(
     }).catch(() => null);
 
     if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
-      markBrainOffline("brain2", true);
+      markBrainOffline("brain2", true, env);
       throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
     }
 
@@ -455,7 +478,7 @@ async function queryBrain2(
     clearTimeout(timeoutId);
 
     if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
-      markBrainOffline("brain2", true);
+      markBrainOffline("brain2", true, env);
       throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
     }
 
@@ -469,7 +492,7 @@ async function queryBrain2(
     throw new Error(`Brain 2 returned HTTP ${res?.status || "error"}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain2", true);
+    markBrainOffline("brain2", true, env);
     throw err;
   }
 }
@@ -501,8 +524,12 @@ export async function orchestrateChat(
     brainProvider: string,
     modelsUsed: string[]
   ): Promise<OrchestratedChatResult> => {
-    const toolRun = await runAutonomousToolLoop(rawText, env, env?.DB || env?.STEVE_DB, model, latestUserMsg);
-    const cleanReply = toolRun.finalText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+    const toolRun = await runAutonomousToolLoop(rawText, env, env?.DB || env?.STEVE_DB, model, latestUserMsg, options.sessionId);
+    const cleanReply = toolRun.finalText
+      .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+      .replace(/<tool_result>[\s\S]*?<\/tool_result>/gi, "")
+      .trim();
 
     return {
       text: toolRun.finalText,
@@ -524,8 +551,8 @@ export async function orchestrateChat(
 
       try {
         const primaryRes = primaryBrainId === "brain1"
-          ? await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt)
-          : await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt);
+          ? await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env)
+          : await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env);
 
         return await finalize(
           primaryRes.text,
@@ -536,8 +563,8 @@ export async function orchestrateChat(
       } catch (primaryErr: any) {
         console.warn(`[ORCHESTRATOR] Primary brain (${primaryBrainId}) failed, failing over to ${fallbackBrainId}:`, primaryErr?.message);
         const fallbackRes = fallbackBrainId === "brain1"
-          ? await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt)
-          : await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt);
+          ? await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env)
+          : await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env);
 
         return await finalize(
           fallbackRes.text,
@@ -551,8 +578,8 @@ export async function orchestrateChat(
     // Parallel Specialist Synthesis for complex tasks
     try {
       const [b1Result, b2Result] = await Promise.allSettled([
-        queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt),
-        queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt),
+        queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env),
+        queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env),
       ]);
 
       const b1Ok = b1Result.status === "fulfilled";
@@ -594,7 +621,7 @@ export async function orchestrateChat(
   // 2. ONLY BRAIN 1 ACTIVE (QWYTHOS-9B)
   if (topology.mode === "brain1_only" || topology.brain1.online) {
     try {
-      const res = await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt);
+      const res = await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env);
       return await finalize(
         res.text,
         "🧠 Brain 1: Qwythos-9B-Mythos (Single-Brain Mode)",
@@ -609,7 +636,7 @@ export async function orchestrateChat(
   // 3. ONLY BRAIN 2 ACTIVE (GEMMA-12B)
   if (topology.mode === "brain2_only" || topology.brain2.online) {
     try {
-      const res = await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt);
+      const res = await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env);
       return await finalize(
         res.text,
         "🧠 Brain 2: Gemma-12B (Single-Brain Mode)",
@@ -685,55 +712,64 @@ export async function orchestrateChatStream(
   const encoder = new TextEncoder();
   const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(options.messages, effectiveSystemPrompt, options);
 
-  // Helper to open upstream SSE stream to a given brain endpoint
+  // Helper to open upstream SSE stream to a given brain endpoint with fast connect timeout
   const openUpstreamStream = async (brainId: BrainId, url: string): Promise<Response | null> => {
     if (!url || url.includes("127.0.0.1") || url.includes("localhost")) return null;
     const cleanUrl = url.replace(/\/+$/, "");
 
-    // Try /v1/chat/completions with stream: true
-    try {
-      const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
-        body: JSON.stringify({
-          messages: oaiMessages,
-          max_tokens: options.maxTokens ?? 4096,
-          temperature: options.temperature ?? 0.65,
-          stream: true,
-          image: primaryImage,
-          images: allImages.slice(0, 4),
-        }),
-      });
+    const fetchWithConnectTimeout = async (endpoint: string, bodyObj: Record<string, any>): Promise<Response | null> => {
+      const connectCtrl = new AbortController();
+      const timer = setTimeout(() => connectCtrl.abort(), 18000);
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
+          body: JSON.stringify(bodyObj),
+          signal: connectCtrl.signal,
+        });
+        clearTimeout(timer);
+        return res;
+      } catch {
+        clearTimeout(timer);
+        return null;
+      }
+    };
+
+    const res = await fetchWithConnectTimeout(`${cleanUrl}/v1/chat/completions`, {
+      messages: oaiMessages,
+      max_tokens: options.maxTokens ?? 4096,
+      temperature: options.temperature ?? 0.65,
+      stream: true,
+      image: primaryImage,
+      images: allImages.slice(0, 4),
+    });
+    if (res) {
       if (res.status === 530 || res.status === 502 || res.status === 503) {
-        markBrainOffline(brainId, true);
+        markBrainOffline(brainId, true, env);
         return null;
       }
       if (res.ok && res.body) return res;
-    } catch {
-      markBrainOffline(brainId, true);
+    } else {
+      markBrainOffline(brainId, true, env);
     }
 
     // Fallback for Brain 2: /api/chat/stream
     if (brainId === "brain2") {
-      try {
-        const res = await fetch(`${cleanUrl}/api/chat/stream`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
-          body: JSON.stringify({
-            messages: oaiMessages,
-            max_tokens: options.maxTokens ?? 4096,
-            temperature: options.temperature ?? 0.65,
-            image: primaryImage,
-            images: allImages.slice(0, 4),
-          }),
-        });
-        if (res.status === 530 || res.status === 502 || res.status === 503) {
-          markBrainOffline("brain2", true);
+      const res2 = await fetchWithConnectTimeout(`${cleanUrl}/api/chat/stream`, {
+        messages: oaiMessages,
+        max_tokens: options.maxTokens ?? 4096,
+        temperature: options.temperature ?? 0.65,
+        image: primaryImage,
+        images: allImages.slice(0, 4),
+      });
+      if (res2) {
+        if (res2.status === 530 || res2.status === 502 || res2.status === 503) {
+          markBrainOffline("brain2", true, env);
           return null;
         }
-        if (res.ok && res.body) return res;
-      } catch {
-        markBrainOffline("brain2", true);
+        if (res2.ok && res2.body) return res2;
+      } else {
+        markBrainOffline("brain2", true, env);
       }
     }
 
@@ -789,6 +825,7 @@ export async function orchestrateChatStream(
 
   // If streaming succeeded on active brain(s)
   if (upstream && upstream.body) {
+    const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
     const upstreamReader = upstream.body.getReader();
     const decoder = new TextDecoder("utf-8");
 
@@ -810,33 +847,71 @@ export async function orchestrateChatStream(
         let extractedText = "";
 
         try {
-          while (true) {
-            const { done, value } = await upstreamReader.read();
-            if (done) break;
-            const rawChunk = decoder.decode(value, { stream: true });
-            rawLineBuffer += rawChunk;
-            const lines = rawLineBuffer.split("\n");
-            rawLineBuffer = lines.pop() || "";
+          if (contentType.includes("application/json")) {
+            let fullJsonRaw = "";
+            while (true) {
+              const { done, value } = await upstreamReader.read();
+              if (done) break;
+              fullJsonRaw += decoder.decode(value, { stream: true });
+            }
+            fullJsonRaw += decoder.decode();
+            try {
+              const parsed: any = JSON.parse(fullJsonRaw);
+              const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
+              if (jsonReply) {
+                extractedText = String(jsonReply);
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
+                );
+              }
+            } catch {
+              if (fullJsonRaw.trim()) {
+                extractedText = fullJsonRaw.trim();
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
+                );
+              }
+            }
+          } else {
+            while (true) {
+              const { done, value } = await upstreamReader.read();
+              if (done) break;
+              const rawChunk = decoder.decode(value, { stream: true });
+              rawLineBuffer += rawChunk;
+              const lines = rawLineBuffer.split("\n");
+              rawLineBuffer = lines.pop() || "";
 
-            for (const line of lines) {
-              const { delta, done: isDoneLine } = extractDeltaFromSseLine(line);
+              for (const line of lines) {
+                const { delta, done: isDoneLine } = extractDeltaFromSseLine(line);
+                if (delta) {
+                  extractedText += delta;
+                  controller.enqueue(
+                    encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
+                  );
+                }
+                if (isDoneLine) break;
+              }
+            }
+
+            if (rawLineBuffer.trim()) {
+              const { delta } = extractDeltaFromSseLine(rawLineBuffer);
               if (delta) {
                 extractedText += delta;
                 controller.enqueue(
                   encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
                 );
+              } else if (!extractedText && rawLineBuffer.trim().startsWith("{")) {
+                try {
+                  const parsed: any = JSON.parse(rawLineBuffer.trim());
+                  const jsonReply = parsed?.choices?.[0]?.message?.content || parsed?.reply || parsed?.response || "";
+                  if (jsonReply) {
+                    extractedText = String(jsonReply);
+                    controller.enqueue(
+                      encoder.encode(`data: ${JSON.stringify({ type: "token", content: extractedText })}\n\n`)
+                    );
+                  }
+                } catch {}
               }
-              if (isDoneLine) break;
-            }
-          }
-
-          if (rawLineBuffer.trim()) {
-            const { delta } = extractDeltaFromSseLine(rawLineBuffer);
-            if (delta) {
-              extractedText += delta;
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
-              );
             }
           }
         } catch (pipeErr) {
@@ -852,7 +927,8 @@ export async function orchestrateChatStream(
               env,
               env?.DB || env?.STEVE_DB,
               providerName,
-              latestUserMsg
+              latestUserMsg,
+              options.sessionId
             );
             finalText = toolRun.finalText;
             toolExecutions = toolRun.toolExecutions;
@@ -876,7 +952,11 @@ export async function orchestrateChatStream(
 
           const thoughtMatch = finalText.match(/<thought>([\s\S]*?)<\/thought>/i);
           const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-          const cleanReply = finalText.replace(/<thought>[\s\S]*?<\/thought>/gi, "").trim();
+          const cleanReply = finalText
+            .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+            .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+            .replace(/<tool_result>[\s\S]*?<\/tool_result>/gi, "")
+            .trim();
 
           if (onComplete) {
             try {

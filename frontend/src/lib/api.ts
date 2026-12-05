@@ -314,15 +314,21 @@ export async function fetchWithRetry(
 
   for (let attempt = 0; attempt < effectiveRetries; attempt++) {
     const targetUrl = uniqueUrls[attempt % uniqueUrls.length];
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort("Request timed out"), effectiveTimeout);
+    const onExternalAbort = () => controller.abort(options.signal?.reason || "Cancelled");
+    if (options.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(timeoutId);
+        throw new Error(typeof options.signal.reason === "string" ? options.signal.reason : "Cancelled");
+      }
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort("Request timed out"), effectiveTimeout);
-
       const res = await fetch(targetUrl, {
         ...options,
-        signal: options.signal || controller.signal,
+        signal: controller.signal,
       });
-      clearTimeout(timeoutId);
 
       // Return immediately on success, 4xx, or explicit offline 503 diagnostic (never retry offline brains)
       if (res.ok || res.status < 500 || res.headers.get("X-Steve-Offline") === "true" || res.status === 503) {
@@ -336,6 +342,11 @@ export async function fetchWithRetry(
       }
       if (attempt < effectiveRetries - 1) {
         await new Promise((r) => setTimeout(r, 250 * Math.pow(2, attempt)));
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onExternalAbort);
       }
     }
   }
@@ -463,7 +474,7 @@ export const api = {
       return {
         status: "offline",
         connected: false,
-        engineUrl: data?.engineUrl || "Edge Cloudflare AI",
+        engineUrl: data?.engineUrl || "Tunnel Not Connected",
         latencyMs: data?.latencyMs,
         error: data?.error || `Engine returned HTTP ${response.status}`,
         instructions: data?.instructions || "Start local engine and tunnel.",
@@ -473,7 +484,7 @@ export const api = {
       return {
         status: "offline",
         connected: false,
-        engineUrl: "Edge Cloudflare AI",
+        engineUrl: "Tunnel Not Connected",
         error: `Cannot reach engine health: ${msg}`,
         instructions: "Verify Cloudflare tunnel and python engine are active.",
       };
@@ -1201,7 +1212,7 @@ export const api = {
         activeRoutingMode: (res.mode === "dual" ? "DUAL_BRAIN_COOPERATIVE"
           : res.mode === "brain1_only" ? "PRIMARY_COLAB_ACTIVE"
           : res.mode === "brain2_only" ? "SECONDARY_LOCAL_ACTIVE"
-          : "CLOUD_FALLBACK") as "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK",
+          : "BRAINS_OFFLINE") as "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "BRAINS_OFFLINE",
         lastChecked: res.lastChecked || Date.now(),
         timestamp: res.timestamp || new Date().toISOString(),
       };
@@ -1673,7 +1684,7 @@ export interface LiveBrainStatusResponse {
     state: "ONLINE" | "OFFLINE";
     error?: string;
   };
-  activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK";
+  activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "BRAINS_OFFLINE";
   mode?: "dual" | "brain1_only" | "brain2_only" | "offline";
   lastChecked?: number;
   timestamp: string;

@@ -144,7 +144,9 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
     >
       <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
       <Activity className="w-3 h-3 text-rose-400 shrink-0" />
-      <span className="whitespace-nowrap font-medium">Brains Offline</span>
+      <span className="whitespace-nowrap font-medium">
+        <span className="hidden xl:inline">Brains </span>Offline
+      </span>
     </button>
   );
 };

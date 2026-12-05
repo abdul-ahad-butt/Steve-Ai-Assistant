@@ -427,7 +427,8 @@ export const DeploymentActionCard: React.FC<DeploymentActionCardProps> = ({
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
                           <span>Live on Cloudflare!</span>
                         </span>
-                        {cfDeployResult.deployUrl && (
+                      {cfDeployResult.deployUrl && (
+                        <div className="flex items-center space-x-2">
                           <a
                             href={cfDeployResult.deployUrl}
                             target="_blank"
@@ -437,7 +438,17 @@ export const DeploymentActionCard: React.FC<DeploymentActionCardProps> = ({
                             <span>{cfDeployResult.deployUrl}</span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeployCloudflare()}
+                            className="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 text-[10px] inline-flex items-center space-x-1 cursor-pointer"
+                            title="Redeploy / Refresh live Cloudflare deployment"
+                          >
+                            <RefreshCw className="w-2.5 h-2.5" />
+                            <span>Refresh</span>
+                          </button>
+                        </div>
+                      )}
                       </div>
                       {cfDeployResult.workerUrl && (
                         <div className="text-purple-300">

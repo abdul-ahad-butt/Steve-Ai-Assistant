@@ -352,8 +352,8 @@ async function bridgeAppProjectToD1(
   try {
     // Check if send_to_app_builder tool was already executed
     const appTool = toolExecutions?.find((te: any) => te.tool === "send_to_app_builder");
-    if (appTool?.result?.project?.id) {
-      return String(appTool.result.project.id);
+    if (appTool?.output?.projectId || appTool?.result?.project?.id) {
+      return String(appTool.output?.projectId || appTool.result?.project?.id);
     }
 
     // Check if response contains an HTML app bundle
@@ -625,7 +625,11 @@ export async function handleTelegramWebhook(
   );
 
   // Extract quick option chips & build native inline keyboard
-  const { cleanText, options } = extractQuickOptions(steveResult.reply || steveResult.text);
+  const strippedRaw = (steveResult.reply || steveResult.text)
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_result[\s\S]*?<\/tool_result>/gi, "")
+    .trim();
+  const { cleanText, options } = extractQuickOptions(strippedRaw);
   const inlineKeyboard = buildInlineKeyboard(options);
 
   // Bridge App Builder Project to D1 if generated
@@ -637,7 +641,9 @@ export async function handleTelegramWebhook(
 
   const provider = (steveResult as any).brainProvider || "";
   let brainTag = "[🧠 Brain: Qwythos-9B]";
-  if (provider.includes("consensus") || provider.includes("dual")) {
+  if (provider === "offline") {
+    brainTag = "[⚠️ Brains Offline]";
+  } else if (provider.includes("consensus") || provider.includes("dual")) {
     brainTag = "[🧠 Brain: Qwythos-9B + Gemma-12B]";
   } else if (provider.includes("local") || provider.includes("gemma")) {
     brainTag = "[🧠 Brain: Gemma-12B]";

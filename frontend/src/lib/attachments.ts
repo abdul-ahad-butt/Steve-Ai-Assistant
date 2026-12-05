@@ -213,3 +213,70 @@ export async function extractClipboardAttachments(clipboardData: DataTransfer | 
   if (files.length === 0) return [];
   return processFileList(files, false);
 }
+
+async function readEntryRecursively(entry: any, prefix = "", acc: File[] = [], maxFiles = 30): Promise<File[]> {
+  if (!entry || acc.length >= maxFiles) return acc;
+  if (entry.isFile) {
+    await new Promise<void>((resolve) => {
+      entry.file(
+        (file: File) => {
+          const relPath = prefix ? `${prefix}/${file.name}` : file.name;
+          if (!IGNORED_PATH_PARTS.some((bad) => relPath.replace(/\\/g, "/").includes(bad))) {
+            try {
+              Object.defineProperty(file, "webkitRelativePath", { value: relPath, configurable: true });
+            } catch {}
+            acc.push(file);
+          }
+          resolve();
+        },
+        () => resolve()
+      );
+    });
+  } else if (entry.isDirectory) {
+    const dirName = entry.name || "";
+    const nextPrefix = prefix ? `${prefix}/${dirName}` : dirName;
+    if (IGNORED_PATH_PARTS.some((bad) => nextPrefix.includes(bad.replace(/\//g, "")))) return acc;
+    const reader = entry.createReader();
+    const readAllEntries = async (): Promise<any[]> => {
+      const batch: any[] = [];
+      while (true) {
+        const chunk: any[] = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+        if (!chunk || chunk.length === 0) break;
+        batch.push(...chunk);
+      }
+      return batch;
+    };
+    const entries = await readAllEntries();
+    for (const child of entries) {
+      if (acc.length >= maxFiles) break;
+      await readEntryRecursively(child, nextPrefix, acc, maxFiles);
+    }
+  }
+  return acc;
+}
+
+export async function extractDropAttachments(dataTransfer: DataTransfer | null): Promise<AttachmentItem[]> {
+  if (!dataTransfer) return [];
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const hasEntries = items.some((it) => typeof (it as any).webkitGetAsEntry === "function");
+
+  if (hasEntries) {
+    const collected: File[] = [];
+    let hasDirectory = false;
+    for (const item of items) {
+      const entry = (item as any).webkitGetAsEntry?.();
+      if (entry) {
+        if (entry.isDirectory) hasDirectory = true;
+        await readEntryRecursively(entry, "", collected, 30);
+      }
+    }
+    if (collected.length > 0) {
+      return processFileList(collected, hasDirectory);
+    }
+  }
+
+  if (dataTransfer.files?.length) {
+    return processFileList(dataTransfer.files, false);
+  }
+  return [];
+}

@@ -138,7 +138,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={handleSkillsTools}
-              className={`px-2.5 xl:px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+              className={`px-2 xl:px-3 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                 activeTab === "skills"
                   ? "bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-bold shadow-glow-cyan"
                   : "text-slate-400 hover:text-white"
@@ -146,7 +146,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               title="Manage Universal Skills & Autonomous Tools"
             >
               <Wrench className="w-3.5 h-3.5 shrink-0" />
-              <span>Skills & Tools</span>
+              <span className="hidden xl:inline">Skills & Tools</span>
+              <span className="xl:hidden">Skills</span>
             </button>
 
             <div className="w-px h-4 bg-white/10 mx-0.5 shrink-0" />
@@ -155,7 +156,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={handleToggleHistory}
-              className="px-2.5 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1 cursor-pointer text-slate-400 hover:text-white whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400"
+              className="px-2 xl:px-2.5 py-1.5 rounded-lg font-medium transition-all flex items-center space-x-1 cursor-pointer text-slate-400 hover:text-white whitespace-nowrap focus-visible:ring-2 focus-visible:ring-cyan-400"
               title="Toggle Saved Chats & Project Vault"
             >
               <Clock className="w-3.5 h-3.5 shrink-0" />

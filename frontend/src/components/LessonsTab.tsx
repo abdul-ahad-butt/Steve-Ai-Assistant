@@ -559,7 +559,7 @@ export const LessonsTab: React.FC = () => {
                     ? "Google Gemini 2.0"
                     : hasClaudeKey
                     ? "Anthropic Claude 3.5"
-                    : "Workers AI Edge"}
+                    : "Steve Active Brains"}
                 </div>
               </div>
             </div>

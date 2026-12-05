@@ -434,38 +434,9 @@ Respond STRICTLY with valid JSON with these exact keys:
     }
   }
 
-  // STEP 3: Fallback to Cloudflare Workers AI
-  if (!lesson && env.AI) {
-    try {
-      const singlePrompt = `${pass1Prompt}\n\nAlso include code_pattern and troubleshooting_checklist in the JSON.`;
-      const aiResponse = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
-        messages: [
-          {
-            role: "system",
-            content: "You are an elite Principal Systems Architect mentoring an AI agent named Steve. Respond strictly with valid JSON.",
-          },
-          { role: "user", content: singlePrompt },
-        ],
-        max_tokens: 1500,
-      });
-      const rawText = aiResponse?.response || (typeof aiResponse === "string" ? aiResponse : "{}");
-      const parsed = parseSafeJson<any>(rawText);
-      lesson = {
-        topic,
-        dialogue_log: parsed.theoretical_foundations || parsed.dialogue_log || `Autonomous study on ${topic}.`,
-        axioms: parsed.key_axioms || parsed.axioms || `Core axioms for ${topic}.`,
-        code_pattern: parsed.code_pattern || `// Implementation reference for ${topic}`,
-        failure_modes: parsed.failure_modes || `Edge cases for ${topic}.`,
-      };
-      mentorName = "Cloudflare Workers AI (Llama 3.3)";
-    } catch (cfErr) {
-      console.warn("[MENTOR] Workers AI fallback failed:", cfErr);
-    }
-  }
-
-  // STEP 4: Bulletproof Synthetic Masterclass Fallback (NEVER crash session!)
+  // STEP 3: Fallback to Synthetic Masterclass if Brain 1, Brain 2 & configured direct APIs are unavailable (NEVER Cloudflare Workers AI!)
   if (!lesson) {
-    mentorName = geminiKey ? "Google Gemini 2.0 (Resilience Fallback)" : "Steve Edge Intelligence";
+    mentorName = geminiKey ? "Google Gemini 2.0 (Resilience Fallback)" : "Steve Engineering Knowledge Base";
     lesson = createSyntheticMasterclass(topic, mentorName);
   }
 

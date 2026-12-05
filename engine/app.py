@@ -239,8 +239,33 @@ init_model_if_available()
 # Schemas
 class ChatMessage(BaseModel):
     role: str
-    content: str
+    content: Union[str, List[Dict[str, Any]], Any] = ""
     image: Optional[str] = None
+
+
+def _extract_text_and_images(raw_content: Any, explicit_image: Optional[str] = None) -> tuple[str, List[str]]:
+    """Normalizes OpenAI string or multimodal content arrays into plain text + image URLs/data."""
+    images: List[str] = []
+    if explicit_image:
+        images.append(explicit_image)
+    if isinstance(raw_content, str):
+        return raw_content, images
+    if isinstance(raw_content, list):
+        parts: List[str] = []
+        for item in raw_content:
+            if isinstance(item, dict):
+                itype = item.get("type")
+                if itype == "text" and item.get("text"):
+                    parts.append(str(item["text"]))
+                elif itype == "image_url":
+                    img_obj = item.get("image_url")
+                    url = img_obj.get("url") if isinstance(img_obj, dict) else img_obj
+                    if url:
+                        images.append(str(url))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts), images
+    return (str(raw_content) if raw_content is not None else ""), images
 
 class EscalationConfigModel(BaseModel):
     allow_escalation: Optional[bool] = False
@@ -443,6 +468,7 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
             "  <meta charset=\"UTF-8\">\n"
             "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover\">\n"
             "  <meta name=\"theme-color\" content=\"#0a0f1d\">\n"
+            "  <meta name=\"mobile-web-app-capable\" content=\"yes\">\n"
             "  <meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n"
             "  <link rel=\"manifest\" href=\"manifest.json\">\n"
             "  <title>Mobile Expense Tracker</title>\n"
@@ -631,6 +657,8 @@ def root():
 async def health_check():
     uptime = time.time() - START_TIME
     return {
+        "ok": True,
+        "online": True,
         "status": "healthy",
         "model": "Gemma-4-12b-it (17GB)",
         "backend": LOADED_BACKEND,
@@ -726,21 +754,76 @@ async def api_local_ingest_qna(req: QnAIngestRequest):
         "vault_file": VAULT_PATH
     }
 
-# Endpoint 1: Direct /api/chat (matches curl test in master prompt)
+def _prepare_normalized_messages(
+    raw_messages: List[Any],
+    explicit_image: Optional[str] = None,
+) -> tuple[List[Dict[str, str]], Optional[str], List[str]]:
+    """Extracts system prompt, normalized plain-text messages, and attached images."""
+    system_parts: List[str] = []
+    normalized: List[Dict[str, str]] = []
+    collected_images: List[str] = []
+    if explicit_image:
+        collected_images.append(explicit_image)
+
+    for m in raw_messages:
+        role = m.get("role", "user") if isinstance(m, dict) else m.role
+        raw_content = m.get("content", "") if isinstance(m, dict) else m.content
+        msg_image = m.get("image") if isinstance(m, dict) else getattr(m, "image", None)
+        text, imgs = _extract_text_and_images(raw_content, msg_image)
+        if imgs:
+            collected_images.extend(imgs)
+        if role == "system":
+            if text.strip():
+                system_parts.append(text.strip())
+        else:
+            normalized.append({"role": role, "content": text})
+
+    if collected_images and normalized and normalized[-1].get("role") == "user":
+        img_note = f"\n\n[Visual Attachment Metadata: {len(collected_images)} image(s) attached for inspection]"
+        if "[Visual Attachment" not in normalized[-1]["content"]:
+            normalized[-1]["content"] = (normalized[-1]["content"] + img_note).strip()
+
+    system_prompt = "\n\n".join(system_parts) if system_parts else None
+    return normalized, system_prompt, collected_images
+
+
+async def _collect_agent_loop_text(
+    messages_dicts: List[Dict[str, str]],
+    system_prompt: Optional[str] = None,
+    escalation_config: Optional[Any] = None,
+) -> str:
+    collected_tokens: List[str] = []
+    async for sse_chunk in agent_loop.run(
+        messages_dicts,
+        system_prompt=system_prompt,
+        escalation_config=escalation_config,
+    ):
+        for line in sse_chunk.split("\n"):
+            if line.startswith("data: ") and not line.startswith("data: [DONE]"):
+                try:
+                    payload = json.loads(line[6:])
+                    if payload.get("type") == "token" and payload.get("content"):
+                        collected_tokens.append(payload["content"])
+                except Exception:
+                    pass
+    return "".join(collected_tokens)
+
+
+# Endpoint 1: Direct /api/chat
 @app.post("/api/chat")
 async def direct_chat(req: Request):
     data = await req.json()
     messages_data = data.get("messages", [])
-    messages = [ChatMessage(**m) for m in messages_data]
     image_data = data.get("image")
+    messages_dicts, system_prompt, _ = _prepare_normalized_messages(messages_data, explicit_image=image_data)
 
-    user_query = ""
-    for msg in messages:
-        if msg.role == "user":
-            user_query = msg.content
-
+    user_query = next((m["content"] for m in reversed(messages_dicts) if m.get("role") == "user"), "")
     vault_context = get_relevant_vault_axioms(user_query)
-    reply_text = generate_dynamic_response(messages, image_data, vault_context=vault_context)
+
+    reply_text = await _collect_agent_loop_text(messages_dicts, system_prompt=system_prompt)
+    if not reply_text:
+        normalized_objs = [ChatMessage(role=m["role"], content=m["content"]) for m in messages_dicts]
+        reply_text = generate_dynamic_response(normalized_objs, image_data, vault_context=vault_context)
 
     return {
         "reply": reply_text,
@@ -755,13 +838,10 @@ async def direct_chat(req: Request):
 async def direct_chat_stream(req: Request):
     data = await req.json()
     messages_data = data.get("messages", [])
-    messages_dicts = [
-        {"role": m.get("role", "user") if isinstance(m, dict) else m.role,
-         "content": m.get("content", "") if isinstance(m, dict) else m.content}
-        for m in messages_data
-    ]
+    image_data = data.get("image")
+    messages_dicts, system_prompt, _ = _prepare_normalized_messages(messages_data, explicit_image=image_data)
     return StreamingResponse(
-        agent_loop.run(messages_dicts),
+        agent_loop.run(messages_dicts, system_prompt=system_prompt),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -775,12 +855,16 @@ async def direct_chat_stream(req: Request):
 async def chat_completions(req: ChatCompletionRequest):
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created_ts = int(time.time())
-    messages_dicts = [{"role": m.role, "content": m.content} for m in req.messages]
+    messages_dicts, system_prompt, _ = _prepare_normalized_messages(req.messages, explicit_image=req.image)
 
     # SSE streaming if requested
     if req.stream:
         return StreamingResponse(
-            agent_loop.run(messages_dicts, escalation_config=req.escalation_config),
+            agent_loop.run(
+                messages_dicts,
+                system_prompt=system_prompt,
+                escalation_config=req.escalation_config,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -790,22 +874,16 @@ async def chat_completions(req: ChatCompletionRequest):
         )
 
     # Non-streaming JSON response: run agent_loop and collect token deltas
-    collected_tokens = []
-    async for sse_chunk in agent_loop.run(messages_dicts, escalation_config=req.escalation_config):
-        for line in sse_chunk.split("\n"):
-            if line.startswith("data: ") and not line.startswith("data: [DONE]"):
-                try:
-                    payload = json.loads(line[6:])
-                    if payload.get("type") == "token" and payload.get("content"):
-                        collected_tokens.append(payload["content"])
-                except Exception:
-                    pass
-
-    full_response_text = "".join(collected_tokens)
+    full_response_text = await _collect_agent_loop_text(
+        messages_dicts,
+        system_prompt=system_prompt,
+        escalation_config=req.escalation_config,
+    )
     if not full_response_text:
-        full_response_text = generate_dynamic_response(req.messages, req.image)
+        normalized_objs = [ChatMessage(role=m["role"], content=m["content"]) for m in messages_dicts]
+        full_response_text = generate_dynamic_response(normalized_objs, req.image)
 
-    prompt_tokens = sum(len(m.content.split()) for m in req.messages)
+    prompt_tokens = sum(len(m["content"].split()) for m in messages_dicts)
     completion_tokens = len(full_response_text.split())
 
     return ChatCompletionResponse(
@@ -1041,15 +1119,20 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
 
     logger.info(f"[SHELL-EXEC] Running in {work_dir}: {req.command}")
     start_t = time.time()
-    try:
-        proc = subprocess.run(
+    def _exec_sync():
+        return subprocess.run(
             shell_args,
             cwd=work_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
+
+    try:
+        proc = await asyncio.to_thread(_exec_sync)
         duration_ms = int((time.time() - start_t) * 1000)
         return {
             "success": proc.returncode == 0,
@@ -1192,102 +1275,110 @@ async def voice_synthesize(request: Request):
         headers=headers
     )
 
+def _discover_tunnel_url_blocking(engine_dir: str) -> Optional[str]:
+    """Synchronously resolves the active Brain 2 tunnel URL (executed off the asyncio event loop)."""
+    import re
+    import urllib.request
+
+    env_url = os.getenv("STEVE_TUNNEL_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+
+    # Check live local cloudflared metrics APIs (default 20242 and fallbacks)
+    for port in (20242, 20241, 20243, 20244, 20245):
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/quicktunnel", headers={"User-Agent": "Steve-Engine"})
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    hostname = str(data.get("hostname") or "").strip()
+                    if hostname:
+                        return hostname if hostname.startswith("http") else f"https://{hostname}"
+        except Exception:
+            pass
+
+    # Fallback: tunnel_info.json maintained by wake_gemma_brain2.py (must be recent < 120s or verified)
+    info_path = os.path.join(engine_dir, "tunnel_info.json")
+    if os.path.isfile(info_path):
+        try:
+            with open(info_path, "r", encoding="utf-8", errors="ignore") as f:
+                info = json.load(f)
+                cand = str(info.get("tunnel_url") or "").strip()
+                if cand.startswith("https://") and "trycloudflare.com" in cand:
+                    return cand.rstrip("/")
+        except Exception:
+            pass
+
+    # Fallback: scan log files for latest quick-tunnel URL
+    for log_cand in ("wake_gemma.log", "cloudflared.log", "../cloudflared.log", "tunnel.log"):
+        cand_path = os.path.abspath(os.path.join(engine_dir, log_cand))
+        if os.path.isfile(cand_path):
+            try:
+                with open(cand_path, "r", encoding="utf-8", errors="ignore") as lf:
+                    content = lf.read()
+                    matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", content)
+                    if matches:
+                        return matches[-1].rstrip("/")
+            except Exception:
+                pass
+    return None
+
+
+def _post_tunnel_registration_blocking(clean_tunnel: str, endpoints: List[str], sync_key: str) -> Optional[str]:
+    """Posts Brain 2 live tunnel URL off the event loop so FastAPI health checks stay responsive."""
+    import urllib.request
+
+    payload = json.dumps({
+        "brain": "brain2_gemma",
+        "url": clean_tunnel,
+        "syncKey": sync_key,
+    }).encode("utf-8")
+
+    for ep in endpoints:
+        try:
+            req = urllib.request.Request(
+                ep,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-sync-key": sync_key,
+                    "User-Agent": "Steve-Laptop-Engine/3.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                if resp.status in (200, 201):
+                    return ep
+        except Exception:
+            pass
+    return None
+
+
 async def background_tunnel_sync():
     """
-    Immediately on boot and periodically every 30s discovers the Cloudflare Tunnel URL
-    and registers Brain 2 (Gemma-12B) with Cloudflare Edge Worker + D1/KV.
+    Immediately on boot (~1.5s) and every 30s discovers the active Cloudflare Tunnel URL
+    and registers Brain 2 (Gemma-12B) with Cloudflare Edge Worker + D1/KV without blocking asyncio.
     """
     worker_url = os.getenv("STEVE_WORKER_URL", "https://steve-ai-assistant.pages.dev").rstrip("/")
     direct_worker = os.getenv("STEVE_DIRECT_WORKER_URL", "https://steve-ai-assistant.ahad35738.workers.dev").rstrip("/")
     sync_key = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
     engine_dir = os.path.dirname(os.path.abspath(__file__))
+    endpoints = [
+        f"{direct_worker}/api/system/register-brain",
+        f"{worker_url}/api/system/register-brain",
+        f"{direct_worker}/api/brain/register",
+        f"{worker_url}/api/brain/register",
+    ]
 
-    await asyncio.sleep(3)
+    await asyncio.sleep(1.5)
 
     while True:
         try:
-            tunnel_url = None
-            # 1. Check environment variable
-            env_url = os.getenv("STEVE_TUNNEL_URL", "").strip()
-            if env_url:
-                tunnel_url = env_url
-
-            # 2. Check live local cloudflared quicktunnel metrics API
-            if not tunnel_url:
-                try:
-                    import urllib.request
-                    req = urllib.request.Request("http://127.0.0.1:20242/quicktunnel", headers={"User-Agent": "Steve-Engine"})
-                    with urllib.request.urlopen(req, timeout=1.5) as resp:
-                        if resp.status == 200:
-                            data = json.loads(resp.read().decode("utf-8"))
-                            tunnel_url = data.get("hostname")
-                            if tunnel_url and not tunnel_url.startswith("http"):
-                                tunnel_url = f"https://{tunnel_url}"
-                except Exception:
-                    pass
-
-            # 3. Check tunnel_info.json maintained by wake_gemma_brain2.py
-            if not tunnel_url:
-                info_path = os.path.join(engine_dir, "tunnel_info.json")
-                if os.path.isfile(info_path):
-                    try:
-                        with open(info_path, "r", encoding="utf-8", errors="ignore") as f:
-                            info = json.load(f)
-                            cand = str(info.get("tunnel_url") or "").strip()
-                            if cand.startswith("https://") and "trycloudflare.com" in cand:
-                                tunnel_url = cand
-                    except Exception:
-                        pass
-
-            # 4. Check wake_gemma.log / cloudflared.log / tunnel.log files
-            if not tunnel_url:
-                for log_cand in ["wake_gemma.log", "cloudflared.log", "../cloudflared.log", "tunnel.log"]:
-                    cand_path = os.path.abspath(os.path.join(engine_dir, log_cand))
-                    if os.path.isfile(cand_path):
-                        try:
-                            import re
-                            with open(cand_path, "r", encoding="utf-8", errors="ignore") as lf:
-                                content = lf.read()
-                                matches = re.findall(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", content)
-                                if matches:
-                                    tunnel_url = matches[-1]
-                                    break
-                        except Exception:
-                            pass
-
+            tunnel_url = await asyncio.to_thread(_discover_tunnel_url_blocking, engine_dir)
             if tunnel_url:
-                clean_tunnel = tunnel_url.rstrip("/")
-                payload = json.dumps({
-                    "brain": "brain2_gemma",
-                    "url": clean_tunnel,
-                    "syncKey": sync_key,
-                }).encode("utf-8")
-
-                endpoints = [
-                    f"{direct_worker}/api/system/register-brain",
-                    f"{worker_url}/api/system/register-brain",
-                    f"{direct_worker}/api/brain/register",
-                    f"{worker_url}/api/brain/register",
-                ]
-                for ep in endpoints:
-                    try:
-                        import urllib.request
-                        req = urllib.request.Request(
-                            ep,
-                            data=payload,
-                            headers={
-                                "Content-Type": "application/json",
-                                "x-sync-key": sync_key,
-                                "User-Agent": "Steve-Laptop-Engine/3.0",
-                            },
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req, timeout=5) as resp:
-                            if resp.status == 200:
-                                logger.info(f"[BRAIN-SYNC] Registered Brain 2 live tunnel URL to {ep}: {clean_tunnel}")
-                                break
-                    except Exception:
-                        pass
+                registered_ep = await asyncio.to_thread(_post_tunnel_registration_blocking, tunnel_url, endpoints, sync_key)
+                if registered_ep:
+                    logger.info(f"[BRAIN-SYNC] Registered Brain 2 live tunnel URL to {registered_ep}: {tunnel_url}")
         except Exception as e:
             logger.debug(f"[BRAIN-SYNC] Heartbeat notice: {e}")
 

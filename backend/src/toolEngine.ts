@@ -93,12 +93,13 @@ export async function executeToolCall(
       // 1. send_to_app_builder
       // ═══════════════════════════════════════════════════════════════════════
       case "send_to_app_builder": {
-        const title = String(args.title || args.folderName || "Steve Generated App").trim();
-        const rawFolder = String(args.folderName || title)
+        const title = String(args.title || args.projectName || args.folderName || "Steve Generated App").trim();
+        const rawFolder = String(args.folderName || args.projectName || title)
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, "-")
           .replace(/^-+|-+$/g, "")
           .slice(0, 48) || `steve-app-${Date.now()}`;
+        const sessionId = String(args.sessionId || "").trim();
         const description = args.description || "Generated interactive application ready for live preview.";
         const rawFiles: Array<{ path: string; content: string }> = Array.isArray(args.files) ? args.files : [];
 
@@ -153,9 +154,9 @@ export async function executeToolCall(
             `).run();
 
             await db.prepare(`
-              INSERT OR REPLACE INTO saved_projects (id, name, slug, framework, files_json, deploy_status, updated_at)
-              VALUES (?, ?, ?, 'pwa', ?, 'ready', CURRENT_TIMESTAMP)
-            `).bind(projectId, rawFolder, rawFolder, JSON.stringify(filesMap)).run();
+              INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
+            `).bind(projectId, sessionId, rawFolder, rawFolder, String(args.stack || "pwa"), JSON.stringify(filesMap)).run();
           } catch (pErr: any) {
             console.warn("[TOOL-ENGINE] Auto-save project notice:", pErr?.message);
           }
@@ -818,7 +819,7 @@ export async function executeToolCall(
           clearTimeout(tid);
 
           if (resp.status === 530 || resp.status === 502 || resp.status === 503) {
-            markBrainOffline("brain2", true);
+            markBrainOffline("brain2", true, env);
             return {
               callId, tool: toolName, args, status: "error",
               output: { offline: true, error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat..." },
@@ -970,6 +971,59 @@ export function extractFilesFromMarkdown(reply: string): Record<string, string> 
 }
 
 /**
+ * Extracts multi-file code from either <tool_call> send_to_app_builder blocks OR markdown ```filepath:...``` fences.
+ */
+export function extractFilesFromResponse(
+  rawText: string,
+  toolExecutions?: ToolExecutionResult[]
+): { files: Record<string, string>; projectName?: string; description?: string; stack?: string } {
+  const files: Record<string, string> = {};
+  let projectName: string | undefined;
+  let description: string | undefined;
+  let stack: string | undefined;
+
+  if (Array.isArray(toolExecutions)) {
+    const appTool = toolExecutions.find((t) => t.tool === "send_to_app_builder" && t.status === "success");
+    const toolFiles = appTool?.output?.files;
+    if (toolFiles && typeof toolFiles === "object") {
+      Object.assign(files, toolFiles);
+      projectName = appTool?.output?.projectName || appTool?.output?.folderName;
+      description = appTool?.output?.description;
+    }
+  }
+
+  if (Object.keys(files).length === 0) {
+    for (const tc of parseToolCallsFromText(rawText)) {
+      if (tc.tool === "send_to_app_builder") {
+        const a = tc.args || {};
+        projectName = projectName || a.projectName || a.folderName || a.title;
+        description = description || a.description;
+        stack = stack || a.stack;
+        if (Array.isArray(a.files)) {
+          for (const f of a.files) {
+            if (f && typeof f.path === "string" && typeof f.content === "string") {
+              files[f.path.replace(/^\/+/, "")] = f.content;
+            }
+          }
+        } else if (a.files && typeof a.files === "object") {
+          for (const [k, v] of Object.entries(a.files)) {
+            if (typeof v === "string") {
+              files[k.replace(/^\/+/, "")] = v;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (Object.keys(files).length === 0) {
+    Object.assign(files, extractFilesFromMarkdown(rawText));
+  }
+
+  return { files, projectName, description, stack };
+}
+
+/**
  * Runs tool loop over assistant response text, executing any detected tool calls
  * and automatically promoting markdown-scaffolded apps into App Builder when applicable.
  */
@@ -978,7 +1032,8 @@ export async function runAutonomousToolLoop(
   env: any,
   db?: any,
   brainUsed?: string,
-  userQuery?: string
+  userQuery?: string,
+  sessionId?: string
 ): Promise<{
   finalText: string;
   toolExecutions: ToolExecutionResult[];
@@ -988,7 +1043,11 @@ export async function runAutonomousToolLoop(
   let modifiedText = responseText;
 
   for (const call of toolCalls) {
-    const execResult = await executeToolCall(call, env, db, brainUsed);
+    const enrichedCall =
+      call.tool === "send_to_app_builder" && sessionId && !call.args?.sessionId
+        ? { ...call, args: { ...call.args, sessionId } }
+        : call;
+    const execResult = await executeToolCall(enrichedCall, env, db, brainUsed);
     toolExecutions.push(execResult);
 
     const resultBlock = `\n\n<tool_result tool="${execResult.tool}" status="${execResult.status}">
@@ -1018,6 +1077,7 @@ ${execResult.formattedSummary}
           args: {
             title: folderSlug,
             folderName: folderSlug,
+            sessionId: sessionId || "",
             description: (userQuery || "Autonomously generated application").slice(0, 120),
             files: extracted,
           },
