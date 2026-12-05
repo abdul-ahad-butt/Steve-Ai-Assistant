@@ -70,9 +70,17 @@ import {
   orchestrateChatStream,
   BrainTopology,
   resolveDynamicBrainUrls,
+  resolveDynamicBrainRecords,
+  sanitizeBrainUrl,
   invalidateBrainUrl,
   markBrainOffline,
 } from "./brainOrchestrator";
+import {
+  buildStandaloneBundleHtml,
+  ensureAppReleasesSchema,
+  getLatestAppManifest,
+  publishProjectRelease,
+} from "./releaseEngine";
 import {
   pushProjectToGitHub,
   deployToCloudflare,
@@ -238,10 +246,14 @@ app.use("*", async (c, next) => {
     c.env.KV_MEMORY = envAny["Steve-KV"];
   }
 
-  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
-  c.env.COLAB_QWYTHOS_API_URL = colabUrl;
-  c.env.ENGINE_URL = engineUrl;
-  c.env.ENGINE_API_URL = engineUrl;
+  const reqPath = new URL(c.req.url).pathname;
+  const fresh = c.req.query("fresh") === "1";
+  if (!reqPath.includes("/register-brain") && !reqPath.includes("/brain/register")) {
+    const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env, fresh);
+    c.env.COLAB_QWYTHOS_API_URL = colabUrl;
+    c.env.ENGINE_URL = engineUrl;
+    c.env.ENGINE_API_URL = engineUrl;
+  }
 
   await next();
 });
@@ -445,26 +457,26 @@ app.get("/api/health/deep", async (c) => {
 });
 
 app.get("/api/engine/health", async (c) => {
-  const { engineUrl: resolvedEngineUrl } = await resolveDynamicBrainUrls(c.env);
-  const engineUrl = (resolvedEngineUrl || "").replace(/\/+$/, "");
-  const hasRemoteTunnel = Boolean(engineUrl && !engineUrl.includes("127.0.0.1") && !engineUrl.includes("localhost"));
+  const { engineUrl: resolvedEngineUrl } = await resolveDynamicBrainUrls(c.env, c.req.query("fresh") === "1");
+  const engineUrl = sanitizeBrainUrl(resolvedEngineUrl, (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1");
+  const hasRemoteTunnel = Boolean(engineUrl);
 
   if (hasRemoteTunnel) {
     const startTime = Date.now();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
+    const timeoutId = setTimeout(() => controller.abort(), 3500);
 
     try {
       const res = await fetch(`${engineUrl}/health`, {
         method: "GET",
-        headers: { "User-Agent": "Steve-Edge-Backend/4.5" },
+        headers: { "User-Agent": "Steve-Edge-Backend/5.0" },
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
 
       const latencyMs = Date.now() - startTime;
       if (res.ok) {
-        const data = await res.json().catch(() => ({}));
+        const data: any = await res.json().catch(() => ({}));
         return c.json({
           status: "online",
           online: true,
@@ -472,16 +484,15 @@ app.get("/api/engine/health", async (c) => {
           mode: "tunnel",
           engineUrl,
           latencyMs,
-          model: "Gemma-4-12b-it (Local via Tunnel)",
+          model: data?.model || "Gemma-4-12B-IT (Local via Tunnel)",
           details: data,
         });
       }
-      if (res.status === 530 || res.status === 502 || res.status === 503) {
-        markBrainOffline("brain2", true);
+      if (res.status === 530) {
+        markBrainOffline("brain2", true, c.env, true, "Cloudflare tunnel returned HTTP 530");
       }
     } catch {
       clearTimeout(timeoutId);
-      markBrainOffline("brain2", true);
     }
   }
 
@@ -490,22 +501,24 @@ app.get("/api/engine/health", async (c) => {
     online: false,
     connected: false,
     mode: "offline",
-    model: "Brain 2 (Gemma-4-12b-it)",
+    model: "Gemma-4-12B-IT",
     engineUrl: engineUrl || "Not registered",
     latencyMs: 0,
-    error: "Brain 2 local tunnel is offline or not connected.",
+    error: engineUrl ? "Local engine health check did not respond" : "No public Brain 2 Quick Tunnel registered",
     instructions: "Start your laptop engine (wake_gemma_brain2.py) to bring Brain 2 online.",
   }, 200);
 });
 
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
 app.get("/api/engine/config", optionalAuth, async (c) => {
-  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(c.env);
+  const records = await resolveDynamicBrainRecords(c.env, true);
   return c.json({
-    tunnelUrl: engineUrl,
-    engineUrl: engineUrl,
-    isCustomTunnel: Boolean(engineUrl && !engineUrl.includes("127.0.0.1")),
-    colabApiUrl: colabUrl,
+    tunnelUrl: records.brain2.url,
+    engineUrl: records.brain2.url,
+    isCustomTunnel: Boolean(records.brain2.url && !records.brain2.url.includes("127.0.0.1")),
+    colabApiUrl: records.brain1.url,
+    brain1Meta: records.brain1,
+    brain2Meta: records.brain2,
     dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
 });
@@ -514,71 +527,79 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const db = c.env.DB || (c.env as any).STEVE_DB;
+    const allowLoopback = (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1";
     const testResults: Record<string, any> = {};
+    const nowMs = Date.now();
 
-    // 1. Process Colab Brain URL update
-    if (body.colabApiUrl !== undefined && String(body.colabApiUrl).trim()) {
-      let rawColab = String(body.colabApiUrl).trim();
-      if (!/^https?:\/\//i.test(rawColab)) rawColab = `https://${rawColab}`;
-      try {
-        const parsedColab = new URL(rawColab);
-        const cleanColab = `${parsedColab.protocol}//${parsedColab.host}${parsedColab.pathname === "/" ? "" : parsedColab.pathname}`.replace(/\/+$/, "");
-        c.env.COLAB_QWYTHOS_API_URL = cleanColab;
+    const saveBrainConfig = async (brainKey: "brain1" | "brain2", rawInput: string) => {
+      const cleanUrl = sanitizeBrainUrl(rawInput, allowLoopback);
+      if (!cleanUrl) return null;
+      const endpointId = brainKey === "brain1" ? "brain1_qwythos" : "brain2_gemma";
+      const cfgKey = brainKey === "brain1" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+      const recKey = brainKey === "brain1" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
+      const modelName = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
 
-        if (c.env.KV_MEMORY) {
-          try { await c.env.KV_MEMORY.put("STEVE_COLAB_URL", cleanColab); } catch {}
-        }
-        if (db) {
-          try {
-            await db.prepare("CREATE TABLE IF NOT EXISTS brain_endpoints (id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
-            await db.prepare("INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES ('brain1_qwythos', ?, CURRENT_TIMESTAMP)").bind(cleanColab).run();
-            await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_COLAB_URL', ?, CURRENT_TIMESTAMP)").bind(cleanColab).run();
-          } catch {}
-        }
-        invalidateBrainUrl("brain1");
-        testResults.brain1 = await pingBrainHealth(cleanColab, 2500);
-      } catch {
-        return c.json({ error: "Invalid Colab URL format" }, 400);
+      if (brainKey === "brain1") {
+        c.env.COLAB_QWYTHOS_API_URL = cleanUrl;
+      } else {
+        c.env.ENGINE_URL = cleanUrl;
+        c.env.ENGINE_API_URL = cleanUrl;
       }
+
+      if (c.env.KV_MEMORY) {
+        await Promise.allSettled([
+          c.env.KV_MEMORY.put(cfgKey, cleanUrl),
+          c.env.KV_MEMORY.put(
+            recKey,
+            JSON.stringify({
+              url: cleanUrl,
+              model: modelName,
+              gitCommit: "",
+              status: "online",
+              lastHeartbeat: nowMs,
+              source: "manual-settings",
+            })
+          ),
+        ]);
+      }
+      if (db) {
+        await ensureDatabaseSchema(db).catch(() => {});
+        await Promise.allSettled([
+          db.prepare(
+            "INSERT OR REPLACE INTO brain_endpoints (id, url, model, status, last_heartbeat, source, updated_at) VALUES (?, ?, ?, 'online', ?, 'manual-settings', CURRENT_TIMESTAMP)"
+          ).bind(endpointId, cleanUrl, modelName, nowMs).run(),
+          db.prepare(
+            "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+          ).bind(cfgKey, cleanUrl).run(),
+        ]);
+      }
+      invalidateBrainUrl(brainKey);
+      return pingBrainHealth(cleanUrl, 3500);
+    };
+
+    if (body.colabApiUrl !== undefined && String(body.colabApiUrl).trim()) {
+      const probe1 = await saveBrainConfig("brain1", String(body.colabApiUrl).trim());
+      if (!probe1) return c.json({ error: "Invalid public Colab URL format (loopback disallowed in Edge Worker)" }, 400);
+      testResults.brain1 = probe1;
     }
 
-    // 2. Process Local Engine / Tunnel URL update
     const rawEngine = body.tunnelUrl !== undefined ? body.tunnelUrl : body.engineUrl;
     if (rawEngine !== undefined && String(rawEngine).trim()) {
-      let rawEngineStr = String(rawEngine).trim();
-      if (!/^https?:\/\//i.test(rawEngineStr)) rawEngineStr = `https://${rawEngineStr}`;
-      try {
-        const parsedEngine = new URL(rawEngineStr);
-        const cleanEngine = `${parsedEngine.protocol}//${parsedEngine.host}${parsedEngine.pathname === "/" ? "" : parsedEngine.pathname}`.replace(/\/+$/, "");
-        c.env.ENGINE_URL = cleanEngine;
-        c.env.ENGINE_API_URL = cleanEngine;
-
-        if (c.env.KV_MEMORY) {
-          try { await c.env.KV_MEMORY.put("STEVE_TUNNEL_URL", cleanEngine); } catch {}
-        }
-        if (db) {
-          try {
-            await db.prepare("CREATE TABLE IF NOT EXISTS brain_endpoints (id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)").run();
-            await db.prepare("INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES ('brain2_gemma', ?, CURRENT_TIMESTAMP)").bind(cleanEngine).run();
-            await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('STEVE_TUNNEL_URL', ?, CURRENT_TIMESTAMP)").bind(cleanEngine).run();
-          } catch {}
-        }
-        invalidateBrainUrl("brain2");
-        testResults.brain2 = await pingBrainHealth(cleanEngine, 2500);
-      } catch {
-        return c.json({ error: "Invalid Engine/Tunnel URL format" }, 400);
-      }
+      const probe2 = await saveBrainConfig("brain2", String(rawEngine).trim());
+      if (!probe2) return c.json({ error: "Invalid public Brain 2 Tunnel URL format (loopback disallowed in Edge Worker)" }, 400);
+      testResults.brain2 = probe2;
     }
 
-    await getBrainTopology(c.env, true);
+    const topology = await getBrainTopology(c.env, true);
     const currentUrls = await resolveDynamicBrainUrls(c.env, true);
 
     return c.json({
       success: true,
-      message: "Brain endpoints updated successfully in D1 and edge cache",
+      message: "Brain endpoints saved to KV + D1 with instant global activation",
       colabApiUrl: currentUrls.colabUrl,
       engineUrl: currentUrls.engineUrl,
       tunnelUrl: currentUrls.engineUrl,
+      topology,
       health: testResults,
     });
   } catch (err: unknown) {
@@ -591,10 +612,10 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
 const handleBrainRegister = async (c: any) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    let brain = String(body.brain || "").trim().toLowerCase();
-    if (brain === "brain1" || brain === "qwythos" || brain === "brain1_qwythos") {
+    let brain = String(body.brain || body.brainId || body.id || "").trim().toLowerCase();
+    if (brain === "brain1" || brain === "brain1_qwythos" || brain.includes("qwythos") || brain.includes("mythos")) {
       brain = "brain1_qwythos";
-    } else if (brain === "brain2" || brain === "gemma" || brain === "brain2_gemma") {
+    } else if (brain === "brain2" || brain === "brain2_gemma" || brain.includes("gemma") || brain.includes("local")) {
       brain = "brain2_gemma";
     }
 
@@ -612,49 +633,54 @@ const handleBrainRegister = async (c: any) => {
       return c.json({ error: "Invalid brain identifier. Must be 'brain1'/'brain1_qwythos' or 'brain2'/'brain2_gemma'" }, 400);
     }
 
-    if (!rawUrl) {
-      return c.json({ error: "URL is required" }, 400);
+    const allowLoopback = (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1";
+    const cleanUrl = sanitizeBrainUrl(rawUrl, allowLoopback);
+    if (!cleanUrl) {
+      return c.json({ error: "Valid external https:// URL is required" }, 400);
     }
 
-    let cleanUrl = rawUrl;
-    if (!/^https?:\/\//i.test(cleanUrl)) {
-      cleanUrl = `https://${cleanUrl}`;
+    const defaultModel = brain === "brain1_qwythos" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
+    const modelName = String(body.model || defaultModel).trim() || defaultModel;
+    const gitCommit = String(body.git_commit || body.gitCommit || "").trim();
+    const statusText = String(body.status || "online").trim() || "online";
+    const nowMs = Date.now();
+
+    const probe = await pingBrainHealth(cleanUrl, 3500);
+
+    const recordJson = JSON.stringify({
+      url: cleanUrl,
+      model: modelName,
+      gitCommit,
+      status: statusText,
+      lastHeartbeat: nowMs,
+      source: "auto-register",
+    });
+
+    const configKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+    const recordKey = brain === "brain1_qwythos" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
+
+    if (c.env.KV_MEMORY) {
+      await Promise.allSettled([
+        c.env.KV_MEMORY.put(configKey, cleanUrl),
+        c.env.KV_MEMORY.put(recordKey, recordJson),
+      ]);
     }
-    cleanUrl = cleanUrl.replace(/\/+$/, "");
 
-    // Quick verification probe with 3s timeout
-    const probe = await pingBrainHealth(cleanUrl, 3000);
-
-    // Persist to D1
     const db = c.env.DB || (c.env as any).STEVE_DB;
     if (db) {
       try {
-        await db.prepare(`
-          CREATE TABLE IF NOT EXISTS brain_endpoints (
-            id TEXT PRIMARY KEY,
-            url TEXT NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-          )
-        `).run();
-
-        await db.prepare(`
-          INSERT OR REPLACE INTO brain_endpoints (id, url, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-        `).bind(brain, cleanUrl).run();
-
-        const configKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
-        await db.prepare(`
-          INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-        `).bind(configKey, cleanUrl).run();
+        await ensureDatabaseSchema(db).catch(() => {});
+        await Promise.allSettled([
+          db.prepare(
+            "INSERT OR REPLACE INTO brain_endpoints (id, url, model, git_commit, status, last_heartbeat, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'auto-register', CURRENT_TIMESTAMP)"
+          ).bind(brain, cleanUrl, modelName, gitCommit, statusText, nowMs).run(),
+          db.prepare(
+            "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+          ).bind(configKey, cleanUrl).run(),
+        ]);
       } catch (dbErr: any) {
         console.warn("[BRAIN-REGISTER] D1 persistence note:", dbErr?.message);
       }
-    }
-
-    if (c.env.KV_MEMORY) {
-      try {
-        const kvKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
-        await c.env.KV_MEMORY.put(kvKey, cleanUrl);
-      } catch {}
     }
 
     if (brain === "brain1_qwythos") {
@@ -667,12 +693,19 @@ const handleBrainRegister = async (c: any) => {
     }
 
     return c.json({
+      ok: true,
       success: true,
       brain,
+      brainId: brain,
       url: cleanUrl,
+      model: modelName,
+      gitCommit,
+      status: statusText,
+      lastHeartbeat: nowMs,
       verified: probe.online,
       latencyMs: probe.latencyMs,
-      message: `Brain ${brain === "brain1_qwythos" ? "1 (Qwythos-9B)" : "2 (Gemma-12B)"} registered and activated globally`,
+      probeError: probe.error,
+      message: `${brain === "brain1_qwythos" ? "Brain 1 (" + modelName + ")" : "Brain 2 (" + modelName + ")"} registered & synced globally`,
       timestamp: new Date().toISOString(),
     });
   } catch (err: unknown) {
@@ -685,19 +718,26 @@ const handleBrainRegister = async (c: any) => {
 app.post("/api/brain/register", handleBrainRegister);
 app.post("/api/system/register-brain", handleBrainRegister);
 
-// POST /api/brain/test-endpoint - Test any brain endpoint live from edge server
-app.post("/api/brain/test-endpoint", optionalAuth, async (c) => {
+// POST /api/brain/test-endpoint & /api/brains/test - Test any brain endpoint live from edge server
+const handleTestBrainEndpoint = async (c: any) => {
   try {
     const body = await c.req.json().catch(() => ({}));
     const rawUrl = String(body.url || "").trim();
     if (!rawUrl) {
       return c.json({ error: "URL is required" }, 400);
     }
-    let cleanUrl = rawUrl;
-    if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
-    cleanUrl = cleanUrl.replace(/\/+$/, "");
+    const cleanUrl = sanitizeBrainUrl(rawUrl, (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1");
+    if (!cleanUrl) {
+      return c.json({
+        success: true,
+        url: rawUrl,
+        online: false,
+        latencyMs: 0,
+        error: "Loopback 127.0.0.1/localhost cannot be reached from Cloudflare Edge — use a trycloudflare.com URL.",
+      });
+    }
 
-    const probe = await pingBrainHealth(cleanUrl, 3000);
+    const probe = await pingBrainHealth(cleanUrl, 4000);
     return c.json({
       success: true,
       url: cleanUrl,
@@ -709,7 +749,10 @@ app.post("/api/brain/test-endpoint", optionalAuth, async (c) => {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Test failed", details: errorMsg }, 500);
   }
-});
+};
+
+app.post("/api/brain/test-endpoint", optionalAuth, handleTestBrainEndpoint);
+app.post("/api/brains/test", optionalAuth, handleTestBrainEndpoint);
 
 // ═════════════════════════════════════════════════════════════════════════════
 // CENTRAL D1 DATABASE SCHEMA INITIALIZER (TIER 1 PERSISTENT STORAGE)
@@ -821,11 +864,17 @@ export async function ensureDatabaseSchema(db: any) {
       VALUES ('GOOGLE_DRIVE_VAULT_WEBHOOK_URL', ?, CURRENT_TIMESTAMP)
     `).bind(DEFAULT_DRIVE_VAULT_URL).run().catch(() => {});
 
-    // Migration columns for autonomous skills, tool execution history & encrypted vault
+    // Migration columns for autonomous skills, tool execution history, brain telemetry, OTA releases & encrypted vault
     await db.prepare("ALTER TABLE steve_skills ADD COLUMN source TEXT DEFAULT 'custom'").run().catch(() => {});
     await db.prepare("ALTER TABLE chat_sessions ADD COLUMN preferred_language TEXT DEFAULT 'auto'").run().catch(() => {});
     await db.prepare("ALTER TABLE chat_messages ADD COLUMN tool_executions_json TEXT DEFAULT '[]'").run().catch(() => {});
     await db.prepare("ALTER TABLE notes ADD COLUMN is_encrypted INTEGER DEFAULT 0").run().catch(() => {});
+    await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN model TEXT DEFAULT ''").run().catch(() => {});
+    await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN git_commit TEXT DEFAULT ''").run().catch(() => {});
+    await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN status TEXT DEFAULT 'online'").run().catch(() => {});
+    await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN last_heartbeat INTEGER DEFAULT 0").run().catch(() => {});
+    await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN source TEXT DEFAULT 'register'").run().catch(() => {});
+    await ensureAppReleasesSchema(db).catch(() => {});
     await ensureGoogleOAuthTable(db).catch(() => {});
 
     isSchemaInitialized = true;
@@ -2289,6 +2338,120 @@ app.post("/api/devices/wsl-exec", requireAuth, async (c) => {
   return c.json(data, 200);
 });
 
+// APK / Android Bundle Packaging Proxy via Brain 2 (Capacitor/Gradle/ADB)
+app.post("/api/devices/package-apk", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  let files = body.files;
+  let projectName = String(body.project_name || body.projectName || "steve-app").trim();
+  const projectId = String(body.projectId || "").trim();
+
+  if (db && projectId && (!files || Object.keys(files).length === 0)) {
+    const proj: any = await db
+      .prepare("SELECT name, files_json FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1")
+      .bind(projectId, projectId)
+      .first()
+      .catch(() => null);
+    if (proj) {
+      if (!body.projectName && !body.project_name) projectName = String(proj.name || projectName);
+      try {
+        files = JSON.parse(proj.files_json || "{}");
+      } catch {}
+    }
+  }
+
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/package-apk", {
+    project_name: projectName,
+    files,
+    min_sdk: Number(body.minSdk || body.min_sdk || 31),
+    target_sdk: Number(body.targetSdk || body.target_sdk || 36),
+    install_on_device: Boolean(body.installOnDevice || body.install_on_device),
+    device_serial: body.deviceSerial || body.device_serial,
+  });
+  return c.json(data, 200);
+});
+
+// Universal App Release, Shareable Install Link & OTA Self-Update Endpoints
+app.post("/api/apps/:projectId/publish", requireAuth, async (c) => {
+  try {
+    const projectId = c.req.param("projectId");
+    const body = await c.req.json().catch(() => ({}));
+    const db = c.env.DB || (c.env as any).STEVE_DB;
+    await ensureDatabaseSchema(db);
+    const reqUrl = new URL(c.req.url);
+    const apiOrigin = reqUrl.origin.includes("pages.dev")
+      ? "https://steve-ai-assistant.ahad35738.workers.dev"
+      : reqUrl.origin;
+
+    const result = await publishProjectRelease(db, {
+      projectId,
+      name: body.name,
+      files: body.files,
+      version: body.version,
+      bump: body.bump || "minor",
+      changelog: body.changelog,
+      targetOs: body.targetOs || "android",
+      minAndroidApi: body.minAndroidApi ? Number(body.minAndroidApi) : 31,
+      maxAndroidApi: body.maxAndroidApi ? Number(body.maxAndroidApi) : 36,
+      apkDownloadUrl: body.apkDownloadUrl,
+      apiOrigin,
+      embedUpdater: body.embedUpdater !== false,
+    });
+    return c.json({ success: true, ...result });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message || "Failed publishing release" }, 400);
+  }
+});
+
+app.get("/api/apps/:projectId/manifest.json", async (c) => {
+  const projectId = c.req.param("projectId");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const reqUrl = new URL(c.req.url);
+  const apiOrigin = reqUrl.origin.includes("pages.dev")
+    ? "https://steve-ai-assistant.ahad35738.workers.dev"
+    : reqUrl.origin;
+  const manifest = await getLatestAppManifest(db, projectId, apiOrigin);
+  if (!manifest) {
+    return c.json({ error: "Release not found" }, 404);
+  }
+  c.header("Cache-Control", "no-store, max-age=0");
+  return c.json(manifest);
+});
+
+app.get("/api/apps/:projectId/download", async (c) => {
+  const projectId = c.req.param("projectId");
+  const format = (c.req.query("format") || "html").toLowerCase();
+  const dl = c.req.query("dl") === "1";
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  await ensureDatabaseSchema(db);
+  const reqUrl = new URL(c.req.url);
+  const apiOrigin = reqUrl.origin.includes("pages.dev")
+    ? "https://steve-ai-assistant.ahad35738.workers.dev"
+    : reqUrl.origin;
+  const manifest = await getLatestAppManifest(db, projectId, apiOrigin);
+  if (!manifest) {
+    return c.json({ error: "App release not found" }, 404);
+  }
+  if (format === "apk" && manifest.apkUrl && manifest.apkUrl.endsWith(".apk")) {
+    return c.redirect(manifest.apkUrl, 302);
+  }
+  if (format === "json") {
+    return c.json(manifest);
+  }
+  const standaloneHtml = buildStandaloneBundleHtml(manifest.files || {}, manifest.name);
+  const safeSlug = String(manifest.name || projectId).toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "steve-app";
+  const headers: Record<string, string> = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+  };
+  if (dl) {
+    headers["Content-Disposition"] = `attachment; filename="${safeSlug}-v${manifest.version}.html"`;
+  }
+  return new Response(standaloneHtml, { status: 200, headers });
+});
+
 // POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
 app.post("/api/terminal/execute", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -2698,8 +2861,8 @@ app.post("/api/telegram/webhook", async (c) => {
       ...c.env,
       TELEGRAM_BOT_TOKEN: botToken,
       TELEGRAM_ALLOWED_CHAT_IDS: c.env.TELEGRAM_ALLOWED_CHAT_IDS,
-      ENGINE_API_URL: brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000",
-      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      ENGINE_API_URL: brainUrls.engineUrl || "",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || "",
       DB: db,
       AI: c.env.AI,
     });
@@ -2711,7 +2874,9 @@ app.post("/api/telegram/webhook", async (c) => {
 
 // GET /api/health/brains - Real-Time Autonomous Dual-Brain Topology Prober
 app.get("/api/health/brains", async (c) => {
-  const topology = await getBrainTopology(c.env);
+  const fresh = c.req.query("fresh") === "1";
+  const topology = await getBrainTopology(c.env, fresh);
+  c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
     mode: topology.mode,
     brain1: topology.brain1,
@@ -2723,7 +2888,8 @@ app.get("/api/health/brains", async (c) => {
 
 // GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober (Backwards Compatible)
 app.get("/api/brain/live-status", async (c) => {
-  const topology = await getBrainTopology(c.env);
+  const fresh = c.req.query("fresh") === "1";
+  const topology = await getBrainTopology(c.env, fresh);
 
   let activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK" = "CLOUD_FALLBACK";
   if (topology.mode === "dual") {
@@ -2736,21 +2902,32 @@ app.get("/api/brain/live-status", async (c) => {
     activeRoutingMode = "CLOUD_FALLBACK";
   }
 
+  c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
     mode: topology.mode,
     primaryBrain: {
       name: topology.brain1.name,
+      model: topology.brain1.model,
       url: topology.brain1.url,
       online: topology.brain1.online,
       latencyMs: topology.brain1.latencyMs,
+      gitCommit: topology.brain1.gitCommit,
+      lastHeartbeat: topology.brain1.lastHeartbeat,
+      source: topology.brain1.source,
+      reason: topology.brain1.reason,
       state: topology.brain1.online ? "ONLINE" : "OFFLINE",
       error: topology.brain1.error,
     },
     secondaryBrain: {
       name: topology.brain2.name,
+      model: topology.brain2.model,
       url: topology.brain2.url,
       online: topology.brain2.online,
       latencyMs: topology.brain2.latencyMs,
+      gitCommit: topology.brain2.gitCommit,
+      lastHeartbeat: topology.brain2.lastHeartbeat,
+      source: topology.brain2.source,
+      reason: topology.brain2.reason,
       state: topology.brain2.online ? "ONLINE" : "OFFLINE",
       error: topology.brain2.error,
     },
@@ -2969,8 +3146,8 @@ app.post("/api/chat", optionalAuth, async (c) => {
       openaiApiKey: openaiKey,
     };
 
-    const brainUrls = await resolveDynamicBrainUrls(c.env);
-    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const brainUrls = await resolveDynamicBrainUrls(c.env, true);
+    const engineUrl = brainUrls.engineUrl;
 
     const effectiveEnv = {
       ...c.env,
@@ -2978,7 +3155,9 @@ app.post("/api/chat", optionalAuth, async (c) => {
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
-      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl,
+      ENGINE_URL: brainUrls.engineUrl,
+      ENGINE_API_URL: brainUrls.engineUrl,
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
@@ -3192,8 +3371,8 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       openaiApiKey: openaiKey,
     };
 
-    const brainUrls = await resolveDynamicBrainUrls(c.env);
-    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const brainUrls = await resolveDynamicBrainUrls(c.env, true);
+    const engineUrl = brainUrls.engineUrl;
 
     const effectiveEnv = {
       ...c.env,
@@ -3201,7 +3380,9 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       GOOGLE_API_KEY: geminiKey || c.env.GOOGLE_API_KEY,
       ANTHROPIC_API_KEY: claudeKey || c.env.ANTHROPIC_API_KEY,
       OPENAI_API_KEY: openaiKey || c.env.OPENAI_API_KEY,
-      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl,
+      ENGINE_URL: brainUrls.engineUrl,
+      ENGINE_API_URL: brainUrls.engineUrl,
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
@@ -3440,8 +3621,8 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
     const effectiveVoiceLang = voiceLangResolution.effectiveLang;
     const voiceTurnInfo = detectTurnLanguage(transcript, effectiveVoiceLang);
 
-    const brainUrls = await resolveDynamicBrainUrls(c.env);
-    const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const brainUrls = await resolveDynamicBrainUrls(c.env, true);
+    const engineUrl = brainUrls.engineUrl;
 
     const { systemPrompt } = await buildEnhancedSteveDirective(
       db,
@@ -3453,7 +3634,9 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
 
     const effectiveEnv = {
       ...c.env,
-      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl || c.env.COLAB_QWYTHOS_API_URL || "https://supplemental-admit-rough-downloads.trycloudflare.com",
+      COLAB_QWYTHOS_API_URL: brainUrls.colabUrl,
+      ENGINE_URL: brainUrls.engineUrl,
+      ENGINE_API_URL: brainUrls.engineUrl,
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
@@ -3918,6 +4101,8 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const userPrompt = String(body.prompt || "").trim();
     const framework = String(body.framework || "pwa").trim();
+    const targetAndroidApi = Number(body.targetAndroidApi || 36);
+    const androidVersionLabel = targetAndroidApi === 31 ? "Android 12 (API 31)" : targetAndroidApi === 32 ? "Android 12L (API 32)" : targetAndroidApi === 33 ? "Android 13 (API 33)" : targetAndroidApi === 34 ? "Android 14 (API 34)" : targetAndroidApi === 35 ? "Android 15 (API 35)" : "Android 16 (API 36)";
     const folderSlug = deriveProjectFolderSlug(userPrompt, body.projectName);
     const sessionId = String(body.sessionId || "").trim();
 
@@ -3925,8 +4110,8 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
       return c.json({ error: "Prompt is required to generate an application" }, 400);
     }
 
-    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
-    const builderUserPrompt = `Build a complete, production-ready ${framework.toUpperCase()} project folder named "${folderSlug}" for:\n"${userPrompt}"\n\nOutput every complete file using \`\`\`filepath:filename.ext\`\`\` blocks (starting with index.html, style.css, app.js, and backend worker.js/package.json if needed).`;
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env, true);
+    const builderUserPrompt = `Build a complete, production-ready ${framework.toUpperCase()} project folder named "${folderSlug}" targeting ${androidVersionLabel} / cross-platform web for:\n"${userPrompt}"\n\nOutput every complete file using \`\`\`filepath:filename.ext\`\`\` blocks (starting with index.html, style.css, app.js, manifest.json, sw.js if mobile, and backend worker.js/package.json if needed). Include zero passive refusals.`;
 
     const encoder = new TextEncoder();
     const { readable, writable } = new TransformStream();
@@ -3958,8 +4143,8 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
             ],
             systemOverride: BUILDER_SYSTEM_PROMPT,
             temperature: 0.45,
-            maxTokens: 6144,
-            timeoutMs: 150000,
+            maxTokens: 16384,
+            timeoutMs: 180000,
             image: body.image,
             images: body.images,
             attachments: body.attachments,
@@ -4091,14 +4276,15 @@ app.post("/api/builder/generate", optionalAuth, async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const userPrompt = String(body.prompt || "").trim();
     const framework = String(body.framework || "pwa").trim();
+    const targetAndroidApi = Number(body.targetAndroidApi || 36);
     const projectName = deriveProjectFolderSlug(userPrompt, body.projectName);
 
     if (!userPrompt) {
       return c.json({ error: "Prompt is required to generate an application" }, 400);
     }
 
-    const { engineUrl } = await resolveDynamicBrainUrls(c.env);
-    const builderUserPrompt = `Build a complete, standalone, production-ready ${framework.toUpperCase()} folder named "${projectName}" for:\n"${userPrompt}"\n\nInclude all files (index.html, style.css, app.js, and backend worker.js/package.json if needed) inside \`\`\`filepath:...\`\`\` blocks with complete working code.`;
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env, true);
+    const builderUserPrompt = `Build a complete, standalone, production-ready ${framework.toUpperCase()} folder named "${projectName}" targeting Android API ${targetAndroidApi} / modern cross-platform runtime for:\n"${userPrompt}"\n\nInclude all files (index.html, style.css, app.js, and backend worker.js/package.json if needed) inside \`\`\`filepath:...\`\`\` blocks with complete working code.`;
 
     const chatResponse = await askSteve(
       engineUrl,
@@ -4114,8 +4300,8 @@ app.post("/api/builder/generate", optionalAuth, async (c) => {
         ],
         systemOverride: BUILDER_SYSTEM_PROMPT,
         temperature: 0.45,
-        maxTokens: 6144,
-        timeoutMs: 150000,
+        maxTokens: 16384,
+        timeoutMs: 180000,
         image: body.image,
         images: body.images,
         attachments: body.attachments,
@@ -4575,7 +4761,7 @@ app.post("/api/train/distill", requireAuth, async (c) => {
         "",
     };
 
-    const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const { engineUrl } = await resolveDynamicBrainUrls(c.env, true);
     const db = c.env.DB || (c.env as any).STEVE_DB;
 
     const result = await executeDistillation({

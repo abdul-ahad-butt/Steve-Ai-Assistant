@@ -224,8 +224,30 @@ CREATE INDEX IF NOT EXISTS idx_learned_skills_domain ON learned_skills(domain);
 CREATE TABLE IF NOT EXISTS brain_endpoints (
   id TEXT PRIMARY KEY,
   url TEXT NOT NULL,
+  model TEXT DEFAULT '',
+  git_commit TEXT DEFAULT '',
+  status TEXT DEFAULT 'online',
+  last_heartbeat INTEGER DEFAULT 0,
+  source TEXT DEFAULT 'register',
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 17. Shareable App Releases & OTA Self-Update Manifests Table
+CREATE TABLE IF NOT EXISTS app_releases (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  name TEXT DEFAULT '',
+  version TEXT NOT NULL,
+  changelog TEXT DEFAULT '',
+  target_os TEXT DEFAULT 'android',
+  min_android_api INTEGER DEFAULT 31,
+  max_android_api INTEGER DEFAULT 36,
+  bundle_json TEXT NOT NULL,
+  apk_download_url TEXT DEFAULT '',
+  files_hash TEXT DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_app_releases_project ON app_releases(project_id, created_at DESC);
 
 -- 17. System Configuration & 5TB Google Drive Vault Settings Table
 CREATE TABLE IF NOT EXISTS system_config (

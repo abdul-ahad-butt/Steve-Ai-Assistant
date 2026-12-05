@@ -10,6 +10,7 @@ if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
 from device_agent import (  # noqa: E402
+    build_android_apk_or_bundle,
     diagnose_and_repair_software,
     exec_linux_wsl,
     install_or_deploy_to_device,
@@ -19,7 +20,9 @@ from device_agent import (  # noqa: E402
 )
 from app import (  # noqa: E402
     app,
+    PackageApkRequest,
     WslExecRequest,
+    api_devices_package_apk,
     api_devices_scan,
     api_wsl_exec,
 )
@@ -115,6 +118,47 @@ class TestDeviceAgentAndRoutes(unittest.TestCase):
             self.assertIn("steve_wsl_ok", route_wsl.get("stdout", ""))
 
         asyncio.run(_verify())
+
+    def test_android_apk_packager_api_levels_and_route(self):
+        route_paths = {getattr(r, "path", "") for r in app.routes}
+        self.assertIn("/api/local/devices/package-apk", route_paths)
+
+        proj_slug = "test_apk_bundle_proj"
+        proj_dir = ROOT_DIR / "workspace" / proj_slug
+        zip_file = ROOT_DIR / "workspace" / f"{proj_slug}-android-api35.zip"
+        try:
+            res = asyncio.run(
+                api_devices_package_apk(
+                    PackageApkRequest(
+                        project_name=proj_slug,
+                        files={"index.html": "<!doctype html><html><body>APK Test</body></html>"},
+                        min_sdk=31,
+                        target_sdk=35,
+                        install_on_device=False,
+                    )
+                )
+            )
+            self.assertTrue(res.get("success"), msg=str(res))
+            self.assertEqual(res.get("minSdk"), 31)
+            self.assertEqual(res.get("targetSdk"), 35)
+            manifest_file = proj_dir / "android" / "AndroidManifest.xml"
+            gradle_file = proj_dir / "android" / "build.gradle"
+            self.assertTrue(manifest_file.is_file())
+            self.assertTrue(gradle_file.is_file())
+            self.assertIn('targetSdkVersion="35"', manifest_file.read_text(encoding="utf-8"))
+            self.assertIn("minSdkVersion 31", gradle_file.read_text(encoding="utf-8"))
+            self.assertTrue(zip_file.is_file())
+        finally:
+            if proj_dir.exists():
+                shutil.rmtree(proj_dir, ignore_errors=True)
+            if zip_file.exists():
+                zip_file.unlink(missing_ok=True)
+
+    def test_wake_gemma_brain2_heartbeat_configuration(self):
+        wake_src = (ENGINE_DIR / "wake_gemma_brain2.py").read_text(encoding="utf-8")
+        self.assertIn("https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain", wake_src)
+        self.assertIn('"brainId": "brain2_gemma"', wake_src)
+        self.assertIn("HEARTBEAT_INTERVAL_SECONDS = 45", wake_src)
 
 
 if __name__ == "__main__":

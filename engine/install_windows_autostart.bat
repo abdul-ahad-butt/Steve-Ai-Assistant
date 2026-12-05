@@ -23,11 +23,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$vbs = 'Set WshShell = C
 
 if %ERRORLEVEL% NEQ 0 goto :write_error
 
-echo [2/3] [SUCCESS] Startup hook installed successfully!
-echo       Whenever your PC boots up or restarts, Steve Brain 2 will automatically:
+echo [2/4] Registering Windows Scheduled Task (SteveBrain2AutoWake ONLOGON)...
+schtasks /Create /TN "SteveBrain2AutoWake" /SC ONLOGON /TR "wscript.exe \"%SOURCE_VBS%\"" /F >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+  echo       Scheduled Task registered cleanly!
+) else (
+  echo       Scheduled Task skipped (Startup folder hook active).
+)
+
+echo [3/4] [SUCCESS] Startup hooks installed!
+echo       Whenever your PC boots up or restarts, Steve Brain 2 (Gemma-4-12B-IT) will automatically:
 echo       1. Launch engine/app.py on http://127.0.0.1:8000
-echo       2. Spin up Cloudflare Tunnel (cloudflared)
-echo       3. Register the live tunnel URL to steve-ai-assistant.pages.dev
+echo       2. Spin up self-healing Cloudflare Quick Tunnel (--protocol http2)
+echo       3. Heartbeat every 45s to steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain
 echo.
 goto :step_launch
 
@@ -40,9 +48,9 @@ echo [ERROR] Failed to write startup file. Please run as Administrator.
 exit /b 1
 
 :step_launch
-echo [3/3] Launching Steve Brain 2 silently in the background...
+echo [4/4] Launching Steve Brain 2 silently in the background...
 wscript.exe "%SOURCE_VBS%"
-echo [DONE] Daemon started! You can check engine\wake_gemma.log for live status.
+echo [DONE] Daemon started! Check engine\wake_gemma.log for live telemetry.
 
 echo.
 echo =====================================================================

@@ -67,6 +67,13 @@ interface DisplayMessage extends ChatMessage {
   domains?: string[];
   brainProvider?: string;
   modelsUsed?: string[];
+  deliberations?: Array<{
+    brain: string;
+    model?: string;
+    phase?: string;
+    status?: string;
+    summary: string;
+  }>;
 }
 
 // Helper: Split raw content into <thought>, final response, and extracted [EMOTION: <state>]
@@ -794,6 +801,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )
                 );
               }
+            } else if (event.type === "deliberation") {
+              setMessages((prev) =>
+                prev.map((msg) => {
+                  if (msg.id !== asstMessageId) return msg;
+                  const existing = [...(msg.deliberations || [])];
+                  const nextItem = {
+                    brain: event.brain,
+                    model: event.model,
+                    phase: event.phase,
+                    status: event.status,
+                    summary: event.summary || "",
+                  };
+                  const idx = existing.findIndex((d) => d.brain === event.brain && d.phase === event.phase);
+                  if (idx >= 0) existing[idx] = nextItem;
+                  else existing.push(nextItem);
+                  return { ...msg, deliberations: existing };
+                })
+              );
             } else if (event.type === "thought") {
               setMessages((prev) =>
                 prev.map((msg) =>
@@ -1257,11 +1282,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Empty State 3D Humanoid Avatar Hero — Executive Above-the-Fold Layout */}
+          {/* Empty State 3D Humanoid Avatar Hero — Never clips under top Navbar */}
           {messages.length === 0 && !loading && (
-            <div className="flex flex-col items-center justify-center py-2 sm:py-4 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center flex-1 my-auto">
+            <div className="min-h-full flex flex-col items-center justify-start pt-3 sm:pt-5 pb-4 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center">
               {/* Interactive 3D Neural Canvas Avatar */}
-              <div className="mb-2 relative flex flex-col items-center">
+              <div className="mb-3 relative flex flex-col items-center">
                 <SteveAvatar
                   status={avatarStatus}
                   size="md"
@@ -1396,6 +1421,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {msg.image && (
                   <div className="mb-3 rounded-xl overflow-hidden border border-cyber-border max-w-xs">
                     <img src={msg.image} alt="Vision Attachment" className="w-full object-cover" />
+                  </div>
+                )}
+
+                {/* Dual-Brain Inter-Brain Deliberation Strip (Brain 1 <-> Brain 2 Collaboration) */}
+                {isSteve && msg.deliberations && msg.deliberations.length > 0 && (
+                  <div className="mb-3 rounded-xl border border-cyan-500/30 bg-[#071020]/90 overflow-hidden font-mono text-[11px]">
+                    <div className="px-3 py-1.5 bg-cyan-950/40 border-b border-cyan-500/20 flex items-center justify-between text-cyan-300 font-bold">
+                      <span>Dual-Brain Deliberation (Qwythos-9B-v2 ↔ Gemma-4-12B-IT)</span>
+                      <span className="text-[10px] text-emerald-300">2-Stage Consensus</span>
+                    </div>
+                    <div className="p-2.5 space-y-2">
+                      {msg.deliberations.map((d, dIdx) => (
+                        <div key={`${d.brain}-${d.phase}-${dIdx}`} className="p-2 rounded-lg bg-black/35 border border-white/10">
+                          <div className="flex items-center justify-between text-[10px] mb-1">
+                            <span className={d.brain === "brain1" ? "text-purple-300 font-bold" : "text-emerald-300 font-bold"}>
+                              {d.brain === "brain1" ? `Brain 1 Architect (${d.model || "Qwythos-9B-v2"})` : `Brain 2 Verifier (${d.model || "Gemma-4-12B-IT"})`}
+                            </span>
+                            <span className="text-slate-400 uppercase">{d.status || "done"}</span>
+                          </div>
+                          <p className="text-slate-300 whitespace-pre-wrap leading-relaxed">{d.summary}</p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

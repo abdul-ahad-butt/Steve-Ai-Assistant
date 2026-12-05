@@ -37,6 +37,7 @@ import type {
   DriveVaultStatusResponse,
   GoogleSlotPublicStatus,
   DriveQuotaResponse,
+  LiveBrainStatusResponse,
   VaultNoteItem,
 } from "../lib/api";
 import { speakAsSteve, playSteveReferenceAudio, stopSteveReferenceAudio, type VoiceProfile } from "../hooks/useVoice";
@@ -108,9 +109,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [deepseekKey, setDeepseekKey] = useState<string>(() => getActiveApiKeys().deepseek);
   const [apiUrl, setApiUrlState] = useState<string>(() => api.getApiUrl());
 
-  // ── Brain endpoints state (from BrainConfigModal) ────────────────
-  const [colabUrl, setColabUrl] = useState<string>("https://supplemental-admit-rough-downloads.trycloudflare.com");
+  // ── Brain endpoints state (synced live from Worker KV/D1) ─────────
+  const [colabUrl, setColabUrl] = useState<string>("");
   const [engineUrl, setEngineUrl] = useState<string>("");
+  const [brainTelemetry, setBrainTelemetry] = useState<LiveBrainStatusResponse | null>(null);
+  const [refreshingBrains, setRefreshingBrains] = useState<boolean>(false);
 
   // ── GitHub, Cloudflare, Telegram & Isolated Dual Google OAuth Vault ────
   const [githubPat, setGithubPat] = useState<string>("");
@@ -193,10 +196,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       await Promise.all([
         api.getHealth().then((res) => { if (!cancelled) setHealthData(res); }).catch(() => null),
-        api.getEngineConfig().then((cfg) => {
+        api.getEngineConfig(true).then((cfg) => {
           if (cancelled) return;
-          if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
-          if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
+          if (cfg.colabApiUrl !== undefined) setColabUrl(cfg.colabApiUrl || "");
+          if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl || "");
+        }).catch(() => {}),
+        api.getLiveBrainStatus(true).then((live) => {
+          if (cancelled) return;
+          setBrainTelemetry(live);
+          if (live.primaryBrain?.url) setColabUrl((prev) => live.primaryBrain.url || prev);
+          if (live.secondaryBrain?.url) setEngineUrl((prev) => live.secondaryBrain.url || prev);
         }).catch(() => {}),
         api.getDriveVaultStatus().then((data) => {
           if (cancelled) return;
@@ -299,13 +308,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         colabApiUrl: colabUrl.trim(),
         engineApiUrl: engineUrl.trim(),
       });
-      setBrainSaveSuccess("Brain endpoints saved & activated globally across D1 and Edge cache!");
-      setTimeout(() => setBrainSaveSuccess(null), 3000);
+      const freshLive = await api.getLiveBrainStatus(true).catch(() => null);
+      if (freshLive) setBrainTelemetry(freshLive);
+      setBrainSaveSuccess("Brain endpoints saved & activated in KV + D1 telemetry!");
+      setTimeout(() => setBrainSaveSuccess(null), 3500);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setBrainSaveError(`Failed to save endpoints: ${msg}`);
     } finally {
       setBrainSaving(false);
+    }
+  };
+
+  const handleRefreshBrainTelemetry = async () => {
+    setRefreshingBrains(true);
+    try {
+      const [cfg, live] = await Promise.all([
+        api.getEngineConfig(true).catch(() => null),
+        api.getLiveBrainStatus(true).catch(() => null),
+      ]);
+      if (cfg?.colabApiUrl) setColabUrl(cfg.colabApiUrl);
+      if (cfg?.engineUrl || cfg?.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl || "");
+      if (live) {
+        setBrainTelemetry(live);
+        window.dispatchEvent(new CustomEvent("steve:brain-endpoints-updated"));
+      }
+    } finally {
+      setRefreshingBrains(false);
     }
   };
 
@@ -607,21 +636,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === "brain" && (
             <div className="p-5 space-y-5">
               {/* Title */}
-              <div className="flex items-center space-x-2.5">
-                <div className="p-2 rounded-xl bg-purple-950/80 border border-purple-500/50 text-purple-300 shadow-glow-purple">
-                  <Brain className="w-5 h-5 text-purple-400" />
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center space-x-2.5">
+                  <div className="p-2 rounded-xl bg-purple-950/80 border border-purple-500/50 text-purple-300 shadow-glow-purple">
+                    <Brain className="w-5 h-5 text-purple-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white font-mono flex items-center space-x-2">
+                      <span>Brain Endpoint Manager</span>
+                      <span className="text-[10px] font-sans px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
+                        Live Auto-Sync
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Real-time status, heartbeat telemetry &amp; override controls for Brain 1 + Brain 2.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white font-mono flex items-center space-x-2">
-                    <span>Brain Endpoint Manager</span>
-                    <span className="text-[10px] font-sans px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
-                      Dual-Brain Live Sync
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Configure, test, and activate your frontier Colab GPU and local engine URLs.
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleRefreshBrainTelemetry}
+                  disabled={refreshingBrains}
+                  className="px-3 py-1.5 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/80 border border-cyan-500/40 text-cyan-200 font-mono text-[11px] font-semibold flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {refreshingBrains ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                  <span>{refreshingBrains ? "Checking..." : "Refresh Live Status"}</span>
+                </button>
               </div>
 
               {/* Success / Error Banners */}
@@ -640,20 +680,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Brain 1: Colab */}
               <div className="glass-panel p-4 rounded-xl border border-purple-500/40 space-y-3 bg-[#0d1424]">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center space-x-2">
                     <Brain className="w-4 h-4 text-purple-400" />
                     <span className="text-xs font-bold text-purple-200 uppercase tracking-wider font-mono">
-                      Brain 1: Primary Frontier Mind (Colab Qwythos-9B)
+                      Brain 1: Primary ({brainTelemetry?.primaryBrain?.model || "empero-ai/Qwythos-9B-v2"})
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/70 border border-purple-500/30 text-purple-300">
-                    1M Context • 4-bit T4 GPU
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {brainTelemetry?.primaryBrain && (
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border flex items-center gap-1.5 ${
+                          brainTelemetry.primaryBrain.online
+                            ? "bg-emerald-950/80 border-emerald-500/50 text-emerald-300"
+                            : "bg-rose-950/80 border-rose-500/50 text-rose-300"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            brainTelemetry.primaryBrain.online ? "bg-emerald-400" : "bg-rose-500"
+                          }`}
+                        />
+                        <span>
+                          {brainTelemetry.primaryBrain.online
+                            ? `ONLINE • ${brainTelemetry.primaryBrain.latencyMs ?? 0}ms`
+                            : "OFFLINE"}
+                        </span>
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/70 border border-purple-500/30 text-purple-300">
+                      Colab T4 GPU · 16k Output
+                    </span>
+                  </div>
                 </div>
 
+                {brainTelemetry?.primaryBrain && (
+                  <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {brainTelemetry.primaryBrain.online
+                        ? `Model: ${brainTelemetry.primaryBrain.model || "empero-ai/Qwythos-9B-v2"}${
+                            brainTelemetry.primaryBrain.gitCommit ? ` • commit ${brainTelemetry.primaryBrain.gitCommit}` : ""
+                          }`
+                        : `Reason: ${brainTelemetry.primaryBrain.reason || brainTelemetry.primaryBrain.error || "Not reachable"}`}
+                    </span>
+                    {brainTelemetry.primaryBrain.lastHeartbeat ? (
+                      <span className="text-[10px] text-cyan-300">
+                        Heartbeat: {new Date(brainTelemetry.primaryBrain.lastHeartbeat).toLocaleTimeString()}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Paste your active Google Colab Cloudflare tunnel URL. Auto-syncs via Colab webhook or update manually anytime:
+                  Auto-synced from Google Colab 45s heartbeat (overrides stale env vars) or paste a manual Quick Tunnel URL:
                 </p>
 
                 <div className="space-y-2">
@@ -695,22 +774,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Brain 2: Local Gemma-12B */}
+              {/* Brain 2: Local Gemma-4-12B-IT */}
               <div className="glass-panel p-4 rounded-xl border border-emerald-500/40 space-y-3 bg-[#0d1424]">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center space-x-2">
                     <Cpu className="w-4 h-4 text-emerald-400" />
                     <span className="text-xs font-bold text-emerald-200 uppercase tracking-wider font-mono">
-                      Brain 2: Secondary Core (Local Gemma-4-12B)
+                      Brain 2: Local ({brainTelemetry?.secondaryBrain?.model || "Gemma-4-12B-IT"})
                     </span>
                   </div>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
-                    17GB Local Core • Private Network Access
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {brainTelemetry?.secondaryBrain && (
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border flex items-center gap-1.5 ${
+                          brainTelemetry.secondaryBrain.online
+                            ? "bg-emerald-950/80 border-emerald-500/50 text-emerald-300"
+                            : "bg-rose-950/80 border-rose-500/50 text-rose-300"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            brainTelemetry.secondaryBrain.online ? "bg-emerald-400" : "bg-rose-500"
+                          }`}
+                        />
+                        <span>
+                          {brainTelemetry.secondaryBrain.online
+                            ? `ONLINE • ${brainTelemetry.secondaryBrain.latencyMs ?? 0}ms`
+                            : "OFFLINE"}
+                        </span>
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
+                      Hardware Bridge (ADB/USB/WSL)
+                    </span>
+                  </div>
                 </div>
 
+                {brainTelemetry?.secondaryBrain && (
+                  <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {brainTelemetry.secondaryBrain.online
+                        ? `Model: ${brainTelemetry.secondaryBrain.model || "Gemma-4-12B-IT"}${
+                            brainTelemetry.secondaryBrain.gitCommit ? ` • commit ${brainTelemetry.secondaryBrain.gitCommit}` : ""
+                          }`
+                        : `Reason: ${brainTelemetry.secondaryBrain.reason || brainTelemetry.secondaryBrain.error || "Wake daemon offline"}`}
+                    </span>
+                    {brainTelemetry.secondaryBrain.lastHeartbeat ? (
+                      <span className="text-[10px] text-cyan-300">
+                        Heartbeat: {new Date(brainTelemetry.secondaryBrain.lastHeartbeat).toLocaleTimeString()}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Your laptop engine (<code>wake_gemma_brain2.py</code>) automatically registers its live Cloudflare Tunnel URL on startup, or paste it below:
+                  Laptop daemon (<code>wake_gemma_brain2.py</code>) auto-registers on boot &amp; heartbeats every 45s:
                 </p>
 
                 <div className="space-y-2">

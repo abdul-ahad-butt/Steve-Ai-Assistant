@@ -7,6 +7,7 @@ import { runSecurityHeaderAudit, runStaticVulnScan } from "./tools";
 import { resolveDynamicBrainUrls, markBrainOffline } from "./brainOrchestrator";
 import { decryptJsonPayload, encryptJsonPayload } from "./cryptoVault";
 import { getLanguageDisplayLabel, normalizeLanguageCode } from "./languageEngine";
+import { injectAutoUpdaterIntoFiles, publishProjectRelease } from "./releaseEngine";
 import type { SteveSkill } from "./skillsRegistry";
 import {
   gmailCreateDraft,
@@ -252,6 +253,7 @@ export async function executeToolCall(
         }
 
         let projectId = `proj_${rawFolder}_${Date.now().toString(36)}`;
+        const preparedFiles = injectAutoUpdaterIntoFiles(filesMap, projectId, "1.0.0");
         if (db) {
           try {
             await db.prepare(`
@@ -272,9 +274,17 @@ export async function executeToolCall(
             `).run();
 
             await db.prepare(`
-              INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, 'ready', CURRENT_TIMESTAMP)
-            `).bind(projectId, sessionId, rawFolder, rawFolder, String(args.stack || "pwa"), JSON.stringify(filesMap)).run();
+              INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, deploy_url, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, CURRENT_TIMESTAMP)
+            `).bind(
+              projectId,
+              sessionId,
+              rawFolder,
+              rawFolder,
+              String(args.stack || args.archetype || "pwa"),
+              JSON.stringify(preparedFiles),
+              `https://steve-ai-assistant.pages.dev/install/${encodeURIComponent(projectId)}`
+            ).run();
           } catch (pErr: any) {
             console.warn("[TOOL-ENGINE] Auto-save project notice:", pErr?.message);
           }
@@ -286,8 +296,11 @@ export async function executeToolCall(
           projectName: rawFolder,
           folderName: rawFolder,
           description,
-          totalFiles: Object.keys(filesMap).length,
-          files: filesMap,
+          archetype,
+          targetAndroidApi: args.targetAndroidApi || 36,
+          installUrl: `https://steve-ai-assistant.pages.dev/install/${encodeURIComponent(projectId)}`,
+          totalFiles: Object.keys(preparedFiles).length,
+          files: preparedFiles,
           action: "load_in_builder",
           readyForPreview: true,
         };
@@ -1334,6 +1347,52 @@ export async function executeToolCall(
           status: "success",
           output: { success: true, language: normalized, label, persisted, sessionId },
           formattedSummary: `🌐 Language preference switched to ${label}${persisted ? " (saved for this chat)" : ""}.`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "publish_and_share_app": {
+        const projectId = String(args.projectId || args.id || "").trim();
+        if (!projectId) {
+          throw new Error("publish_and_share_app requires 'projectId'.");
+        }
+        const published = await publishProjectRelease(db, {
+          projectId,
+          name: args.name || args.projectName,
+          files: args.files,
+          version: args.version,
+          bump: args.bump === "major" || args.bump === "patch" ? args.bump : "minor",
+          changelog: args.changelog,
+          targetOs: args.targetOs || "android",
+          minAndroidApi: args.minAndroidApi ? Number(args.minAndroidApi) : 31,
+          maxAndroidApi: args.maxAndroidApi ? Number(args.maxAndroidApi) : 36,
+        });
+
+        let adbInstall: any = null;
+        if (args.autoInstallToAndroid) {
+          const pkgRes = await callBrain2LocalEndpoint(env, "/api/local/devices/package-apk", {
+            project_name: published.release.name,
+            files: published.release.files,
+            min_sdk: published.release.minAndroidApi,
+            target_sdk: published.release.maxAndroidApi,
+            install_on_device: true,
+            device_serial: args.deviceSerial,
+          });
+          adbInstall = pkgRes.data || { offline: true, error: pkgRes.error };
+        }
+
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output: {
+            ...published,
+            adbInstall,
+          },
+          formattedSummary: `🚀 Published ${published.release.name} v${published.release.version} (OTA enabled). Share link: ${published.installUrl}`,
           latencyMs: Date.now() - startTime,
           executedAt: new Date().toISOString(),
           brainUsed,

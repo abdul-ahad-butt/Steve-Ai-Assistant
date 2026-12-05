@@ -100,6 +100,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         return "Authorized Web Recon & Audit";
       case "send_to_app_builder":
         return "App & Web Builder Bridge";
+      case "publish_and_share_app":
+        return "Shareable Release & OTA Publisher";
       case "http_api_tester":
         return "Edge HTTP / API Tester";
       case "memory_store_and_recall":
@@ -251,6 +253,18 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               <span>Open in Builder</span>
               <ExternalLink className="w-3 h-3" />
             </button>
+          )}
+          {tool === "publish_and_share_app" && execution.output?.installUrl && (
+            <a
+              href={String(execution.output.installUrl)}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-bold font-mono text-[11px] flex items-center space-x-1 hover:brightness-110 shrink-0 shadow-glow-cyan"
+            >
+              <span>Open Install Link</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
           )}
         </div>
       </div>

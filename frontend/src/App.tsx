@@ -22,8 +22,20 @@ const BrowserLiveDrawer = lazy(() =>
 const DevicesDrawer = lazy(() =>
   import("./components/DevicesDrawer").then((m) => ({ default: m.DevicesDrawer }))
 );
+const AppInstallPage = lazy(() =>
+  import("./components/AppInstallPage").then((m) => ({ default: m.AppInstallPage }))
+);
 
 export function App() {
+  const publicInstallProjectId = (() => {
+    try {
+      if (typeof window !== "undefined" && window.location.pathname.startsWith("/install/")) {
+        const raw = window.location.pathname.slice("/install/".length).split("/")[0];
+        return raw ? decodeURIComponent(raw) : "";
+      }
+    } catch {}
+    return "";
+  })();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
@@ -222,6 +234,20 @@ export function App() {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   };
+
+  if (publicInstallProjectId) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-cyber-950 flex items-center justify-center text-xs font-mono text-cyan-400">
+            Loading App Installer...
+          </div>
+        }
+      >
+        <AppInstallPage projectId={publicInstallProjectId} />
+      </Suspense>
+    );
+  }
 
   if (loading) {
     return (

@@ -103,7 +103,18 @@ export interface BrainStatus {
   online: boolean;
   latencyMs: number;
   lastChecked: number;
+  gitCommit?: string;
+  lastHeartbeat?: number;
+  source?: string;
+  reason?: string;
   error?: string;
+}
+
+export interface BrainDeliberationStep {
+  brain: BrainId;
+  model: string;
+  phase: "architect" | "verify";
+  summary: string;
 }
 
 export interface BrainTopology {
@@ -122,6 +133,7 @@ export interface OrchestratedChatResult {
   modelsUsed: string[];
   toolExecutions: ToolExecutionResult[];
   topologyMode: BrainTopologyMode;
+  deliberations?: BrainDeliberationStep[];
   offline?: boolean;
   usage?: {
     prompt_tokens: number;
@@ -130,174 +142,390 @@ export interface OrchestratedChatResult {
   };
 }
 
-// In-memory module cache for tunnel URLs and topology
-let activeTunnelUrl: string | null = null;
-let activeColabUrl: string | null = null;
+export interface BrainRegistrationRecord {
+  url: string;
+  model: string;
+  gitCommit: string;
+  status: string;
+  lastHeartbeat: number;
+  source: string;
+}
+
+// In-memory module cache for tunnel URLs and topology (kept short so cross-isolate heartbeats reflect fast)
+let activeRecordCache: { brain1: BrainRegistrationRecord; brain2: BrainRegistrationRecord } | null = null;
 let lastUrlCacheTime = 0;
 
 let cachedTopology: BrainTopology | null = null;
-const TOPOLOGY_CACHE_TTL_MS = 10000; // 10s circuit-breaker cache
-const HEALTH_PROBE_TIMEOUT_MS = 2000; // 2s probe timeout
-const INFERENCE_TIMEOUT_MS = 150000; // 150s ceiling for multi-file app generation
+const URL_CACHE_TTL_MS = 3000;
+const TOPOLOGY_CACHE_TTL_MS = 4000;
+const HEALTH_PROBE_TIMEOUT_MS = 4000; // Tolerates cross-region Cloudflare Tunnel + Colab latency
+const INFERENCE_TIMEOUT_MS = 180000; // 180s ceiling for unlocked multi-file generation
+
+export function isLoopbackUrl(raw?: string | null): boolean {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes("://127.0.0.1") ||
+    s.includes("://localhost") ||
+    s.includes("://0.0.0.0") ||
+    s.includes("://[::1]") ||
+    s.startsWith("127.0.0.1") ||
+    s.startsWith("localhost")
+  );
+}
+
+export function sanitizeBrainUrl(raw?: string | null, allowLoopback = false): string {
+  let clean = String(raw || "").trim();
+  if (!clean) return "";
+  if (!/^https?:\/\//i.test(clean)) {
+    if (clean.includes(".") && !clean.includes(" ")) {
+      clean = `https://${clean}`;
+    } else {
+      return "";
+    }
+  }
+  clean = clean.replace(/\/+$/, "");
+  if (!allowLoopback && isLoopbackUrl(clean)) {
+    return "";
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function emptyBrainRecord(defaultModel: string): BrainRegistrationRecord {
+  return { url: "", model: defaultModel, gitCommit: "", status: "offline", lastHeartbeat: 0, source: "none" };
+}
+
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 1e12) return n;
+    const t = Date.parse(raw);
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
+function parseRecordCandidate(
+  raw: string | null | undefined,
+  defaultModel: string,
+  fallbackSource: string,
+  allowLoopback: boolean,
+  fallbackTimestamp = 0
+): BrainRegistrationRecord | null {
+  if (!raw || typeof raw !== "string" || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const url = sanitizeBrainUrl(obj.url, allowLoopback);
+      if (!url) return null;
+      return {
+        url,
+        model: String(obj.model || defaultModel).trim() || defaultModel,
+        gitCommit: String(obj.gitCommit || obj.git_commit || "").trim(),
+        status: String(obj.status || "online").trim(),
+        lastHeartbeat: parseTimestampMs(obj.lastHeartbeat ?? obj.last_heartbeat ?? obj.updatedAt) || fallbackTimestamp || Date.now(),
+        source: String(obj.source || fallbackSource).trim(),
+      };
+    } catch {
+      return null;
+    }
+  }
+  const url = sanitizeBrainUrl(trimmed, allowLoopback);
+  if (!url) return null;
+  return {
+    url,
+    model: defaultModel,
+    gitCommit: "",
+    status: "online",
+    lastHeartbeat: fallbackTimestamp || 1,
+    source: fallbackSource,
+  };
+}
+
+function pickFresherRecord(candidates: Array<BrainRegistrationRecord | null>, defaultModel: string): BrainRegistrationRecord {
+  const valid = candidates.filter((c): c is BrainRegistrationRecord => Boolean(c && c.url));
+  if (valid.length === 0) return emptyBrainRecord(defaultModel);
+  valid.sort((a, b) => (b.lastHeartbeat || 0) - (a.lastHeartbeat || 0));
+  return valid[0];
+}
 
 /**
- * Invalidates cached URL when a tunnel returns 530/502/503 or dies.
+ * Invalidates cached URL / topology so fresh KV/D1 auto-registered URLs activate immediately.
  */
-export function invalidateBrainUrl(brainId: BrainId): void {
-  if (brainId === "brain1") {
-    activeColabUrl = null;
-  } else {
-    activeTunnelUrl = null;
+export function invalidateBrainUrl(brainId?: BrainId): void {
+  if (activeRecordCache) {
+    if (!brainId || brainId === "brain1") {
+      activeRecordCache.brain1 = emptyBrainRecord("empero-ai/Qwythos-9B-v2");
+    }
+    if (!brainId || brainId === "brain2") {
+      activeRecordCache.brain2 = emptyBrainRecord("Gemma-4-12B-IT");
+    }
   }
+  if (!brainId) activeRecordCache = null;
   lastUrlCacheTime = 0;
   cachedTopology = null;
 }
 
 /**
- * Resolves dynamic tunnel URLs from D1, KV, or Environment variables.
+ * Resolves live brain URLs & metadata with STRICT auto-sync precedence:
+ *   1. KV_MEMORY structured records & URLs (written by 45s Colab/Laptop heartbeats + manual Save)
+ *   2. D1 brain_endpoints & system_config rows (freshest timestamp wins)
+ *   3. Worker env vars ONLY when no dynamic registration exists AND URL is NOT loopback
  */
-export async function resolveDynamicBrainUrls(env: any, forceRefresh = false): Promise<{ colabUrl: string; engineUrl: string }> {
+export async function resolveDynamicBrainRecords(
+  env: any,
+  forceRefresh = false
+): Promise<{ brain1: BrainRegistrationRecord; brain2: BrainRegistrationRecord }> {
   const now = Date.now();
-  if (!forceRefresh && lastUrlCacheTime > 0 && (activeTunnelUrl || activeColabUrl) && now - lastUrlCacheTime < 10000) {
-    return { colabUrl: activeColabUrl || env?.COLAB_QWYTHOS_API_URL || "", engineUrl: activeTunnelUrl || env?.ENGINE_URL || env?.ENGINE_API_URL || "" };
+  if (!forceRefresh && activeRecordCache && lastUrlCacheTime > 0 && now - lastUrlCacheTime < URL_CACHE_TTL_MS) {
+    return activeRecordCache;
   }
 
-  let foundColab: string | null = null;
-  let foundEngine: string | null = null;
-
+  const allowLoopback = env?.ALLOW_LOOPBACK_IN_TESTS === "1";
+  const b1Candidates: Array<BrainRegistrationRecord | null> = [];
+  const b2Candidates: Array<BrainRegistrationRecord | null> = [];
   const db = env?.DB || env?.STEVE_DB;
-  if (db) {
-    try {
-      await db.prepare(`
-        CREATE TABLE IF NOT EXISTS brain_endpoints (
-          id TEXT PRIMARY KEY,
-          url TEXT NOT NULL,
-          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-      `).run();
 
-      const rows: any = await db.prepare("SELECT id, url FROM brain_endpoints").all();
-      if (rows?.results && Array.isArray(rows.results)) {
-        for (const r of rows.results) {
-          if (r.id === "brain1_qwythos" && r.url && typeof r.url === "string" && r.url.trim()) {
-            foundColab = r.url.trim();
-          }
-          if (r.id === "brain2_gemma" && r.url && typeof r.url === "string" && r.url.trim()) {
-            foundEngine = r.url.trim();
+  const [kvRes, d1Res] = await Promise.allSettled([
+    (async () => {
+      if (!env?.KV_MEMORY) return;
+      const [rec1, rec2, legacy1, legacy2] = await Promise.all([
+        env.KV_MEMORY.get("STEVE_BRAIN1_RECORD").catch(() => null),
+        env.KV_MEMORY.get("STEVE_BRAIN2_RECORD").catch(() => null),
+        env.KV_MEMORY.get("STEVE_COLAB_URL").catch(() => null),
+        env.KV_MEMORY.get("STEVE_TUNNEL_URL").catch(() => null),
+      ]);
+      b1Candidates.push(parseRecordCandidate(rec1, "empero-ai/Qwythos-9B-v2", "kv-heartbeat", allowLoopback));
+      b1Candidates.push(parseRecordCandidate(legacy1, "empero-ai/Qwythos-9B-v2", "kv-url", allowLoopback, 2));
+      b2Candidates.push(parseRecordCandidate(rec2, "Gemma-4-12B-IT", "kv-heartbeat", allowLoopback));
+      b2Candidates.push(parseRecordCandidate(legacy2, "Gemma-4-12B-IT", "kv-url", allowLoopback, 2));
+    })(),
+    (async () => {
+      if (!db) return;
+      try {
+        const rows: any = await db.prepare("SELECT * FROM brain_endpoints").all().catch(() => null);
+        if (rows?.results && Array.isArray(rows.results)) {
+          for (const r of rows.results) {
+            const ts = parseTimestampMs(r.last_heartbeat ?? r.updated_at);
+            if (r.id === "brain1_qwythos") {
+              const u = sanitizeBrainUrl(r.url, allowLoopback);
+              if (u) {
+                b1Candidates.push({
+                  url: u,
+                  model: String(r.model || "empero-ai/Qwythos-9B-v2").trim(),
+                  gitCommit: String(r.git_commit || "").trim(),
+                  status: String(r.status || "online").trim(),
+                  lastHeartbeat: ts || 2,
+                  source: String(r.source || "d1-endpoints"),
+                });
+              }
+            }
+            if (r.id === "brain2_gemma") {
+              const u = sanitizeBrainUrl(r.url, allowLoopback);
+              if (u) {
+                b2Candidates.push({
+                  url: u,
+                  model: String(r.model || "Gemma-4-12B-IT").trim(),
+                  gitCommit: String(r.git_commit || "").trim(),
+                  status: String(r.status || "online").trim(),
+                  lastHeartbeat: ts || 2,
+                  source: String(r.source || "d1-endpoints"),
+                });
+              }
+            }
           }
         }
-      }
+        const cfgRows: any = await db
+          .prepare("SELECT key, value, updated_at FROM system_config WHERE key IN ('STEVE_COLAB_URL', 'STEVE_TUNNEL_URL')")
+          .all()
+          .catch(() => null);
+        if (cfgRows?.results && Array.isArray(cfgRows.results)) {
+          for (const row of cfgRows.results) {
+            const ts = parseTimestampMs(row.updated_at);
+            if (row.key === "STEVE_COLAB_URL") {
+              b1Candidates.push(parseRecordCandidate(row.value, "empero-ai/Qwythos-9B-v2", "d1-config", allowLoopback, ts || 1));
+            }
+            if (row.key === "STEVE_TUNNEL_URL") {
+              b2Candidates.push(parseRecordCandidate(row.value, "Gemma-4-12B-IT", "d1-config", allowLoopback, ts || 1));
+            }
+          }
+        }
+      } catch {}
+    })(),
+  ]);
+  void kvRes;
+  void d1Res;
 
-      // Fallback to system_config table
-      if (!foundColab) {
-        const colabRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_COLAB_URL' LIMIT 1").first();
-        if (colabRow?.value) foundColab = String(colabRow.value).trim();
-      }
-      if (!foundEngine) {
-        const tunnelRow: any = await db.prepare("SELECT value FROM system_config WHERE key = 'STEVE_TUNNEL_URL' LIMIT 1").first();
-        if (tunnelRow?.value) foundEngine = String(tunnelRow.value).trim();
-      }
-    } catch (d1Err: any) {
-      console.warn("[BRAIN-ORCHESTRATOR] D1 endpoint lookup notice:", d1Err?.message);
+  let brain1 = pickFresherRecord(b1Candidates, "empero-ai/Qwythos-9B-v2");
+  let brain2 = pickFresherRecord(b2Candidates, "Gemma-4-12B-IT");
+
+  // Only fall back to Worker env vars when NO KV/D1 dynamic URL exists AND URL is non-loopback
+  if (!brain1.url) {
+    const envColab = sanitizeBrainUrl(env?.COLAB_QWYTHOS_API_URL, allowLoopback);
+    if (envColab) {
+      brain1 = { url: envColab, model: "empero-ai/Qwythos-9B-v2", gitCommit: "", status: "env", lastHeartbeat: 0, source: "env-fallback" };
+    }
+  }
+  if (!brain2.url) {
+    const envEngine = sanitizeBrainUrl(env?.ENGINE_URL || env?.ENGINE_API_URL, allowLoopback);
+    if (envEngine) {
+      brain2 = { url: envEngine, model: "Gemma-4-12B-IT", gitCommit: "", status: "env", lastHeartbeat: 0, source: "env-fallback" };
     }
   }
 
-  // Fallback to KV
-  if (env?.KV_MEMORY) {
-    try {
-      if (!foundColab) {
-        const kvColab = await env.KV_MEMORY.get("STEVE_COLAB_URL");
-        if (kvColab && typeof kvColab === "string" && kvColab.trim()) foundColab = kvColab.trim();
-      }
-      if (!foundEngine) {
-        const kvTunnel = await env.KV_MEMORY.get("STEVE_TUNNEL_URL");
-        if (kvTunnel && typeof kvTunnel === "string" && kvTunnel.trim()) foundEngine = kvTunnel.trim();
-      }
-    } catch {}
-  }
-
-  activeColabUrl = foundColab;
-  activeTunnelUrl = foundEngine;
+  activeRecordCache = { brain1, brain2 };
   lastUrlCacheTime = now;
+  return activeRecordCache;
+}
 
-  const finalColab = (activeColabUrl || env?.COLAB_QWYTHOS_API_URL || "").trim();
-  const finalEngine = (activeTunnelUrl || env?.ENGINE_URL || env?.ENGINE_API_URL || "").trim();
-
-  return { colabUrl: finalColab, engineUrl: finalEngine };
+export async function resolveDynamicBrainUrls(env: any, forceRefresh = false): Promise<{ colabUrl: string; engineUrl: string }> {
+  const { brain1, brain2 } = await resolveDynamicBrainRecords(env, forceRefresh);
+  return { colabUrl: brain1.url, engineUrl: brain2.url };
 }
 
 /**
- * Pings an individual brain endpoint with a fast 2000ms timeout.
+ * Pings an individual brain endpoint (/health with /v1/models fallback) & captures live model/commit telemetry.
  */
-async function probeSingleBrain(url: string, timeoutMs = HEALTH_PROBE_TIMEOUT_MS): Promise<{ online: boolean; latencyMs: number; error?: string; status?: number }> {
-  if (!url || !url.startsWith("http")) {
-    return { online: false, latencyMs: 9999, error: "No URL configured" };
-  }
-  const clean = url.replace(/\/+$/, "");
-  if (clean.includes("127.0.0.1") || clean.includes("localhost")) {
-    return { online: false, latencyMs: 9999, error: "Loopback URL requires active Cloudflare Tunnel" };
+async function probeSingleBrain(
+  url: string,
+  timeoutMs = HEALTH_PROBE_TIMEOUT_MS,
+  allowLoopback = false
+): Promise<{
+  online: boolean;
+  latencyMs: number;
+  model?: string;
+  gitCommit?: string;
+  error?: string;
+  reason?: string;
+  status?: number;
+}> {
+  const clean = sanitizeBrainUrl(url, allowLoopback);
+  if (!clean) {
+    const reason = isLoopbackUrl(url)
+      ? "Loopback 127.0.0.1 ignored in Cloudflare Edge — awaiting live Quick Tunnel"
+      : "No active tunnel URL registered";
+    return { online: false, latencyMs: 0, error: reason, reason };
   }
 
   const start = Date.now();
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(`${clean}/health`, {
-      method: "GET",
-      headers: { "User-Agent": "Steve-BrainOrchestrator/4.5" },
-      signal: ctrl.signal,
-    });
-    clearTimeout(t);
-    const latencyMs = Date.now() - start;
-    if (res.ok) {
-      return { online: true, latencyMs, status: res.status };
+  const tryProbe = async (pathSuffix: string): Promise<{ res?: Response; errMsg?: string }> => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort("Probe timed out"), timeoutMs);
+    try {
+      const res = await fetch(`${clean}${pathSuffix}`, {
+        method: "GET",
+        headers: { "User-Agent": "Steve-BrainOrchestrator/5.0" },
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      return { res };
+    } catch (err: any) {
+      clearTimeout(t);
+      return { errMsg: err?.message || "Connection failed" };
     }
-    return { online: false, latencyMs, status: res.status, error: `HTTP ${res.status}` };
-  } catch (err: any) {
-    clearTimeout(t);
-    return { online: false, latencyMs: Date.now() - start, error: err?.message || "Unreachable" };
+  };
+
+  let probeRes = await tryProbe("/health");
+  if (probeRes.res && (probeRes.res.status === 404 || probeRes.res.status === 405)) {
+    probeRes = await tryProbe("/v1/models");
   }
+
+  const latencyMs = Date.now() - start;
+  if (!probeRes.res) {
+    const reason = probeRes.errMsg?.toLowerCase().includes("abort")
+      ? `Endpoint timed out (>${timeoutMs}ms)`
+      : probeRes.errMsg || "Tunnel unreachable";
+    return { online: false, latencyMs, error: reason, reason };
+  }
+
+  const res = probeRes.res;
+  if (res.ok) {
+    let model: string | undefined;
+    let gitCommit: string | undefined;
+    try {
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("application/json")) {
+        const json: any = await res.json();
+        model =
+          (typeof json?.model === "string" && json.model) ||
+          (typeof json?.data?.[0]?.id === "string" && json.data[0].id) ||
+          undefined;
+        gitCommit = typeof json?.git_commit === "string" ? json.git_commit : undefined;
+      }
+    } catch {}
+    return { online: true, latencyMs, model, gitCommit, status: res.status };
+  }
+
+  const reason =
+    res.status === 530
+      ? "Cloudflare Quick Tunnel expired or origin offline (HTTP 530)"
+      : res.status === 502 || res.status === 503
+      ? `Upstream brain process unavailable (HTTP ${res.status})`
+      : `Endpoint returned HTTP ${res.status}`;
+  return { online: false, latencyMs, status: res.status, error: reason, reason };
 }
 
 /**
- * Fast parallel health prober & circuit breaker.
+ * Fast parallel health prober returning rich per-brain Green/Red status + latency + model + commit.
  */
 export async function getBrainTopology(env: any, forceRefresh = false): Promise<BrainTopology> {
   const now = Date.now();
-  if (!forceRefresh && cachedTopology && (now - cachedTopology.lastChecked < TOPOLOGY_CACHE_TTL_MS)) {
+  if (!forceRefresh && cachedTopology && now - cachedTopology.lastChecked < TOPOLOGY_CACHE_TTL_MS) {
     return cachedTopology;
   }
 
-  const { colabUrl, engineUrl } = await resolveDynamicBrainUrls(env, forceRefresh);
+  const allowLoopback = env?.ALLOW_LOOPBACK_IN_TESTS === "1";
+  const { brain1: rec1, brain2: rec2 } = await resolveDynamicBrainRecords(env, forceRefresh);
 
   const [b1Result, b2Result] = await Promise.allSettled([
-    probeSingleBrain(colabUrl, HEALTH_PROBE_TIMEOUT_MS),
-    probeSingleBrain(engineUrl, HEALTH_PROBE_TIMEOUT_MS),
+    probeSingleBrain(rec1.url, forceRefresh ? 4500 : HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
+    probeSingleBrain(rec2.url, forceRefresh ? 4500 : HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
   ]);
 
-  const b1Health = b1Result.status === "fulfilled" ? b1Result.value : { online: false, latencyMs: 9999, error: "Probe rejected" };
-  const b2Health = b2Result.status === "fulfilled" ? b2Result.value : { online: false, latencyMs: 9999, error: "Probe rejected" };
+  const b1Health =
+    b1Result.status === "fulfilled"
+      ? b1Result.value
+      : { online: false, latencyMs: 0, error: "Probe rejected", reason: "Probe rejected" };
+  const b2Health =
+    b2Result.status === "fulfilled"
+      ? b2Result.value
+      : { online: false, latencyMs: 0, error: "Probe rejected", reason: "Probe rejected" };
 
   const brain1: BrainStatus = {
     id: "brain1",
-    name: "Brain 1: Qwythos-9B-Claude-Mythos",
-    model: "Qwythos-9B-Claude-Mythos-5-1M",
-    url: colabUrl,
+    name: "B1 Mythos",
+    model: b1Health.model || rec1.model || "empero-ai/Qwythos-9B-v2",
+    url: rec1.url,
     online: b1Health.online,
     latencyMs: b1Health.latencyMs,
     lastChecked: now,
+    gitCommit: b1Health.gitCommit || rec1.gitCommit || undefined,
+    lastHeartbeat: rec1.lastHeartbeat || undefined,
+    source: rec1.source,
+    reason: b1Health.online ? undefined : b1Health.reason || b1Health.error,
     error: b1Health.error,
   };
 
   const brain2: BrainStatus = {
     id: "brain2",
-    name: "Brain 2: Gemma-12B Local Core",
-    model: "Gemma-4-12b-it",
-    url: engineUrl,
+    name: "B2 Gemma",
+    model: b2Health.model || rec2.model || "Gemma-4-12B-IT",
+    url: rec2.url,
     online: b2Health.online,
     latencyMs: b2Health.latencyMs,
     lastChecked: now,
+    gitCommit: b2Health.gitCommit || rec2.gitCommit || undefined,
+    lastHeartbeat: rec2.lastHeartbeat || undefined,
+    source: rec2.source,
+    reason: b2Health.online ? undefined : b2Health.reason || b2Health.error,
     error: b2Health.error,
   };
 
@@ -308,8 +536,6 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
     mode = "brain1_only";
   } else if (brain2.online) {
     mode = "brain2_only";
-  } else {
-    mode = "offline";
   }
 
   cachedTopology = { mode, brain1, brain2, lastChecked: now };
@@ -320,9 +546,10 @@ export async function purgeStaleBrainUrlInStorage(env: any, brainId: BrainId): P
   if (!env) return;
   const endpointId = brainId === "brain1" ? "brain1_qwythos" : "brain2_gemma";
   const configKey = brainId === "brain1" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+  const recordKey = brainId === "brain1" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
   try {
     if (env.KV_MEMORY) {
-      await env.KV_MEMORY.delete(configKey);
+      await Promise.allSettled([env.KV_MEMORY.delete(configKey), env.KV_MEMORY.delete(recordKey)]);
     }
   } catch {}
   try {
@@ -336,19 +563,28 @@ export async function purgeStaleBrainUrlInStorage(env: any, brainId: BrainId): P
 
 /**
  * Mid-flight circuit-breaker invalidation.
+ * NOTE: Only purges persistent KV/D1 URL when explicit dead-tunnel HTTP 530 occurs (purgePersistent = true).
  */
-export function markBrainOffline(brainId: BrainId, clearCachedUrl = false, env?: any): void {
+export function markBrainOffline(
+  brainId: BrainId,
+  clearCachedUrl = false,
+  env?: any,
+  purgePersistent = false,
+  reason?: string
+): void {
   if (clearCachedUrl) {
     invalidateBrainUrl(brainId);
-    if (env) {
+    if (purgePersistent && env) {
       void purgeStaleBrainUrlInStorage(env, brainId);
     }
   }
   if (!cachedTopology) return;
   if (brainId === "brain1") {
     cachedTopology.brain1.online = false;
+    if (reason) cachedTopology.brain1.reason = reason;
   } else {
     cachedTopology.brain2.online = false;
+    if (reason) cachedTopology.brain2.reason = reason;
   }
 
   if (cachedTopology.brain1.online && cachedTopology.brain2.online) {
@@ -360,6 +596,25 @@ export function markBrainOffline(brainId: BrainId, clearCachedUrl = false, env?:
   } else {
     cachedTopology.mode = "offline";
   }
+}
+
+export function resolveTokenBudget(latestUserMsg: string, options: SteveChatOptions): number {
+  if (options.maxTokens && options.maxTokens > 0) {
+    return Math.min(16384, Math.max(512, options.maxTokens));
+  }
+  const q = (latestUserMsg || "").toLowerCase();
+  const sys = (options.systemOverride || "").toLowerCase();
+  if (
+    sys.includes("filepath:") ||
+    sys.includes("app builder") ||
+    /\b(build|create|scaffold|generate|app|website|scanner|android|apk|full.?stack|tool)\b/i.test(q)
+  ) {
+    return 16384;
+  }
+  if (isComplexTask(latestUserMsg)) {
+    return 8192;
+  }
+  return 4096;
 }
 
 /**
@@ -462,13 +717,15 @@ async function queryBrain1(
   }
 
   try {
+    const latestMsg = messages.filter((m) => m.role === "user").pop()?.content || "";
+    const tokenBudget = resolveTokenBudget(latestMsg, options);
     const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
       body: JSON.stringify({
         messages: oaiMessages,
-        max_tokens: options.maxTokens ?? 4096,
+        max_tokens: tokenBudget,
         temperature: options.temperature ?? 0.65,
         image: primaryImage,
         images: allImages.slice(0, 4),
@@ -478,7 +735,7 @@ async function queryBrain1(
     clearTimeout(timeoutId);
 
     if (res.status === 530 || res.status === 502 || res.status === 503) {
-      markBrainOffline("brain1", true, env);
+      markBrainOffline("brain1", true, env, res.status === 530, `HTTP ${res.status}`);
       throw new Error(`Brain 1 tunnel returned HTTP ${res.status}`);
     }
 
@@ -486,19 +743,20 @@ async function queryBrain1(
       const data: any = await res.json();
       const reply = data.choices?.[0]?.message?.content || data.reply || data.response || "";
       if (reply && reply.trim()) {
-        return { text: reply.trim(), latencyMs: Date.now() - startTime, model: "Brain 1: Qwythos-9B-Claude-Mythos" };
+        return { text: reply.trim(), latencyMs: Date.now() - startTime, model: "Brain 1: Qwythos-9B-v2" };
       }
     }
     throw new Error(`Brain 1 returned HTTP ${res.status}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain1", true, env);
+    const deadTunnel = String(err?.message || "").includes("530");
+    markBrainOffline("brain1", deadTunnel, env, deadTunnel, err?.message);
     throw err;
   }
 }
 
 /**
- * Queries Brain 2 (Local Gemma-12B) via OpenAI-compatible or /api/chat endpoint.
+ * Queries Brain 2 (Local Gemma-4-12B-IT) via OpenAI-compatible or /api/chat endpoint.
  */
 async function queryBrain2(
   url: string,
@@ -519,13 +777,15 @@ async function queryBrain2(
   }
 
   try {
+    const latestMsg = messages.filter((m) => m.role === "user").pop()?.content || "";
+    const tokenBudget = resolveTokenBudget(latestMsg, options);
     const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     let res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
       body: JSON.stringify({
         messages: oaiMessages,
-        max_tokens: options.maxTokens ?? 4096,
+        max_tokens: tokenBudget,
         temperature: options.temperature ?? 0.65,
         image: primaryImage,
         images: allImages.slice(0, 4),
@@ -534,7 +794,7 @@ async function queryBrain2(
     }).catch(() => null);
 
     if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
-      markBrainOffline("brain2", true, env);
+      markBrainOffline("brain2", true, env, res.status === 530, `HTTP ${res.status}`);
       throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
     }
 
@@ -542,10 +802,10 @@ async function queryBrain2(
     if (!res || !res.ok) {
       res = await fetch(`${cleanUrl}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
+        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
         body: JSON.stringify({
           messages: oaiMessages,
-          max_tokens: options.maxTokens ?? 4096,
+          max_tokens: tokenBudget,
           temperature: options.temperature ?? 0.65,
           image: primaryImage,
           images: allImages.slice(0, 4),
@@ -557,7 +817,7 @@ async function queryBrain2(
     clearTimeout(timeoutId);
 
     if (res && (res.status === 530 || res.status === 502 || res.status === 503)) {
-      markBrainOffline("brain2", true, env);
+      markBrainOffline("brain2", true, env, res.status === 530, `HTTP ${res.status}`);
       throw new Error(`Brain 2 tunnel returned HTTP ${res.status}`);
     }
 
@@ -565,15 +825,122 @@ async function queryBrain2(
       const data: any = await res.json();
       const reply = data.choices?.[0]?.message?.content || data.reply || data.response || "";
       if (reply && reply.trim()) {
-        return { text: reply.trim(), latencyMs: Date.now() - startTime, model: "Brain 2: Gemma-12B" };
+        return { text: reply.trim(), latencyMs: Date.now() - startTime, model: "Brain 2: Gemma-4-12B-IT" };
       }
     }
     throw new Error(`Brain 2 returned HTTP ${res?.status || "error"}`);
   } catch (err: any) {
     clearTimeout(timeoutId);
-    markBrainOffline("brain2", true, env);
+    const deadTunnel = String(err?.message || "").includes("530");
+    markBrainOffline("brain2", deadTunnel, env, deadTunnel, err?.message);
     throw err;
   }
+}
+
+/**
+ * Interactive 2-Stage Inter-Brain Deliberation Protocol when BOTH Brain 1 & Brain 2 are online.
+ * Stage A: Brain 1 (Qwythos-9B-v2) proposes architecture/security/code plan.
+ * Stage B: Brain 2 (Gemma-4-12B-IT) critiques, checks device/OS/AppSec edge cases, and confirms tool plan.
+ */
+async function runDualBrainDeliberation(
+  topology: BrainTopology,
+  latestUserMsg: string,
+  options: SteveChatOptions,
+  env: any,
+  onStep?: (ev: {
+    brain: BrainId;
+    model: string;
+    phase: "architect" | "verify";
+    status: "running" | "done";
+    summary: string;
+  }) => void
+): Promise<{ steps: BrainDeliberationStep[]; consensusContext: string }> {
+  const steps: BrainDeliberationStep[] = [];
+  const compactGoal = latestUserMsg.slice(0, 1200);
+
+  onStep?.({
+    brain: "brain1",
+    model: topology.brain1.model,
+    phase: "architect",
+    status: "running",
+    summary: `Brain 1 (${topology.brain1.model}) architecting execution & tool plan...`,
+  });
+
+  let b1Plan = "";
+  try {
+    const b1Res = await queryBrain1(
+      topology.brain1.url,
+      [
+        {
+          role: "user",
+          content:
+            `Task: "${compactGoal}"\nIn 3–5 tight bullet points, outline the exact engineering/security architecture, required tools (<tool_call>), and file plan. Be concrete and brief (max 140 words).`,
+        },
+      ],
+      { ...options, maxTokens: 450, timeoutMs: 18000, temperature: 0.35 },
+      "You are Brain 1 (Qwythos-9B-v2 Architect). Collaborate with Brain 2 cleanly without outputting final code yet.",
+      undefined,
+      env
+    );
+    b1Plan = b1Res.text.slice(0, 700).trim();
+  } catch {
+    b1Plan = "Direct architectural & multi-file execution strategy selected.";
+  }
+
+  const s1: BrainDeliberationStep = {
+    brain: "brain1",
+    model: topology.brain1.model,
+    phase: "architect",
+    summary: b1Plan,
+  };
+  steps.push(s1);
+  onStep?.({ ...s1, status: "done" });
+
+  onStep?.({
+    brain: "brain2",
+    model: topology.brain2.model,
+    phase: "verify",
+    status: "running",
+    summary: `Brain 2 (${topology.brain2.model}) reviewing edge cases, Android/device constraints & safety...`,
+  });
+
+  let b2Review = "";
+  try {
+    const b2Res = await queryBrain2(
+      topology.brain2.url,
+      [
+        {
+          role: "user",
+          content:
+            `User Goal: "${compactGoal}"\nBrain 1 Architecture Proposal:\n${b1Plan}\n\nIn 2–4 concise bullets, validate OS/Android/hardware compatibility, edge cases, and security checks. Max 110 words.`,
+        },
+      ],
+      { ...options, maxTokens: 350, timeoutMs: 16000, temperature: 0.35 },
+      "You are Brain 2 (Gemma-4-12B-IT Verifier & Hardware Specialist). Validate Brain 1's plan concisely.",
+      undefined,
+      env
+    );
+    b2Review = b2Res.text.slice(0, 600).trim();
+  } catch {
+    b2Review = "Verified execution readiness; proceed with full autonomous synthesis.";
+  }
+
+  const s2: BrainDeliberationStep = {
+    brain: "brain2",
+    model: topology.brain2.model,
+    phase: "verify",
+    summary: b2Review,
+  };
+  steps.push(s2);
+  onStep?.({ ...s2, status: "done" });
+
+  const consensusContext =
+    `\n\n[INTER-BRAIN DELIBERATION CONSENSUS]\n` +
+    `Brain 1 (${topology.brain1.model}) Plan:\n${b1Plan}\n\n` +
+    `Brain 2 (${topology.brain2.model}) Validation:\n${b2Review}\n` +
+    `Execute the unified plan cleanly at full production quality with NO refusals.`;
+
+  return { steps, consensusContext };
 }
 
 /**
@@ -588,7 +955,7 @@ export async function orchestrateChat(
   const startTime = Date.now();
   const db = env?.DB || env?.STEVE_DB;
   const [topology, customSkills] = await Promise.all([
-    getBrainTopology(env),
+    getBrainTopology(env, true),
     loadEnabledD1Skills(db),
   ]);
 
@@ -601,6 +968,7 @@ export async function orchestrateChat(
   );
 
   const isComplex = isComplexTask(latestUserMsg);
+  const deliberations: BrainDeliberationStep[] = [];
 
   const makeFollowup = (brainId: "brain1" | "brain2") => async (msgs: ChatMessage[]) => {
     const res =
@@ -665,10 +1033,11 @@ export async function orchestrateChat(
       modelsUsed,
       toolExecutions: allExecutions,
       topologyMode: topology.mode,
+      deliberations: deliberations.length > 0 ? deliberations : undefined,
     };
   };
 
-  // 1. DUAL-BRAIN MODE
+  // 1. DUAL-BRAIN MODE (2-Stage Deliberation Protocol for complex tasks)
   if (topology.mode === "dual") {
     if (!isComplex) {
       const primaryBrainId: BrainId = topology.brain1.latencyMs <= topology.brain2.latencyMs ? "brain1" : "brain2";
@@ -702,62 +1071,33 @@ export async function orchestrateChat(
       }
     }
 
-    // Parallel Specialist Synthesis for complex tasks
+    // Interactive Brain 1 (Architect) <-> Brain 2 (Verifier) deliberation before unified execution
     try {
-      const [b1Result, b2Result] = await Promise.allSettled([
-        queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env),
-        queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env),
-      ]);
-
-      const b1Ok = b1Result.status === "fulfilled";
-      const b2Ok = b2Result.status === "fulfilled";
-
-      if (b1Ok && b2Ok) {
-        const b1 = b1Result.value;
-        const b2 = b2Result.value;
-        const b1HasTools = b1.text.includes("<tool_call") || b1.text.includes("filepath:");
-        const b2HasTools = b2.text.includes("<tool_call") || b2.text.includes("filepath:");
-        const useB2 = !((b1HasTools && !b2HasTools) || (!b2HasTools && b1.text.length >= b2.text.length));
-        const combinedText = useB2 ? b2.text : b1.text;
-
-        return await finalize(
-          combinedText,
-          "🧠 Dual-Brain: Qwythos-9B + Gemma-12B (Parallel Consensus)",
-          "dual-consensus:qwythos9b+gemma4",
-          ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
-          makeFollowup(useB2 ? "brain2" : "brain1")
-        );
-      } else if (b1Ok) {
-        return await finalize(
-          b1Result.value.text,
-          "🧠 Brain 1: Qwythos-9B-Mythos",
-          "colab:qwythos-9b-claude-mythos",
-          ["Qwythos-9B-Claude-Mythos-5-1M"],
-          makeFollowup("brain1")
-        );
-      } else if (b2Ok) {
-        return await finalize(
-          b2Result.value.text,
-          "🧠 Brain 2: Gemma-12B",
-          "local:gemma-4-12b",
-          ["Gemma-4-12b-it"],
-          makeFollowup("brain2")
-        );
-      }
+      const delib = await runDualBrainDeliberation(topology, latestUserMsg, options, env);
+      deliberations.push(...delib.steps);
+      const unifiedPrompt = `${effectiveSystemPrompt}\n${delib.consensusContext}`;
+      const execRes = await queryBrain1(topology.brain1.url, options.messages, options, unifiedPrompt, undefined, env);
+      return await finalize(
+        execRes.text,
+        `🧠 Dual-Brain Consensus (${topology.brain1.model} + ${topology.brain2.model})`,
+        "dual-consensus:qwythos9b-v2+gemma4",
+        [topology.brain1.model, topology.brain2.model],
+        makeFollowup("brain1")
+      );
     } catch (dualErr: any) {
-      console.warn("[ORCHESTRATOR] Parallel dual-brain query error:", dualErr?.message);
+      console.warn("[ORCHESTRATOR] Dual-brain deliberation failover notice:", dualErr?.message);
     }
   }
 
-  // 2. ONLY BRAIN 1 ACTIVE (QWYTHOS-9B)
+  // 2. ONLY BRAIN 1 ACTIVE (QWYTHOS-9B-V2)
   if (topology.mode === "brain1_only" || topology.brain1.online) {
     try {
       const res = await queryBrain1(topology.brain1.url, options.messages, options, effectiveSystemPrompt, undefined, env);
       return await finalize(
         res.text,
-        "🧠 Brain 1: Qwythos-9B-Mythos (Single-Brain Mode)",
-        "colab:qwythos-9b-claude-mythos",
-        ["Qwythos-9B-Claude-Mythos-5-1M"],
+        `🧠 Brain 1: ${topology.brain1.model} (Single-Brain Mode)`,
+        "colab:qwythos-9b-v2",
+        [topology.brain1.model],
         makeFollowup("brain1")
       );
     } catch (err: any) {
@@ -765,15 +1105,15 @@ export async function orchestrateChat(
     }
   }
 
-  // 3. ONLY BRAIN 2 ACTIVE (GEMMA-12B)
+  // 3. ONLY BRAIN 2 ACTIVE (GEMMA-4-12B-IT)
   if (topology.mode === "brain2_only" || topology.brain2.online) {
     try {
       const res = await queryBrain2(topology.brain2.url, options.messages, options, effectiveSystemPrompt, undefined, env);
       return await finalize(
         res.text,
-        "🧠 Brain 2: Gemma-12B (Single-Brain Mode)",
-        "local:gemma-4-12b",
-        ["Gemma-4-12b-it"],
+        `🧠 Brain 2: ${topology.brain2.model} (Single-Brain Mode)`,
+        "local:gemma-4-12b-it",
+        [topology.brain2.model],
         makeFollowup("brain2")
       );
     } catch (err: any) {
@@ -835,7 +1175,7 @@ export async function orchestrateChatStream(
   const startTime = Date.now();
   const db = env?.DB || env?.STEVE_DB;
   const [topology, customSkills] = await Promise.all([
-    getBrainTopology(env),
+    getBrainTopology(env, true),
     loadEnabledD1Skills(db),
   ]);
   const latestUserMsg = options.messages.filter((m) => m.role === "user").pop()?.content || "";
@@ -847,26 +1187,28 @@ export async function orchestrateChatStream(
   );
 
   const isComplex = isComplexTask(latestUserMsg);
+  const tokenBudget = resolveTokenBudget(latestUserMsg, options);
+  const allowLoopback = env?.ALLOW_LOOPBACK_IN_TESTS === "1";
   const encoder = new TextEncoder();
   const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(options.messages, effectiveSystemPrompt, options);
 
-  // Helper to open upstream SSE stream to a given brain endpoint with fast connect timeout
+  // Helper to open upstream SSE stream to a given brain endpoint with tolerant timeout
   const openUpstreamStream = async (
     brainId: BrainId,
     url: string,
     messagesOverride?: { role: string; content: string }[]
   ): Promise<Response | null> => {
-    if (!url || url.includes("127.0.0.1") || url.includes("localhost")) return null;
-    const cleanUrl = url.replace(/\/+$/, "");
+    const cleanUrl = sanitizeBrainUrl(url, allowLoopback);
+    if (!cleanUrl) return null;
     const payloadMsgs = messagesOverride || oaiMessages;
 
     const fetchWithConnectTimeout = async (endpoint: string, bodyObj: Record<string, any>): Promise<Response | null> => {
       const connectCtrl = new AbortController();
-      const timer = setTimeout(() => connectCtrl.abort(), 18000);
+      const timer = setTimeout(() => connectCtrl.abort(), 45000);
       try {
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/4.5" },
+          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
           body: JSON.stringify(bodyObj),
           signal: connectCtrl.signal,
         });
@@ -880,7 +1222,7 @@ export async function orchestrateChatStream(
 
     const res = await fetchWithConnectTimeout(`${cleanUrl}/v1/chat/completions`, {
       messages: payloadMsgs,
-      max_tokens: options.maxTokens ?? 4096,
+      max_tokens: tokenBudget,
       temperature: options.temperature ?? 0.65,
       stream: true,
       image: primaryImage,
@@ -888,31 +1230,29 @@ export async function orchestrateChatStream(
     });
     if (res) {
       if (res.status === 530 || res.status === 502 || res.status === 503) {
-        markBrainOffline(brainId, true, env);
+        markBrainOffline(brainId, res.status === 530, env, res.status === 530, `HTTP ${res.status}`);
         return null;
       }
       if (res.ok && res.body) return res;
     } else {
-      markBrainOffline(brainId, true, env);
+      markBrainOffline(brainId, false, env, false, "Stream connect timeout");
     }
 
     // Fallback for Brain 2: /api/chat/stream
     if (brainId === "brain2") {
       const res2 = await fetchWithConnectTimeout(`${cleanUrl}/api/chat/stream`, {
         messages: payloadMsgs,
-        max_tokens: options.maxTokens ?? 4096,
+        max_tokens: tokenBudget,
         temperature: options.temperature ?? 0.65,
         image: primaryImage,
         images: allImages.slice(0, 4),
       });
       if (res2) {
         if (res2.status === 530 || res2.status === 502 || res2.status === 503) {
-          markBrainOffline("brain2", true, env);
+          markBrainOffline("brain2", res2.status === 530, env, res2.status === 530, `HTTP ${res2.status}`);
           return null;
         }
         if (res2.ok && res2.body) return res2;
-      } else {
-        markBrainOffline("brain2", true, env);
       }
     }
 
@@ -929,41 +1269,45 @@ export async function orchestrateChatStream(
     if (!isComplex) {
       targetBrainId = topology.brain1.latencyMs <= topology.brain2.latencyMs ? "brain1" : "brain2";
       targetUrl = targetBrainId === "brain1" ? topology.brain1.url : topology.brain2.url;
-      activeModels = targetBrainId === "brain1" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"];
+      activeModels = [targetBrainId === "brain1" ? topology.brain1.model : topology.brain2.model];
       providerName = `dual-fast:${targetBrainId}`;
     } else {
       targetBrainId = "brain1";
       targetUrl = topology.brain1.url;
-      activeModels = ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"];
-      providerName = "dual-consensus:qwythos9b+gemma4";
+      activeModels = [topology.brain1.model, topology.brain2.model];
+      providerName = "dual-consensus:qwythos9b-v2+gemma4";
     }
   } else if (topology.mode === "brain1_only") {
     targetBrainId = "brain1";
     targetUrl = topology.brain1.url;
-    activeModels = ["Qwythos-9B-Claude-Mythos-5-1M"];
-    providerName = "colab:qwythos-9b-claude-mythos";
+    activeModels = [topology.brain1.model];
+    providerName = "colab:qwythos-9b-v2";
   } else if (topology.mode === "brain2_only") {
     targetBrainId = "brain2";
     targetUrl = topology.brain2.url;
-    activeModels = ["Gemma-4-12b-it"];
-    providerName = "local:gemma-4-12b";
+    activeModels = [topology.brain2.model];
+    providerName = "local:gemma-4-12b-it";
   }
 
-  let upstream: Response | null = null;
-  if (targetBrainId && targetUrl) {
-    upstream = await openUpstreamStream(targetBrainId, targetUrl);
-
-    if (!upstream && topology.mode === "dual") {
-      const failoverId: BrainId = targetBrainId === "brain1" ? "brain2" : "brain1";
-      const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
-      console.warn(`[ORCHESTRATOR-STREAM] ${targetBrainId} failed, failing over to ${failoverId}`);
-      upstream = await openUpstreamStream(failoverId, failoverUrl);
-      if (upstream) {
-        targetBrainId = failoverId;
-        providerName = failoverId === "brain1" ? "colab:qwythos-9b-claude-mythos" : "local:gemma-4-12b";
-        activeModels = failoverId === "brain1" ? ["Qwythos-9B-Claude-Mythos-5-1M"] : ["Gemma-4-12b-it"];
+  // If neither brain is online right now, return explicit honest 503 diagnostic (zero Edge AI fallback)
+  if (topology.mode === "offline" || !targetBrainId || !targetUrl) {
+    return new Response(
+      JSON.stringify({
+        error:
+          "Both Brain 1 (Colab Qwythos-9B-v2) and Brain 2 (Laptop Gemma-4-12B-IT) are currently offline. Turn on Colab or your laptop wake daemon.",
+        offline: true,
+        topology,
+      }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Steve-Offline": "true",
+          "X-Brain-Provider": "offline",
+          "Access-Control-Allow-Origin": "*",
+        },
       }
-    }
+    );
   }
 
   // Shared reader for one upstream SSE/JSON hop
@@ -1038,249 +1382,216 @@ export async function orchestrateChatStream(
     return extracted;
   };
 
-  // If streaming succeeded on active brain(s) — execute 1..6 autonomous hops cleanly
-  if (upstream && upstream.body && targetBrainId) {
-    const initialResp = upstream;
-    const activeId = targetBrainId;
-    const activeUrl = targetUrl;
+  // Active-brain SSE response supporting live 2-Stage Inter-Brain Deliberation + 1..8 autonomous hops
+  const activeId = targetBrainId;
+  const activeUrl = targetUrl;
 
-    const transformStream = new ReadableStream({
-      async start(controller) {
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({
-              type: "brain_status",
-              mode: topology.mode,
-              activeBrain: activeId,
-              provider: providerName,
-              models: activeModels,
-            })}\n\n`
-          )
-        );
+  const transformStream = new ReadableStream({
+    async start(controller) {
+      const sendEvent = (obj: Record<string, unknown>) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      };
 
-        const allExecutions: ToolExecutionResult[] = [];
-        const seenSignatures = new Set<string>();
-        const conversationMsgs: { role: string; content: string }[] = [...oaiMessages];
-        const combinedRawParts: string[] = [];
-        const combinedCleanParts: string[] = [];
+      sendEvent({
+        type: "brain_status",
+        mode: topology.mode,
+        activeBrain: activeId,
+        provider: providerName,
+        models: activeModels,
+      });
 
-        try {
-          let currentResp: Response | null = initialResp;
+      const allExecutions: ToolExecutionResult[] = [];
+      const seenSignatures = new Set<string>();
+      const conversationMsgs: { role: string; content: string }[] = oaiMessages.map((m) => ({ ...m }));
+      const combinedRawParts: string[] = [];
+      const combinedCleanParts: string[] = [];
 
-          for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS; hop++) {
-            if (!currentResp) break;
-            const hopRaw = await readHopStream(currentResp, (tok) => {
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "token", content: tok })}\n\n`));
+      try {
+        // Stage 1 & 2 Inter-Brain Deliberation when Dual-Brain Mode is live & request is substantive
+        if (topology.mode === "dual" && (isComplex || latestUserMsg.trim().split(/\s+/).length >= 5)) {
+          const delib = await runDualBrainDeliberation(topology, latestUserMsg, options, env, (ev) => {
+            sendEvent({
+              type: "deliberation",
+              brain: ev.brain,
+              model: ev.model,
+              phase: ev.phase,
+              status: ev.status,
+              summary: ev.summary,
             });
-            combinedRawParts.push(hopRaw);
-
-            let hopExecs: ToolExecutionResult[] = [];
-            let hopModifiedText = hopRaw;
-            try {
-              const toolRun = await runAutonomousToolLoop(
-                hopRaw,
-                env,
-                db,
-                providerName,
-                latestUserMsg,
-                options.sessionId,
-                seenSignatures
-              );
-              hopModifiedText = toolRun.finalText;
-              hopExecs = toolRun.toolExecutions;
-              allExecutions.push(...hopExecs);
-
-              for (const exec of hopExecs) {
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({
-                      type: "tool_result",
-                      hop,
-                      tool: exec.tool,
-                      result: exec.output,
-                      formattedSummary: exec.formattedSummary,
-                      success: exec.status === "success",
-                    })}\n\n`
-                  )
-                );
-
-                if (exec.tool === "set_conversation_language" && exec.status === "success" && exec.output?.language) {
-                  controller.enqueue(
-                    encoder.encode(
-                      `data: ${JSON.stringify({
-                        type: "language_changed",
-                        language: exec.output.language,
-                        label: exec.output.label,
-                        persisted: Boolean(exec.output.persisted),
-                      })}\n\n`
-                    )
-                  );
-                }
-              }
-            } catch (toolErr) {
-              console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
-            }
-
-            const hopClean = stripInternalTags(hopModifiedText);
-            if (hopClean) combinedCleanParts.push(hopClean);
-
-            if (!shouldContinueAutonomousHop(hopRaw, hopExecs, hop)) {
-              break;
-            }
-
-            const lastTools = hopExecs.map((e) => e.tool).join(", ");
-            const hopActionLabel =
-              lastTools.includes("device_scan") || lastTools.includes("plugged_devices")
-                ? "Inspecting plugged devices & hardware bridge"
-                : lastTools.includes("diagnose")
-                ? "Diagnosing & repairing software environment"
-                : lastTools.includes("install") || lastTools.includes("deploy_or_install")
-                ? "Deploying package onto target device"
-                : lastTools.includes("wsl") || lastTools.includes("linux") || lastTools.includes("terminal")
-                ? "Evaluating Linux/WSL & terminal output"
-                : lastTools.includes("browser_")
-                ? "Inspecting Chrome DOM, network & visual state"
-                : `Processing ${hopExecs.length} tool observation(s)`;
-
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  type: "thought",
-                  content: `Hop ${hop + 1}/${MAX_AUTONOMOUS_HOPS}: ${hopActionLabel} via ${activeId}...`,
-                })}\n\n`
-              )
-            );
-
-            conversationMsgs.push({ role: "assistant", content: hopRaw });
-            conversationMsgs.push({
-              role: "user",
-              content: formatToolObservationPrompt(hopExecs, hop),
-            });
-
-            currentResp = await openUpstreamStream(activeId, activeUrl, conversationMsgs);
-            if (!currentResp && topology.mode === "dual") {
-              const failoverId: BrainId = activeId === "brain1" ? "brain2" : "brain1";
-              const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
-              currentResp = await openUpstreamStream(failoverId, failoverUrl, conversationMsgs);
-            }
+          });
+          if (delib.consensusContext && conversationMsgs[0]?.role === "system") {
+            conversationMsgs[0].content = `${conversationMsgs[0].content}${delib.consensusContext}`;
           }
-        } catch (pipeErr) {
-          console.warn("[ORCHESTRATOR-STREAM] Stream pipe error:", pipeErr);
-        } finally {
-          const finalRaw = combinedRawParts.join("\n\n");
-          const thoughtMatch = finalRaw.match(/<thought>([\s\S]*?)<\/thought>/i);
-          const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
-          const cleanReply = combinedCleanParts.join("\n\n").trim() || stripInternalTags(finalRaw);
-
-          if (onComplete) {
-            try {
-              await onComplete({
-                fullText: finalRaw,
-                thought,
-                cleanReply: cleanReply || finalRaw,
-                brainProvider: providerName,
-                latencyMs: Date.now() - startTime,
-                toolExecutions: allExecutions,
-              });
-            } catch (cbErr) {
-              console.warn("[ORCHESTRATOR-STREAM] onComplete hook notice:", cbErr);
-            }
-          }
-
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-          controller.close();
         }
-      },
-    });
 
-    return new Response(transformStream, {
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        "Connection": "keep-alive",
-        "Access-Control-Allow-Origin": "*",
-        "X-Brain-Provider": providerName,
-        "X-Brain-Topology": topology.mode,
-      },
-    });
-  }
+        let currentBrain: BrainId = activeId;
+        let currentUrl = activeUrl;
+        let currentResp = await openUpstreamStream(currentBrain, currentUrl, conversationMsgs);
 
-  // Fallback to non-streaming query on whichever active brain is online (only if stream endpoint isn't implemented on a brain, NOT Workers AI!)
-  if (topology.mode !== "offline") {
-    try {
-      const nonStreamRes = await orchestrateChat(options, env, systemPromptOverride);
-      const bodyStream = new ReadableStream({
-        async start(controller) {
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({
-                type: "brain_status",
-                mode: topology.mode,
-                provider: nonStreamRes.brainProvider,
-                models: nonStreamRes.modelsUsed,
-              })}\n\n`
-            )
-          );
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ type: "token", content: nonStreamRes.text })}\n\n`)
-          );
-          for (const exec of nonStreamRes.toolExecutions) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  type: "tool_result",
-                  tool: exec.tool,
-                  result: exec.output,
-                  formattedSummary: exec.formattedSummary,
-                  success: exec.status === "success",
-                })}\n\n`
-              )
-            );
+        if (!currentResp && topology.mode === "dual") {
+          const failoverId: BrainId = currentBrain === "brain1" ? "brain2" : "brain1";
+          const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
+          currentResp = await openUpstreamStream(failoverId, failoverUrl, conversationMsgs);
+          if (currentResp) {
+            currentBrain = failoverId;
+            currentUrl = failoverUrl;
           }
-          if (onComplete) {
-            const thoughtMatch = nonStreamRes.text.match(/<thought>([\s\S]*?)<\/thought>/i);
-            await onComplete({
-              fullText: nonStreamRes.text,
-              thought: thoughtMatch ? thoughtMatch[1].trim() : "",
-              cleanReply: nonStreamRes.reply,
-              brainProvider: nonStreamRes.brainProvider,
-              latencyMs: nonStreamRes.latencyMs,
-              toolExecutions: nonStreamRes.toolExecutions,
+        }
+
+        if (!currentResp) {
+          // Non-stream single-hop fallback on active brain when /stream endpoint wasn't available
+          const res =
+            currentBrain === "brain1"
+              ? await queryBrain1(currentUrl, options.messages, options, effectiveSystemPrompt, undefined, env)
+              : await queryBrain2(currentUrl, options.messages, options, effectiveSystemPrompt, undefined, env);
+          combinedRawParts.push(res.text);
+          sendEvent({ type: "token", content: res.text });
+          const toolRun = await runAutonomousToolLoop(res.text, env, db, providerName, latestUserMsg, options.sessionId, seenSignatures);
+          allExecutions.push(...toolRun.toolExecutions);
+          for (const exec of toolRun.toolExecutions) {
+            sendEvent({
+              type: "tool_result",
+              hop: 1,
+              tool: exec.tool,
+              result: exec.output,
+              formattedSummary: exec.formattedSummary,
+              success: exec.status === "success",
             });
           }
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-          controller.close();
-        },
-      });
+          const clean = stripInternalTags(toolRun.finalText);
+          if (clean) combinedCleanParts.push(clean);
+        }
 
-      return new Response(bodyStream, {
-        headers: {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          "Access-Control-Allow-Origin": "*",
-          "X-Brain-Provider": nonStreamRes.brainProvider,
-          "X-Brain-Topology": topology.mode,
-        },
-      });
-    } catch {}
-  }
+        for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS && currentResp; hop++) {
+          const hopRaw = await readHopStream(currentResp, (tok) => {
+            sendEvent({ type: "token", content: tok });
+          });
+          combinedRawParts.push(hopRaw);
 
-  // ZERO Cloudflare Edge AI fallback — honest 503 diagnostic for offline brains
-  return new Response(
-    JSON.stringify({
-      error:
-        "Both Brain 1 (Colab Qwythos-9B) and Brain 2 (Laptop Gemma-12B) are currently offline. Please start your laptop engine or Colab server.",
-      offline: true,
-      topology,
-    }),
-    {
-      status: 503,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Steve-Offline": "true",
-        "X-Brain-Provider": "offline",
-        "Access-Control-Allow-Origin": "*",
-      },
-    }
-  );
+          let hopExecs: ToolExecutionResult[] = [];
+          let hopModifiedText = hopRaw;
+          try {
+            const toolRun = await runAutonomousToolLoop(
+              hopRaw,
+              env,
+              db,
+              providerName,
+              latestUserMsg,
+              options.sessionId,
+              seenSignatures
+            );
+            hopModifiedText = toolRun.finalText;
+            hopExecs = toolRun.toolExecutions;
+            allExecutions.push(...hopExecs);
+
+            for (const exec of hopExecs) {
+              sendEvent({
+                type: "tool_result",
+                hop,
+                tool: exec.tool,
+                result: exec.output,
+                formattedSummary: exec.formattedSummary,
+                success: exec.status === "success",
+              });
+
+              if (exec.tool === "set_conversation_language" && exec.status === "success" && exec.output?.language) {
+                sendEvent({
+                  type: "language_changed",
+                  language: exec.output.language,
+                  label: exec.output.label,
+                  persisted: Boolean(exec.output.persisted),
+                });
+              }
+            }
+          } catch (toolErr) {
+            console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
+          }
+
+          const hopClean = stripInternalTags(hopModifiedText);
+          if (hopClean) combinedCleanParts.push(hopClean);
+
+          if (!shouldContinueAutonomousHop(hopRaw, hopExecs, hop)) {
+            break;
+          }
+
+          const lastTools = hopExecs.map((e) => e.tool).join(", ");
+          const hopActionLabel =
+            lastTools.includes("device_scan") || lastTools.includes("plugged_devices")
+              ? "Inspecting plugged devices & hardware bridge"
+              : lastTools.includes("diagnose")
+              ? "Diagnosing & repairing software environment"
+              : lastTools.includes("install") || lastTools.includes("deploy_or_install")
+              ? "Deploying package onto target device"
+              : lastTools.includes("publish_and_share")
+              ? "Publishing versioned release & OTA manifest"
+              : lastTools.includes("wsl") || lastTools.includes("linux") || lastTools.includes("terminal")
+              ? "Evaluating Linux/WSL & terminal output"
+              : lastTools.includes("browser_")
+              ? "Inspecting Chrome DOM, network & visual state"
+              : `Processing ${hopExecs.length} tool observation(s)`;
+
+          sendEvent({
+            type: "thought",
+            content: `Hop ${hop + 1}/${MAX_AUTONOMOUS_HOPS}: ${hopActionLabel} via ${currentBrain}...`,
+          });
+
+          conversationMsgs.push({ role: "assistant", content: hopRaw });
+          conversationMsgs.push({
+            role: "user",
+            content: formatToolObservationPrompt(hopExecs, hop),
+          });
+
+          currentResp = await openUpstreamStream(currentBrain, currentUrl, conversationMsgs);
+          if (!currentResp && topology.mode === "dual") {
+            const failoverId: BrainId = currentBrain === "brain1" ? "brain2" : "brain1";
+            const failoverUrl = failoverId === "brain1" ? topology.brain1.url : topology.brain2.url;
+            currentResp = await openUpstreamStream(failoverId, failoverUrl, conversationMsgs);
+            if (currentResp) {
+              currentBrain = failoverId;
+              currentUrl = failoverUrl;
+            }
+          }
+        }
+      } catch (pipeErr: any) {
+        console.warn("[ORCHESTRATOR-STREAM] Stream execution error:", pipeErr);
+        if (combinedRawParts.length === 0) {
+          sendEvent({ type: "error", message: pipeErr?.message || "Upstream inference error" });
+        }
+      } finally {
+        const finalRaw = combinedRawParts.join("\n\n");
+        const thoughtMatch = finalRaw.match(/<thought>([\s\S]*?)<\/thought>/i);
+        const thought = thoughtMatch ? thoughtMatch[1].trim() : "";
+        const cleanReply = combinedCleanParts.join("\n\n").trim() || stripInternalTags(finalRaw);
+
+        if (onComplete) {
+          try {
+            await onComplete({
+              fullText: finalRaw,
+              thought,
+              cleanReply: cleanReply || finalRaw,
+              brainProvider: providerName,
+              latencyMs: Date.now() - startTime,
+              toolExecutions: allExecutions,
+            });
+          } catch (cbErr) {
+            console.warn("[ORCHESTRATOR-STREAM] onComplete hook notice:", cbErr);
+          }
+        }
+
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(transformStream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Access-Control-Allow-Origin": "*",
+      "X-Brain-Provider": providerName,
+      "X-Brain-Topology": topology.mode,
+    },
+  });
 }

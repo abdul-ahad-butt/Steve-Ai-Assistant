@@ -40,13 +40,19 @@ CLOUDFLARED_DOWNLOAD_URL = "https://github.com/cloudflare/cloudflared/releases/l
 TUNNEL_URL_REGEX = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
 REGISTER_ENDPOINTS = [
-    os.getenv("STEVE_REGISTER_URL", "https://steve-ai-assistant.pages.dev/api/system/register-brain"),
-    "https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain",
-    "https://steve-ai-assistant.pages.dev/api/brain/register",
+    os.getenv("STEVE_REGISTER_URL", "https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain"),
+    "https://steve-ai-assistant.pages.dev/api/system/register-brain",
     "https://steve-ai-assistant.ahad35738.workers.dev/api/brain/register",
+    "https://steve-ai-assistant.pages.dev/api/brain/register",
 ]
+AUTH_LOGIN_URL = os.getenv("STEVE_AUTH_URL", "https://steve-ai-assistant.ahad35738.workers.dev/api/auth/login")
 SYNC_KEY = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+ADMIN_USERNAME = os.getenv("STEVE_ADMIN_USERNAME", "steve_admin")
+ADMIN_PASSWORD = os.getenv("STEVE_ADMIN_PASSWORD", "")
 LOCAL_HEALTH_URL = "http://127.0.0.1:8000/health"
+HEARTBEAT_INTERVAL_SECONDS = 45
+_cached_jwt_token: str | None = None
+_cached_git_commit: str | None = None
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -168,13 +174,90 @@ def ensure_cloudflared_installed() -> str:
         raise RuntimeError("cloudflared.exe is required for remote tunnel auto-registration.")
 
 
+def _get_git_commit() -> str:
+    global _cached_git_commit
+    if _cached_git_commit is not None:
+        return _cached_git_commit
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=os.path.dirname(ENGINE_DIR),
+            text=True,
+            timeout=3,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+        ).strip()
+        _cached_git_commit = out
+    except Exception:
+        _cached_git_commit = ""
+    return _cached_git_commit
+
+
+def _get_local_engine_model() -> str:
+    try:
+        req = urllib.request.Request(LOCAL_HEALTH_URL, headers={"User-Agent": "Steve-AutoWake/2.0"})
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                return str(data.get("model") or "Gemma-4-12B-IT")
+    except Exception:
+        pass
+    return "Gemma-4-12B-IT"
+
+
+def _ensure_worker_jwt() -> str | None:
+    global _cached_jwt_token
+    if _cached_jwt_token:
+        return _cached_jwt_token
+    if not ADMIN_PASSWORD:
+        return None
+    try:
+        payload = json.dumps({"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD}).encode("utf-8")
+        req = urllib.request.Request(
+            AUTH_LOGIN_URL,
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "Steve-AutoWake/2.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                _cached_jwt_token = data.get("token")
+                return _cached_jwt_token
+    except Exception:
+        pass
+    return None
+
+
+def _is_external_tunnel_reachable(tunnel_url: str, timeout: float = 5.0) -> bool:
+    if not tunnel_url:
+        return False
+    try:
+        req = urllib.request.Request(f"{tunnel_url.rstrip('/')}/health", headers={"User-Agent": "Steve-TunnelCheck/2.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def register_tunnel_with_edge(tunnel_url: str) -> bool:
-    logger.info(f"Attempting to register tunnel {tunnel_url} with Steve Edge Brain Registry...")
+    logger.info(f"Syncing Brain 2 ({tunnel_url}) -> Steve Edge Brain Registry...")
+    model_name = _get_local_engine_model()
+    git_commit = _get_git_commit()
     payload = json.dumps({
-        "brain": "brain2_gemma",
+        "brain": "brain2",
+        "brainId": "brain2_gemma",
         "url": tunnel_url,
+        "model": model_name,
+        "status": "online",
+        "git_commit": git_commit,
         "syncKey": SYNC_KEY,
     }).encode("utf-8")
+
+    headers = {"Content-Type": "application/json", "User-Agent": "Steve-AutoWake/2.0", "x-sync-key": SYNC_KEY}
+    jwt = _ensure_worker_jwt()
+    if jwt:
+        headers["Authorization"] = f"Bearer {jwt}"
 
     success = False
     for ep in REGISTER_ENDPOINTS:
@@ -182,13 +265,13 @@ def register_tunnel_with_edge(tunnel_url: str) -> bool:
             req = urllib.request.Request(
                 ep,
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "Steve-AutoWake/1.0"},
-                method="POST"
+                headers=headers,
+                method="POST",
             )
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 if resp.status in (200, 201):
                     res_data = json.loads(resp.read().decode("utf-8"))
-                    logger.info(f"Successfully registered Brain 2 with {ep}! Response: {res_data.get('message', 'OK')}")
+                    logger.info(f"Brain 2 LIVE & SYNCED -> {ep} ({model_name}): {res_data.get('message', 'OK')}")
                     success = True
                     break
         except Exception as e:
@@ -306,10 +389,12 @@ def run_wake_loop():
     if sys.platform == "win32":
         creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
 
-    logger.info(f"Launching Cloudflare Quick Tunnel using {cf_bin} (metrics: 127.0.0.1:20242)...")
+    logger.info(f"Launching Cloudflare Quick Tunnel using {cf_bin} (http2, metrics: 127.0.0.1:20242)...")
     cf_cmd = [
         cf_bin,
         "tunnel",
+        "--protocol",
+        "http2",
         "--metrics",
         "127.0.0.1:20242",
         "--url",
@@ -317,6 +402,10 @@ def run_wake_loop():
         "--no-autoupdate",
     ]
     cf_proc, tunnel_url = _launch_cloudflared_with_drain(cf_bin, cf_cmd, creationflags)
+    if not tunnel_url:
+        _terminate_proc_tree(cf_proc)
+        cf_cmd = [cf_bin, "tunnel", "--metrics", "127.0.0.1:20242", "--url", "http://127.0.0.1:8000", "--no-autoupdate"]
+        cf_proc, tunnel_url = _launch_cloudflared_with_drain(cf_bin, cf_cmd, creationflags)
 
     if tunnel_url:
         last_registered_url = tunnel_url
@@ -327,9 +416,10 @@ def run_wake_loop():
     else:
         logger.error("Could not extract trycloudflare.com URL from cloudflared.")
 
-    # Step 4: Keepalive & Health Watchdog
-    logger.info("Entering daemon watchdog loop. Monitoring engine and tunnel health...")
+    # Step 4: Auto-Healing Keepalive & 45s Heartbeat Watchdog
+    logger.info("Entering daemon watchdog loop (45s heartbeat + Quick Tunnel auto-heal)...")
     last_sync_at = time.time()
+    tunnel_fail_streak = 0
     while True:
         try:
             time.sleep(15)
@@ -352,21 +442,33 @@ def run_wake_loop():
             else:
                 unhealthy_streak = 0
 
-            # Check tunnel process
-            if cf_proc and cf_proc.poll() is not None:
-                logger.warning("cloudflared tunnel died. Re-launching tunnel...")
+            # Auto-heal tunnel if exited OR failed external reachability probe twice while engine is healthy
+            need_respawn = (cf_proc is None) or (cf_proc.poll() is not None)
+            if not need_respawn and tunnel_url and engine_healthy and (time.time() - last_sync_at >= HEARTBEAT_INTERVAL_SECONDS):
+                if not _is_external_tunnel_reachable(tunnel_url):
+                    tunnel_fail_streak += 1
+                    logger.warning(f"External tunnel health check failed ({tunnel_fail_streak}/2) for {tunnel_url}")
+                    if tunnel_fail_streak >= 2:
+                        need_respawn = True
+                        tunnel_fail_streak = 0
+                else:
+                    tunnel_fail_streak = 0
+
+            if need_respawn:
+                logger.warning("Respawning self-healing cloudflared Quick Tunnel...")
+                _terminate_proc_tree(cf_proc)
                 cf_proc, new_url = _launch_cloudflared_with_drain(cf_bin, cf_cmd, creationflags)
-                if new_url and new_url != last_registered_url:
+                if new_url:
                     tunnel_url = new_url
                     last_registered_url = new_url
-                    logger.info(f"New tunnel URL detected: {tunnel_url}")
+                    logger.info(f"New tunnel URL established: {tunnel_url}")
                     _persist_tunnel_info(tunnel_url)
                     if is_local_engine_healthy():
                         register_tunnel_with_edge(tunnel_url)
                         last_sync_at = time.time()
 
-            # Periodic 30s heartbeat re-registration ONLY when local engine is confirmed healthy
-            if tunnel_url and engine_healthy and (time.time() - last_sync_at >= 30):
+            # Periodic 45s heartbeat re-registration when local engine is healthy
+            if tunnel_url and engine_healthy and (time.time() - last_sync_at >= HEARTBEAT_INTERVAL_SECONDS):
                 register_tunnel_with_edge(tunnel_url)
                 last_sync_at = time.time()
 

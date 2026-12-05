@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from "react";
-import { Brain, Cpu, Zap, Activity } from "lucide-react";
+import React, { useState, useEffect, useCallback } from "react";
 import { api, type LiveBrainStatusResponse } from "../lib/api";
 
 interface DualBrainPillProps {
@@ -10,50 +9,45 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
   const [brainStatus, setBrainStatus] = useState<LiveBrainStatusResponse | null>(null);
   const [isThinking, setIsThinking] = useState<boolean>(false);
 
-  useEffect(() => {
-    let active = true;
-    const syncStatus = () => {
-      api
-        .getLiveBrainStatus()
-        .then((status) => {
-          if (active) setBrainStatus(status);
-        })
-        .catch(() => {});
-    };
+  const syncStatus = useCallback((fresh = false) => {
+    api
+      .getLiveBrainStatus(fresh)
+      .then((status) => {
+        setBrainStatus(status);
+      })
+      .catch(() => {});
+  }, []);
 
-    const kick = setTimeout(syncStatus, 0);
-    const interval = setInterval(syncStatus, 15000);
+  useEffect(() => {
+    const kick = setTimeout(() => syncStatus(true), 0);
+    const interval = setInterval(() => syncStatus(false), 15000);
 
     const handleThinkingStart = () => setIsThinking(true);
     const handleThinkingEnd = () => setIsThinking(false);
+    const handleFocus = () => syncStatus(true);
+    const handleUpdated = () => syncStatus(true);
 
-    window.addEventListener("focus", syncStatus);
-    window.addEventListener("steve:brain-endpoints-updated", syncStatus);
-    window.addEventListener("steve:colab-url-changed", syncStatus);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("steve:brain-endpoints-updated", handleUpdated);
+    window.addEventListener("steve:colab-url-changed", handleUpdated);
     window.addEventListener("steve:stream-start", handleThinkingStart);
     window.addEventListener("steve:stream-end", handleThinkingEnd);
 
     return () => {
-      active = false;
       clearTimeout(kick);
       clearInterval(interval);
-      window.removeEventListener("focus", syncStatus);
-      window.removeEventListener("steve:brain-endpoints-updated", syncStatus);
-      window.removeEventListener("steve:colab-url-changed", syncStatus);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("steve:brain-endpoints-updated", handleUpdated);
+      window.removeEventListener("steve:colab-url-changed", handleUpdated);
       window.removeEventListener("steve:stream-start", handleThinkingStart);
       window.removeEventListener("steve:stream-end", handleThinkingEnd);
     };
-  }, []);
+  }, [syncStatus]);
 
-  const brain1Online = brainStatus?.primaryBrain?.online ?? false;
-  const brain1Latency = brainStatus?.primaryBrain?.latencyMs;
-
-  const brain2Online = brainStatus?.secondaryBrain?.online ?? false;
-  const brain2Latency = brainStatus?.secondaryBrain?.latencyMs;
-
-  const isDualOnline = brain1Online && brain2Online;
-  const isOnlyBrain1 = brain1Online && !brain2Online;
-  const isOnlyBrain2 = brain2Online && !brain1Online;
+  const b1 = brainStatus?.primaryBrain;
+  const b2 = brainStatus?.secondaryBrain;
+  const b1Online = Boolean(b1?.online);
+  const b2Online = Boolean(b2?.online);
 
   const handleClick = () => {
     if (onOpenConfig) {
@@ -63,90 +57,77 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
     }
   };
 
-  if (isDualOnline) {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="group flex items-center space-x-1.5 border rounded-full px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-mono cursor-pointer transition-all shrink-0 bg-emerald-950/70 border-emerald-500/50 hover:border-cyan-400 hover:shadow-glow-cyan"
-        title={`Dual-Brain Live: Qwythos-9B (${brain1Latency ?? 0}ms) + Gemma-12B (${brain2Latency ?? 0}ms)`}
-      >
-        <span
-          className={`w-2 h-2 rounded-full shrink-0 ${
-            isThinking ? "bg-cyan-400 animate-ping" : "bg-emerald-400 shadow-glow-sm"
-          }`}
-        />
-        <Zap className="w-3 h-3 text-cyan-400 shrink-0" />
-        <span className="whitespace-nowrap font-medium text-emerald-200">
-          <span className="font-bold text-cyan-300">Dual-Brain</span>
-          <span className="text-slate-400 hidden xl:inline ml-1.5">
-            {brain1Latency ?? 0}ms · {brain2Latency ?? 0}ms
-          </span>
-        </span>
-      </button>
-    );
-  }
+  const b1Title = b1Online
+    ? `Brain 1 ONLINE (${b1?.latencyMs ?? 0}ms) · ${b1?.model || "empero-ai/Qwythos-9B-v2"}${
+        b1?.gitCommit ? ` · commit ${b1.gitCommit}` : ""
+      } · ${b1?.url || ""}`
+    : `Brain 1 OFFLINE · ${b1?.reason || b1?.error || "Start Colab Qwythos-9B-v2 notebook"}${
+        b1?.url ? ` (${b1.url})` : ""
+      }`;
 
-  if (isOnlyBrain1) {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="group flex items-center space-x-1.5 border rounded-full px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-mono cursor-pointer transition-all shrink-0 bg-purple-950/70 border-purple-500/50 hover:border-purple-400 text-purple-200 hover:shadow-glow-purple"
-        title={`Brain 1 Active: Qwythos-9B (${brain1Latency ?? 0}ms). Single-brain autonomous mode.`}
-      >
-        <span
-          className={`w-2 h-2 rounded-full shrink-0 ${
-            isThinking ? "bg-purple-400 animate-ping" : "bg-purple-400 shadow-glow-sm"
-          }`}
-        />
-        <Brain className="w-3 h-3 text-purple-300 shrink-0" />
-        <span className="whitespace-nowrap font-bold">
-          Brain 1
-          <span className="hidden xl:inline font-normal text-purple-300/80 ml-1">
-            ({brain1Latency ?? 0}ms)
-          </span>
-        </span>
-      </button>
-    );
-  }
-
-  if (isOnlyBrain2) {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="group flex items-center space-x-1.5 border rounded-full px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-mono cursor-pointer transition-all shrink-0 bg-emerald-950/70 border-emerald-500/50 hover:border-emerald-400 text-emerald-200 shadow-glow-sm"
-        title={`Brain 2 Active: Gemma-12B (${brain2Latency ?? 0}ms). Single-brain autonomous mode.`}
-      >
-        <span
-          className={`w-2 h-2 rounded-full shrink-0 ${
-            isThinking ? "bg-cyan-400 animate-ping" : "bg-emerald-400 shadow-glow-sm"
-          }`}
-        />
-        <Cpu className="w-3 h-3 text-emerald-400 shrink-0" />
-        <span className="whitespace-nowrap font-bold">
-          Brain 2
-          <span className="hidden xl:inline font-normal text-emerald-300/80 ml-1">
-            ({brain2Latency ?? 0}ms)
-          </span>
-        </span>
-      </button>
-    );
-  }
+  const b2Title = b2Online
+    ? `Brain 2 ONLINE (${b2?.latencyMs ?? 0}ms) · ${b2?.model || "Gemma-4-12B-IT"}${
+        b2?.gitCommit ? ` · commit ${b2.gitCommit}` : ""
+      } · ${b2?.url || ""}`
+    : `Brain 2 OFFLINE · ${b2?.reason || b2?.error || "Start laptop wake_gemma_brain2.py daemon"}${
+        b2?.url ? ` (${b2.url})` : ""
+      }`;
 
   return (
-    <button
-      type="button"
-      onClick={handleClick}
-      className="group flex items-center space-x-1.5 border rounded-full px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-mono cursor-pointer transition-all shrink-0 bg-rose-950/50 border-rose-500/40 hover:border-rose-400 text-rose-200"
-      title="Brains Offline — Turn on laptop (Brain 2) or Colab (Brain 1)"
-    >
-      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
-      <Activity className="w-3 h-3 text-rose-400 shrink-0" />
-      <span className="whitespace-nowrap font-medium">
-        <span className="hidden xl:inline">Brains </span>Offline
-      </span>
-    </button>
+    <div className="flex items-center gap-1 shrink-0 font-mono text-[10px] sm:text-[11px]">
+      <button
+        type="button"
+        onClick={handleClick}
+        title={b1Title}
+        className={`flex items-center space-x-1.5 border rounded-full px-2 py-1 cursor-pointer transition-all shrink-0 ${
+          b1Online
+            ? "bg-emerald-950/75 border-emerald-500/50 hover:border-emerald-400 text-emerald-200 shadow-glow-sm"
+            : "bg-rose-950/60 border-rose-500/45 hover:border-rose-400 text-rose-200"
+        }`}
+      >
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            b1Online
+              ? isThinking
+                ? "bg-cyan-400 animate-ping"
+                : "bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.85)]"
+              : "bg-rose-500"
+          }`}
+        />
+        <span className="font-bold whitespace-nowrap">
+          B1<span className="hidden xl:inline"> Mythos</span>
+        </span>
+        {b1Online && typeof b1?.latencyMs === "number" && (
+          <span className="hidden 2xl:inline text-[10px] text-emerald-300/80">{b1.latencyMs}ms</span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={handleClick}
+        title={b2Title}
+        className={`flex items-center space-x-1.5 border rounded-full px-2 py-1 cursor-pointer transition-all shrink-0 ${
+          b2Online
+            ? "bg-emerald-950/75 border-emerald-500/50 hover:border-emerald-400 text-emerald-200 shadow-glow-sm"
+            : "bg-rose-950/60 border-rose-500/45 hover:border-rose-400 text-rose-200"
+        }`}
+      >
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            b2Online
+              ? isThinking
+                ? "bg-cyan-400 animate-ping"
+                : "bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.85)]"
+              : "bg-rose-500"
+          }`}
+        />
+        <span className="font-bold whitespace-nowrap">
+          B2<span className="hidden xl:inline"> Gemma</span>
+        </span>
+        {b2Online && typeof b2?.latencyMs === "number" && (
+          <span className="hidden 2xl:inline text-[10px] text-emerald-300/80">{b2.latencyMs}ms</span>
+        )}
+      </button>
+    </div>
   );
 };

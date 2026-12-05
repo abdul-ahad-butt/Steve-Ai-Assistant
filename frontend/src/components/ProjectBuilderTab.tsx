@@ -4,7 +4,6 @@ import {
   FileCode,
   FileText,
   Smartphone,
-  Monitor,
   Play,
   Download,
   Terminal,
@@ -15,7 +14,6 @@ import {
   Laptop,
   CheckCircle2,
   HardDrive,
-  Eye,
   Sparkles,
   Zap,
   Loader2,
@@ -25,13 +23,25 @@ import {
   Pencil,
   StopCircle,
   ExternalLink,
+  Share2,
+  MoreVertical,
+  ShieldCheck,
+  X,
 } from "lucide-react";
 import { downloadZip } from "../lib/zip";
-import { api, type SavedProjectItem, type AttachmentItem } from "../lib/api";
+import {
+  api,
+  type SavedProjectItem,
+  type AttachmentItem,
+  type PublishReleaseResponse,
+  type PackageApkResponse,
+} from "../lib/api";
 import { DeploymentActionCard } from "./DeploymentActionCard";
 import { TerminalDrawer } from "./TerminalDrawer";
 import { AttachmentButtons, AttachmentPreviewList } from "./AttachmentBar";
 import { extractClipboardAttachments, extractDropAttachments } from "../lib/attachments";
+import { VirtualDevicePreview, type DevicePreviewMode } from "./VirtualDevicePreview";
+import { QrSvgCode } from "./AppInstallPage";
 
 // Pre-packaged Starter Templates
 const STARTER_TEMPLATES: Record<
@@ -330,8 +340,9 @@ export const ProjectBuilderTab: React.FC = () => {
     STARTER_TEMPLATES["pwa_expense_tracker"].files["index.html"] || ""
   );
 
-  // Viewport mode: desktop vs iphone vs android
-  const [viewportMode, setViewportMode] = useState<"desktop" | "iphone" | "android">("iphone");
+  // Viewport mode: android vs iphone vs tablet vs desktop
+  const [viewportMode, setViewportMode] = useState<DevicePreviewMode>("android");
+  const [targetAndroidApi, setTargetAndroidApi] = useState<number>(36);
 
   // Mobile layout switcher: files vs code vs preview (<1024px)
   const [mobileTab, setMobileTab] = useState<"files" | "code" | "preview">("preview");
@@ -348,7 +359,7 @@ export const ProjectBuilderTab: React.FC = () => {
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
 
-  // Cloudflare D1 & Google Drive lifecycle states
+  // Cloudflare D1, Google Drive, Share QR & OTA Release states
   const [savedProjects, setSavedProjects] = useState<SavedProjectItem[]>([]);
   const [currentProjectId, setCurrentProjectId] = useState<string>("");
   const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
@@ -360,6 +371,15 @@ export const ProjectBuilderTab: React.FC = () => {
   const [showDeploymentPanel, setShowDeploymentPanel] = useState<boolean>(false);
   const [deployModalTab, setDeployModalTab] = useState<"github" | "cloudflare" | "firebase">("github");
   const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
+  const [showActionsMenu, setShowActionsMenu] = useState<boolean>(false);
+  const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
+  const [publishBump, setPublishBump] = useState<"patch" | "minor">("minor");
+  const [publishChangelog, setPublishChangelog] = useState<string>("");
+  const [publishingRelease, setPublishingRelease] = useState<boolean>(false);
+  const [publishedRelease, setPublishedRelease] = useState<PublishReleaseResponse | null>(null);
+  const [packagingApk, setPackagingApk] = useState<boolean>(false);
+  const [packageApkResult, setPackageApkResult] = useState<PackageApkResponse | null>(null);
+  const [shareCopied, setShareCopied] = useState<boolean>(false);
   const [builderAttachments, setBuilderAttachments] = useState<AttachmentItem[]>([]);
   const [isDraggingBuilder, setIsDraggingBuilder] = useState<boolean>(false);
   const [brainMode, setBrainMode] = useState<"dual" | "brain1_only" | "brain2_only" | "offline">("offline");
@@ -369,7 +389,7 @@ export const ProjectBuilderTab: React.FC = () => {
   useEffect(() => {
     const syncBrains = async () => {
       try {
-        const st = await api.getLiveBrainStatus();
+        const st = await api.getLiveBrainStatus(true);
         const b1 = Boolean(st?.primaryBrain?.online);
         const b2 = Boolean(st?.secondaryBrain?.online);
         setBrainMode(b1 && b2 ? "dual" : b1 ? "brain1_only" : b2 ? "brain2_only" : "offline");
@@ -518,6 +538,101 @@ export const ProjectBuilderTab: React.FC = () => {
       setEditorContent(projFiles[firstFile] || "");
     }
     if (proj.framework) setAppFramework(proj.framework);
+  };
+
+  const ensurePersistedProjectId = async (): Promise<string> => {
+    if (currentProjectId && currentProjectId !== "active-builder") return currentProjectId;
+    const pid = `proj_${projectName.replace(/[^a-z0-9_-]+/gi, "-")}_${Date.now().toString(36)}`;
+    const res = await api.saveProject({
+      id: pid,
+      name: projectName,
+      files,
+      framework: appFramework,
+    });
+    const finalId = res.project?.id || pid;
+    setCurrentProjectId(finalId);
+    localStorage.setItem("steve_active_project_id", finalId);
+    return finalId;
+  };
+
+  const handleOpenShareAndOta = async () => {
+    setShareModalOpen(true);
+    setPackageApkResult(null);
+    try {
+      const pid = await ensurePersistedProjectId();
+      const manifest = await api.getAppManifest(pid).catch(() => null);
+      if (manifest) {
+        setPublishedRelease({
+          success: true,
+          release: {
+            id: `rel_${manifest.projectId}`,
+            projectId: manifest.projectId,
+            name: manifest.name,
+            version: manifest.version,
+            changelog: manifest.changelog,
+            targetOs: manifest.targetOs,
+            minAndroidApi: manifest.minAndroidApi,
+            maxAndroidApi: manifest.maxAndroidApi,
+            filesHash: manifest.filesHash,
+            createdAt: manifest.updatedAt,
+          },
+          installUrl: manifest.installUrl,
+          manifestUrl: `/api/apps/${encodeURIComponent(pid)}/manifest.json`,
+          downloadUrl: manifest.bundleUrl,
+        });
+      }
+    } catch {}
+  };
+
+  const handlePublishOtaRelease = async () => {
+    setPublishingRelease(true);
+    try {
+      const pid = await ensurePersistedProjectId();
+      const res = await api.publishAppRelease(pid, {
+        name: projectName,
+        files,
+        bump: publishBump,
+        changelog: publishChangelog.trim() || undefined,
+        targetOs: appFramework === "ios" ? "ios" : appFramework === "desktop" ? "desktop" : "android",
+        minAndroidApi: 31,
+        maxAndroidApi: targetAndroidApi,
+      });
+      setPublishedRelease(res);
+      setPublishChangelog("");
+      setSaveSuccessMsg({
+        text: `Published ${res.release.name} v${res.release.version} (OTA live at ${res.installUrl})`,
+      });
+      setTimeout(() => setSaveSuccessMsg(null), 5000);
+      api.getSavedProjects().then((p) => p.projects && setSavedProjects(p.projects)).catch(() => {});
+    } catch (err: unknown) {
+      alert(`Failed publishing OTA release: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPublishingRelease(false);
+    }
+  };
+
+  const handleCompileApkBundle = async (installToPhone = false) => {
+    setPackagingApk(true);
+    setPackageApkResult(null);
+    try {
+      const pid = await ensurePersistedProjectId();
+      const res = await api.packageAndroidApk({
+        projectId: pid,
+        projectName,
+        files,
+        minSdk: 31,
+        targetSdk: targetAndroidApi,
+        installOnDevice: installToPhone,
+      });
+      setPackageApkResult(res);
+    } catch (err: unknown) {
+      setPackageApkResult({
+        success: false,
+        error: err instanceof Error ? err.message : "Failed packaging Android bundle",
+      });
+    } finally {
+      setPackagingApk(false);
+    }
   };
 
   const handleSaveToD1 = async () => {
@@ -687,6 +802,7 @@ export const ProjectBuilderTab: React.FC = () => {
     try {
       const res = await api.generateAppStream(trimmed || "Build app based on attached files/screenshots", appFramework, {
         sessionId: localStorage.getItem("steve_active_session_id") || undefined,
+        targetAndroidApi,
         attachments: currentAtts,
         images: imageUrls,
         signal: ctrl.signal,
@@ -1042,157 +1158,183 @@ export const ProjectBuilderTab: React.FC = () => {
   return (
     <div className="flex-1 w-full flex flex-col bg-cyber-950 overflow-hidden">
       {/* Top Action & Template Bar */}
-      <div className="glass-panel border-b border-cyber-border px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center space-x-3">
-          <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 shadow-glow-cyan">
-            <Laptop className="w-5 h-5 text-cyan-400" />
+      {/* Single-Row Top Studio Command Bar */}
+      <div className="glass-panel border-b border-cyber-border px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 shrink-0 flex-wrap">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 shadow-glow-cyan shrink-0">
+            <Laptop className="w-4 h-4 text-cyan-400" />
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-sm font-bold text-white tracking-wide">Autonomous App & Web Builder</h2>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
-                PWA / Expo Ready (No Android Studio)
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+              <h2 className="text-xs sm:text-sm font-bold text-white tracking-wide whitespace-nowrap">
+                App &amp; Device Studio
+              </h2>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 whitespace-nowrap">
+                OTA + Android 12–16
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">
-              Scaffold full multi-file architectures, preview interactively on mobile frames, and export ready-to-run code.
-            </p>
           </div>
         </div>
 
-        {/* Template Quick Switcher & Actions */}
-        <div className="flex items-center flex-wrap gap-2">
-          {savedProjects.length > 0 && (
+        {/* Clean Single-Row Studio Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {savedProjects.length > 0 ? (
             <select
               value={currentProjectId}
               onChange={(e) => handleSelectSavedProject(e.target.value)}
-              className="bg-[#0b1320] border border-cyan-500/40 text-xs text-cyan-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
-              title="Saved Projects from D1 & 5TB Google Drive"
+              className="bg-[#0b1320] border border-cyan-500/40 text-xs text-cyan-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer max-w-[180px]"
+              title="Saved Cloud Projects"
             >
-              <option value="">📁 Saved Cloud Projects ({savedProjects.length})...</option>
+              <option value="">📁 Projects ({savedProjects.length})</option>
               {savedProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({Object.keys(p.files || {}).length} files)
+                  {p.name} ({Object.keys(p.files || {}).length}f)
                 </option>
               ))}
             </select>
-          )}
+          ) : null}
 
           <select
             value={selectedTemplateKey}
             onChange={(e) => handleSelectTemplate(e.target.value)}
-            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer hover:border-cyan-500/50"
+            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer hover:border-cyan-500/50 max-w-[175px]"
+            title="Starter Template"
           >
-            <option value="pwa_expense_tracker">📱 Mobile Expense Tracker (PWA)</option>
-            <option value="portfolio_website">🌐 Modern Portfolio Website</option>
+            <option value="pwa_expense_tracker">📱 Expense Tracker</option>
+            <option value="portfolio_website">🌐 Portfolio Site</option>
           </select>
 
-          {/* Save to D1 */}
           <button
             type="button"
-            onClick={handleSaveToD1}
-            disabled={isSavingProject || isUploadingToDrive || isDeletingProject}
-            className="px-3 py-1.5 rounded-xl bg-purple-950/80 border border-purple-500/50 hover:bg-purple-900/80 text-purple-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
-            title="Save project folder to Cloudflare D1 Database"
+            onClick={handleOpenShareAndOta}
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:brightness-110 text-slate-950 font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer whitespace-nowrap"
+            title="Publish OTA Release, QR Code Install Link & Compile Android APK"
           >
-            {isSavingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            <span>{isSavingProject ? "Saving D1..." : "Save to D1"}</span>
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Share / OTA</span>
           </button>
 
-          {/* Upload Folder to Google Drive & Purge D1 */}
-          <button
-            type="button"
-            onClick={handleSaveToGoogleDriveAndPurge}
-            disabled={isUploadingToDrive || isSavingProject || isDeletingProject}
-            className="px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 hover:bg-emerald-900/80 text-emerald-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
-            title="Upload project folder to Google Drive Vault & clean up D1 storage"
-          >
-            {isUploadingToDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
-            <span>{isUploadingToDrive ? "Uploading Drive..." : "Save to Drive"}</span>
-          </button>
-
-          {/* Delete Project from D1 */}
-          <button
-            type="button"
-            onClick={handleDeleteProjectFromD1}
-            disabled={isDeletingProject}
-            className="px-2.5 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 hover:bg-rose-900/80 text-rose-200 font-semibold text-xs flex items-center space-x-1 transition-all cursor-pointer disabled:opacity-50"
-            title="Delete current project permanently from D1"
-          >
-            {isDeletingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-            <span className="hidden xl:inline">Delete Project</span>
-          </button>
-
-          {/* Toggle Deployment Card */}
           <button
             type="button"
             onClick={() => setShowDeploymentPanel(!showDeploymentPanel)}
-            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
               showDeploymentPanel
                 ? "bg-cyan-500 text-slate-950 border-cyan-400 shadow-glow-cyan"
                 : "bg-[#0b1424] border-[#1e2e4a] text-cyan-300 hover:border-cyan-500/50"
             }`}
-            title="Cloudflare Pages & Workers and Firebase Deployment Handshake"
+            title="Cloudflare Pages/Workers & GitHub Deployment"
           >
             <Rocket className="w-3.5 h-3.5" />
-            <span>Deploy</span>
+            <span className="hidden sm:inline">Deploy</span>
           </button>
 
-          {/* Toggle Terminal Drawer */}
           <button
             type="button"
             onClick={() => setShowTerminalDrawer(!showTerminalDrawer)}
-            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center space-x-1.5 transition-all cursor-pointer ${
               showTerminalDrawer
                 ? "bg-emerald-500 text-slate-950 border-emerald-400 shadow-glow-emerald"
                 : "bg-[#0b1424] border-[#1e2e4a] text-emerald-300 hover:border-emerald-500/50"
             }`}
-            title="Open Live PowerShell & Tool Runner"
+            title="Open Terminal Runner"
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>Terminal</span>
+            <span className="hidden md:inline">Terminal</span>
           </button>
 
-          {/* Download Zip Button */}
-          <button
-            type="button"
-            onClick={handleDownloadZip}
-            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs flex items-center space-x-1.5 transition-all shadow-glow-cyan cursor-pointer"
-            title="Download full project as a single .zip archive"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download Project (.zip)</span>
-          </button>
+          {/* Actions Overflow Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowActionsMenu((prev) => !prev)}
+              className="px-2.5 py-1.5 rounded-xl bg-[#0b1424] border border-white/15 hover:border-cyan-400/50 text-slate-200 text-xs font-semibold flex items-center space-x-1 cursor-pointer"
+              title="Project Storage, Zip & Hardware Actions"
+            >
+              <MoreVertical className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Actions</span>
+            </button>
 
-          {/* Write to Local Disk Button */}
-          <button
-            type="button"
-            onClick={handleWriteToLocalDisk}
-            disabled={isWritingToDisk}
-            className="px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 hover:bg-emerald-900/80 text-emerald-300 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
-            title="Write generated files to ./workspace_projects/ via local engine"
-          >
-            <HardDrive className="w-3.5 h-3.5" />
-            <span>{isWritingToDisk ? "Writing..." : "Write to Disk"}</span>
-          </button>
-
-          {/* Install / Push to Plugged Device Button */}
-          <button
-            type="button"
-            onClick={() => {
-              window.dispatchEvent(
-                new CustomEvent("steve:builder-project-changed", {
-                  detail: { projectId: currentProjectId, projectName },
-                })
-              );
-              window.dispatchEvent(new CustomEvent("steve:open-devices-drawer"));
-            }}
-            className="px-3 py-1.5 rounded-xl bg-cyan-950/80 border border-cyan-500/50 hover:bg-cyan-900/80 text-cyan-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
-            title="Push or install active project to plugged Android Phone (ADB), USB Drive, or Laptop"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Install to Device</span>
-          </button>
+            {showActionsMenu && (
+              <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[#0a1222]/95 border border-cyan-500/30 shadow-2xl p-1.5 z-40 font-mono text-xs space-y-1 backdrop-blur-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    void handleSaveToD1();
+                  }}
+                  disabled={isSavingProject}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-purple-500/20 text-purple-200 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  {isSavingProject ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Save to Cloudflare D1</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    void handleSaveToGoogleDriveAndPurge();
+                  }}
+                  disabled={isUploadingToDrive}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-emerald-500/20 text-emerald-200 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  {isUploadingToDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                  <span>Save to 5TB Drive &amp; Purge D1</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    handleDownloadZip();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-cyan-500/20 text-cyan-200 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Project (.zip)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    void handleWriteToLocalDisk();
+                  }}
+                  disabled={isWritingToDisk}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-emerald-500/20 text-emerald-300 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>{isWritingToDisk ? "Writing..." : "Write to Laptop Disk"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    window.dispatchEvent(
+                      new CustomEvent("steve:builder-project-changed", {
+                        detail: { projectId: currentProjectId, projectName },
+                      })
+                    );
+                    window.dispatchEvent(new CustomEvent("steve:open-devices-drawer"));
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-cyan-500/20 text-cyan-300 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Install to Device (ADB/USB)</span>
+                </button>
+                <div className="border-t border-white/10 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionsMenu(false);
+                    void handleDeleteProjectFromD1();
+                  }}
+                  disabled={isDeletingProject}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-rose-500/20 text-rose-300 flex items-center space-x-2 cursor-pointer text-left"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Project from D1</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1299,16 +1441,39 @@ export const ProjectBuilderTab: React.FC = () => {
           </div>
           <select
             value={appFramework}
-            onChange={(e) => setAppFramework(e.target.value)}
-            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
-            title="Select Builder Project Archetype"
+            onChange={(e) => {
+              const nextFw = e.target.value;
+              setAppFramework(nextFw);
+              if (nextFw === "ios") setViewportMode("iphone");
+              else if (nextFw === "pwa") setViewportMode("android");
+              else if (nextFw === "spa" || nextFw === "react" || nextFw === "desktop") setViewportMode("desktop");
+            }}
+            className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer"
+            title="Select Target Platform / Archetype"
           >
-            <option value="pwa">📱 Mobile / Android PWA</option>
+            <option value="pwa">📱 Android App / PWA</option>
+            <option value="ios">🍎 iOS / Mobile Web</option>
             <option value="spa">🌐 Full-Stack Web / SaaS</option>
-            <option value="desktop">💻 Desktop / CLI Utility</option>
-            <option value="cybersecurity">🛡️ Authorized Security / AppSec</option>
+            <option value="desktop">💻 Desktop / CLI Tool</option>
+            <option value="cybersecurity">🛡️ Security / AppSec Tool</option>
             <option value="react">⚛️ React / Modern UI</option>
           </select>
+
+          {(appFramework === "pwa" || appFramework === "cybersecurity") && (
+            <select
+              value={targetAndroidApi}
+              onChange={(e) => setTargetAndroidApi(Number(e.target.value))}
+              className="bg-[#0b1320] border border-emerald-500/40 text-xs text-emerald-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer"
+              title="Target Android OS Version (API 31–36)"
+            >
+              <option value={36}>Android 16 (API 36)</option>
+              <option value={35}>Android 15 (API 35)</option>
+              <option value={34}>Android 14 (API 34)</option>
+              <option value={33}>Android 13 (API 33)</option>
+              <option value={32}>Android 12L (API 32)</option>
+              <option value={31}>Android 12 (API 31)</option>
+            </select>
+          )}
           {isGenerating ? (
             <button
               type="button"
@@ -1579,110 +1744,21 @@ export const ProjectBuilderTab: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Live Interactive Web / Mobile App Viewport */}
-        <div className={`w-full lg:w-[480px] bg-[#070b16] flex flex-col shrink-0 overflow-hidden ${mobileTab === "preview" ? "flex" : "hidden lg:flex"}`}>
-          {/* Viewport Frame Header Controls */}
-          <div className="px-4 py-2.5 border-b border-cyber-border/70 bg-[#090f1f] flex items-center justify-between text-xs font-mono">
-            <span className="flex items-center space-x-1.5 font-bold text-slate-300">
-              <Eye className="w-4 h-4 text-cyan-400" />
-              <span>Live Preview</span>
-            </span>
-
-            {/* Viewport Device Mode Toggle */}
-            <div className="flex items-center bg-[#070b14] border border-[#1a2840] rounded-xl p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewportMode("iphone")}
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
-                  viewportMode === "iphone"
-                    ? "bg-cyan-500 text-slate-950 shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-                title="iPhone Mobile Viewport"
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>iPhone</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setViewportMode("android")}
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
-                  viewportMode === "android"
-                    ? "bg-cyan-500 text-slate-950 shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-                title="Android Mobile Viewport"
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Android</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setViewportMode("desktop")}
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center space-x-1 ${
-                  viewportMode === "desktop"
-                    ? "bg-cyan-500 text-slate-950 shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-                title="Desktop Viewport"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>Full</span>
-              </button>
-            </div>
+        {/* Right: Auto-Scaled Virtual Device Studio + Pop-Out Modal */}
+        <div className={`w-full lg:w-[460px] xl:w-[500px] bg-[#070b16] flex flex-col shrink-0 overflow-hidden ${mobileTab === "preview" ? "flex flex-1 lg:flex-none" : "hidden lg:flex"}`}>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <VirtualDevicePreview
+              htmlContent={livePreviewHtml}
+              previewKey={previewKey}
+              mode={viewportMode}
+              onChangeMode={setViewportMode}
+              targetAndroidApi={targetAndroidApi}
+              projectTitle={projectName}
+            />
           </div>
 
-          {/* Viewport Canvas Container */}
-          <div className="flex-1 p-3 flex items-center justify-center overflow-auto bg-[#04070f]">
-            {viewportMode === "iphone" ? (
-              // Sleek iPhone Bezel Frame
-              <div className="relative w-[360px] h-[580px] bg-black rounded-[42px] border-[6px] border-[#252f44] shadow-2xl overflow-hidden flex flex-col ring-1 ring-cyan-500/20">
-                {/* iPhone Dynamic Island */}
-                <div className="absolute top-2.5 left-1/2 transform -translate-x-1/2 w-24 h-5 bg-black rounded-full z-20 flex items-center justify-end pr-2">
-                  <div className="w-2.5 h-2.5 rounded-full bg-[#111] ring-1 ring-emerald-500/50" />
-                </div>
-                {/* Live Sandbox Iframe */}
-                <iframe
-                  key={`mobile-${previewKey}`}
-                  title="Mobile Preview"
-                  srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  className="w-full h-full border-none bg-[#070b14]"
-                />
-                {/* Home Indicator Bar */}
-                <div className="absolute bottom-1.5 left-1/2 transform -translate-x-1/2 w-32 h-1 bg-white/40 rounded-full pointer-events-none" />
-              </div>
-            ) : viewportMode === "android" ? (
-              // Android Device Frame
-              <div className="relative w-[360px] h-[580px] bg-black rounded-[28px] border-[5px] border-[#1e293b] shadow-2xl overflow-hidden flex flex-col ring-1 ring-cyan-500/20">
-                {/* Hole punch camera */}
-                <div className="absolute top-2 left-1/2 transform -translate-x-1/2 w-3.5 h-3.5 bg-black rounded-full z-20 ring-1 ring-slate-800" />
-                <iframe
-                  key={`android-${previewKey}`}
-                  title="Android Preview"
-                  srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  className="w-full h-full border-none bg-[#070b14]"
-                />
-              </div>
-            ) : (
-              // Desktop Viewport
-              <div className="w-full h-full rounded-xl border border-cyber-border overflow-hidden bg-white shadow-xl flex flex-col">
-                <iframe
-                  key={`desktop-${previewKey}`}
-                  title="Desktop Preview"
-                  srcDoc={livePreviewHtml}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  className="w-full h-full border-none bg-white"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Terminal & PowerShell Runner Drawer */}
-          <div className="border-t border-cyber-border/70 bg-[#060a14] p-3 space-y-2 shrink-0">
+          {/* Compact Terminal & PowerShell Bridge Footer */}
+          <div className="border-t border-cyber-border/70 bg-[#060a14] p-2.5 space-y-2 shrink-0">
             <div className="flex items-center justify-between text-xs font-mono text-slate-400">
               <span className="flex items-center space-x-1.5 font-bold text-slate-300">
                 <Terminal className="w-3.5 h-3.5 text-cyan-400" />
@@ -1728,6 +1804,149 @@ export const ProjectBuilderTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Shareable Install Link, QR Code & OTA Self-Update Release Modal */}
+      {shareModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="w-full max-w-xl rounded-3xl bg-[#091120] border border-cyan-500/35 shadow-2xl overflow-hidden text-xs font-mono">
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-[#0c1629]">
+              <div className="flex items-center space-x-2">
+                <Share2 className="w-4 h-4 text-cyan-400" />
+                <span className="font-bold text-white text-sm">
+                  Shareable App Distribution &amp; OTA Updater
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+              {/* Publish New / Updated OTA Release */}
+              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    <span>Publish Version &amp; Push OTA to Installed Devices</span>
+                  </span>
+                  {publishedRelease && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300">
+                      Live v{publishedRelease.release.version}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={publishBump}
+                    onChange={(e) => setPublishBump(e.target.value as "patch" | "minor")}
+                    className="bg-[#050912] border border-white/15 rounded-xl px-2.5 py-2 text-slate-200"
+                  >
+                    <option value="minor">Feature Update (+0.1.0)</option>
+                    <option value="patch">Bugfix Patch (+0.0.1)</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={publishChangelog}
+                    onChange={(e) => setPublishChangelog(e.target.value)}
+                    placeholder="Changelog (e.g. Added Wi-Fi signal analyzer & dark UI)"
+                    className="flex-1 bg-[#050912] border border-white/15 rounded-xl px-3 py-2 text-slate-100 placeholder-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePublishOtaRelease}
+                    disabled={publishingRelease}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {publishingRelease ? "Publishing..." : "Publish OTA"}
+                  </button>
+                </div>
+              </div>
+
+              {/* QR & Direct Install URL */}
+              {publishedRelease && (
+                <div className="p-4 rounded-2xl bg-[#070d1a] border border-cyan-500/25 flex flex-col sm:flex-row items-center gap-4">
+                  <QrSvgCode value={publishedRelease.installUrl} size={136} />
+                  <div className="flex-1 space-y-2.5 min-w-0 w-full">
+                    <div className="text-slate-300 font-bold">
+                      Scan QR or Copy Universal Install Link (Android / iOS / PC)
+                    </div>
+                    <div className="flex items-center gap-1.5 bg-black/50 border border-white/10 rounded-xl px-2.5 py-1.5">
+                      <span className="flex-1 text-cyan-300 truncate text-[11px]">
+                        {publishedRelease.installUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(publishedRelease.installUrl);
+                          setShareCopied(true);
+                          setTimeout(() => setShareCopied(false), 2000);
+                        }}
+                        className="px-2 py-1 rounded bg-cyan-500/20 text-cyan-200 cursor-pointer shrink-0"
+                      >
+                        {shareCopied ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={publishedRelease.installUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-xl bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Install Page</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCompileApkBundle(false)}
+                        disabled={packagingApk}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>{packagingApk ? "Packaging..." : `Build Android API ${targetAndroidApi} Bundle`}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCompileApkBundle(true)}
+                        disabled={packagingApk}
+                        className="px-3 py-1.5 rounded-xl bg-purple-500/20 border border-purple-500/40 text-purple-200 hover:bg-purple-500/30 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>ADB Install Now</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {packageApkResult && (
+                <div
+                  className={`p-3 rounded-xl border ${
+                    packageApkResult.success
+                      ? "bg-emerald-950/40 border-emerald-500/40 text-emerald-200"
+                      : "bg-amber-950/40 border-amber-500/40 text-amber-200"
+                  } space-y-1`}
+                >
+                  <div className="font-bold">
+                    {packageApkResult.compileNote || packageApkResult.error || "Packaging complete"}
+                  </div>
+                  {packageApkResult.bundleZipPath && (
+                    <div className="text-[10px] opacity-85">Workspace Zip: {packageApkResult.bundleZipPath}</div>
+                  )}
+                  {packageApkResult.adbResult?.message && (
+                    <div className="text-[10px] text-cyan-300">ADB: {packageApkResult.adbResult.message}</div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

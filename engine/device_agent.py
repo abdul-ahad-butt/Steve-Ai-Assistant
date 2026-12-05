@@ -693,8 +693,163 @@ def _exec_linux_wsl_sync(
     return {"success": res["ok"], "environment": "powershell-fallback", **res}
 
 
+def _build_android_apk_or_bundle_sync(
+    project_name: str,
+    files: Optional[Dict[str, str]] = None,
+    min_sdk: int = 31,
+    target_sdk: int = 36,
+    install_on_device: bool = False,
+    device_serial: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Packages a web/PWA project for Android 12-16 (API 31-36):
+      - Writes Capacitor/Android Gradle + AndroidManifest.xml metadata with exact min/target SDK
+      - Compiles debug .apk via Gradle if local Android SDK/Gradle is present
+      - Always creates a ready-to-build portable bundle ZIP in workspace/
+      - Optionally deploys directly onto a plugged Android phone via `adb install -r` / `adb push`
+    """
+    import zipfile
+
+    min_api = max(24, min(36, int(min_sdk or 31)))
+    target_api = max(min_api, min(36, int(target_sdk or 36)))
+    proj_dir = (
+        _write_project_files(project_name, files)
+        if files and isinstance(files, dict) and len(files) > 0
+        else _safe_project_dir(project_name)
+    )
+    os.makedirs(proj_dir, exist_ok=True)
+    clean_slug = os.path.basename(proj_dir)
+    pkg_suffix = re.sub(r"[^a-z0-9]", "", clean_slug.lower())[:24] or "steveapp"
+    app_id = f"dev.steve.{pkg_suffix}"
+
+    # Write AndroidManifest.xml + Gradle + Capacitor wrapper files
+    android_dir = os.path.join(proj_dir, "android")
+    os.makedirs(android_dir, exist_ok=True)
+
+    manifest_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{app_id}">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-sdk android:minSdkVersion="{min_api}" android:targetSdkVersion="{target_api}" />
+    <application android:label="{clean_slug}" android:usesCleartextTraffic="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+    with open(os.path.join(android_dir, "AndroidManifest.xml"), "w", encoding="utf-8") as fh:
+        fh.write(manifest_xml)
+
+    build_gradle = f"""android {{
+    namespace "{app_id}"
+    compileSdk {target_api}
+    defaultConfig {{
+        applicationId "{app_id}"
+        minSdkVersion {min_api}
+        targetSdkVersion {target_api}
+        versionCode 1
+        versionName "1.0.0"
+    }}
+}}
+"""
+    with open(os.path.join(android_dir, "build.gradle"), "w", encoding="utf-8") as fh:
+        fh.write(build_gradle)
+
+    cap_config = {
+        "appId": app_id,
+        "appName": clean_slug,
+        "webDir": ".",
+        "server": {"androidScheme": "https"},
+        "android": {"minWebViewVersion": 90, "targetSdk": target_api},
+    }
+    with open(os.path.join(proj_dir, "capacitor.config.json"), "w", encoding="utf-8") as fh:
+        json.dump(cap_config, fh, indent=2)
+
+    # Compile APK if Gradle wrapper or Capacitor + Android SDK exist
+    apk_path: Optional[str] = None
+    compile_note = "Android Gradle + Capacitor wrapper generated (Android SDK optional)."
+    gradlew = os.path.join(android_dir, "gradlew.bat" if sys.platform.startswith("win") else "gradlew")
+    if not os.path.isfile(gradlew):
+        gradlew = os.path.join(proj_dir, "gradlew.bat" if sys.platform.startswith("win") else "gradlew")
+
+    if os.path.isfile(gradlew):
+        build_res = _run_subprocess([gradlew, "assembleDebug"], cwd=os.path.dirname(gradlew), timeout=180)
+        if build_res["ok"]:
+            for root, _dirs, fnames in os.walk(proj_dir):
+                for fn in fnames:
+                    if fn.lower().endswith(".apk"):
+                        apk_path = os.path.join(root, fn)
+                        compile_note = f"Compiled native debug APK via Gradle (API {min_api}-{target_api})."
+                        break
+                if apk_path:
+                    break
+        else:
+            compile_note = f"Gradle build attempt finished with notice: {build_res['stderr'][:220]}"
+
+    # Create portable ZIP bundle in parent workspace
+    zip_filename = f"{clean_slug}-android-api{target_api}.zip"
+    zip_path = os.path.join(WORKSPACE_ROOT, zip_filename)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, _dirs, fnames in os.walk(proj_dir):
+            for fn in fnames:
+                full_p = os.path.join(root, fn)
+                rel_p = os.path.relpath(full_p, proj_dir)
+                zf.write(full_p, rel_p)
+
+    adb_result: Optional[Dict[str, Any]] = None
+    if install_on_device:
+        adb_result = _install_or_deploy_sync(
+            target="android",
+            project_name=clean_slug,
+            source_path=proj_dir,
+            device_serial=device_serial,
+            launch=True,
+        )
+
+    return {
+        "success": True,
+        "mode": "apk_compiled" if apk_path else "capacitor_pwa_bundle",
+        "projectName": clean_slug,
+        "appId": app_id,
+        "minSdk": min_api,
+        "targetSdk": target_api,
+        "androidLabel": f"Android {max(12, target_api - 20)} (API {target_api})",
+        "projectPath": proj_dir,
+        "apkPath": apk_path,
+        "bundleZipPath": zip_path,
+        "compileNote": compile_note,
+        "adbResult": adb_result,
+    }
+
+
 async def scan_connected_devices() -> Dict[str, Any]:
     return await asyncio.to_thread(_scan_connected_devices_sync)
+
+
+async def build_android_apk_or_bundle(
+    project_name: str,
+    files: Optional[Dict[str, str]] = None,
+    min_sdk: int = 31,
+    target_sdk: int = 36,
+    install_on_device: bool = False,
+    device_serial: Optional[str] = None,
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(
+        _build_android_apk_or_bundle_sync,
+        project_name,
+        files,
+        min_sdk,
+        target_sdk,
+        install_on_device,
+        device_serial,
+    )
 
 
 async def install_or_deploy_to_device(

@@ -68,6 +68,7 @@ export type StreamEvent =
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
   | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; sessionPreferredLanguage?: string; brainProvider?: string }
+  | { type: "deliberation"; brain: string; model?: string; phase?: string; status?: "running" | "done"; summary?: string }
   | { type: "language_changed"; language: string; label?: string; persisted?: boolean }
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string; offline?: boolean };
@@ -492,8 +493,16 @@ export const api = {
     }
   },
 
-  async getEngineConfig(): Promise<{ tunnelUrl: string; engineUrl?: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }> {
-    return this.request<{ tunnelUrl: string; engineUrl?: string; isCustomTunnel?: boolean; colabApiUrl?: string; dualBrainMode?: string }>("/api/engine/config", {
+  async getEngineConfig(fresh = false): Promise<{
+    tunnelUrl: string;
+    engineUrl?: string;
+    isCustomTunnel?: boolean;
+    colabApiUrl?: string;
+    dualBrainMode?: string;
+    brain1Meta?: { url?: string; model?: string; gitCommit?: string; lastHeartbeat?: number; source?: string };
+    brain2Meta?: { url?: string; model?: string; gitCommit?: string; lastHeartbeat?: number; source?: string };
+  }> {
+    return this.request(`/api/engine/config${fresh ? "?fresh=1" : ""}`, {
       method: "GET",
     });
   },
@@ -1199,26 +1208,35 @@ export const api = {
     });
   },
 
-  async getLiveBrainStatus(): Promise<LiveBrainStatusResponse> {
-    return this.request<any>("/api/health/brains", {
+  async getLiveBrainStatus(fresh = false): Promise<LiveBrainStatusResponse> {
+    return this.request<any>(`/api/health/brains${fresh ? "?fresh=1" : ""}`, {
       method: "GET",
     }).then((res: any): LiveBrainStatusResponse => {
-      // Map to LiveBrainStatusResponse format
       return {
         mode: res.mode,
         primaryBrain: {
-          name: res.brain1?.name || "Qwythos-9B-Claude-Mythos-5-1M",
+          name: res.brain1?.name || "B1 Mythos",
+          model: res.brain1?.model || "empero-ai/Qwythos-9B-v2",
           url: res.brain1?.url || "",
           online: Boolean(res.brain1?.online),
           latencyMs: res.brain1?.latencyMs,
+          gitCommit: res.brain1?.gitCommit,
+          lastHeartbeat: res.brain1?.lastHeartbeat,
+          source: res.brain1?.source,
+          reason: res.brain1?.reason || res.brain1?.error,
           state: (res.brain1?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
           error: res.brain1?.error,
         },
         secondaryBrain: {
-          name: res.brain2?.name || "Gemma-4-12b-it",
+          name: res.brain2?.name || "B2 Gemma",
+          model: res.brain2?.model || "Gemma-4-12B-IT",
           url: res.brain2?.url || "",
           online: Boolean(res.brain2?.online),
           latencyMs: res.brain2?.latencyMs,
+          gitCommit: res.brain2?.gitCommit,
+          lastHeartbeat: res.brain2?.lastHeartbeat,
+          source: res.brain2?.source,
+          reason: res.brain2?.reason || res.brain2?.error,
           state: (res.brain2?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
           error: res.brain2?.error,
         },
@@ -1230,8 +1248,7 @@ export const api = {
         timestamp: res.timestamp || new Date().toISOString(),
       };
     }).catch(async () => {
-      // Fallback to /api/brain/live-status
-      return this.request<LiveBrainStatusResponse>("/api/brain/live-status", {
+      return this.request<LiveBrainStatusResponse>(`/api/brain/live-status${fresh ? "?fresh=1" : ""}`, {
         method: "GET",
       });
     });
@@ -1266,11 +1283,12 @@ export const api = {
     projectName?: string,
     sessionId?: string,
     attachments?: AttachmentItem[],
-    images?: string[]
+    images?: string[],
+    targetAndroidApi = 36
   ): Promise<GenerateAppResponse> {
     return this.request<GenerateAppResponse>("/api/builder/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, framework, projectName, sessionId, attachments, images, image: images?.[0] }),
+      body: JSON.stringify({ prompt, framework, projectName, sessionId, attachments, images, image: images?.[0], targetAndroidApi }),
     });
   },
 
@@ -1280,6 +1298,7 @@ export const api = {
     options: {
       projectName?: string;
       sessionId?: string;
+      targetAndroidApi?: number;
       attachments?: AttachmentItem[];
       images?: string[];
       signal?: AbortSignal;
@@ -1298,6 +1317,7 @@ export const api = {
         body: JSON.stringify({
           prompt,
           framework,
+          targetAndroidApi: options.targetAndroidApi || 36,
           projectName: options.projectName,
           sessionId: options.sessionId,
           attachments: options.attachments,
@@ -1794,6 +1814,47 @@ export const api = {
       body: JSON.stringify(params),
     });
   },
+
+  async publishAppRelease(
+    projectId: string,
+    params: {
+      name?: string;
+      files?: Record<string, string>;
+      version?: string;
+      bump?: "patch" | "minor" | "major";
+      changelog?: string;
+      targetOs?: string;
+      minAndroidApi?: number;
+      maxAndroidApi?: number;
+      apkDownloadUrl?: string;
+    } = {}
+  ): Promise<PublishReleaseResponse> {
+    return this.request<PublishReleaseResponse>(`/api/apps/${encodeURIComponent(projectId)}/publish`, {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async getAppManifest(projectId: string): Promise<AppReleaseManifest> {
+    return this.request<AppReleaseManifest>(`/api/apps/${encodeURIComponent(projectId)}/manifest.json?t=${Date.now()}`, {
+      method: "GET",
+    });
+  },
+
+  async packageAndroidApk(params: {
+    projectId?: string;
+    projectName?: string;
+    files?: Record<string, string>;
+    minSdk?: number;
+    targetSdk?: number;
+    installOnDevice?: boolean;
+    deviceSerial?: string;
+  }): Promise<PackageApkResponse> {
+    return this.request<PackageApkResponse>("/api/devices/package-apk", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
 };
 
 export interface GoogleSlotPublicStatus {
@@ -2115,17 +2176,27 @@ export interface FirebaseInjectResponse {
 export interface LiveBrainStatusResponse {
   primaryBrain: {
     name: string;
+    model?: string;
     url: string;
     online: boolean;
     latencyMs?: number;
+    gitCommit?: string;
+    lastHeartbeat?: number;
+    source?: string;
+    reason?: string;
     state: "ONLINE" | "OFFLINE";
     error?: string;
   };
   secondaryBrain: {
     name: string;
+    model?: string;
     url: string;
     online: boolean;
     latencyMs?: number;
+    gitCommit?: string;
+    lastHeartbeat?: number;
+    source?: string;
+    reason?: string;
     state: "ONLINE" | "OFFLINE";
     error?: string;
   };
@@ -2133,6 +2204,58 @@ export interface LiveBrainStatusResponse {
   mode?: "dual" | "brain1_only" | "brain2_only" | "offline";
   lastChecked?: number;
   timestamp: string;
+}
+
+export interface AppReleaseManifest {
+  projectId: string;
+  name: string;
+  version: string;
+  changelog: string;
+  targetOs: string;
+  minAndroidApi: number;
+  maxAndroidApi: number;
+  filesHash: string;
+  updatedAt: string;
+  installUrl: string;
+  bundleUrl: string;
+  apkUrl: string;
+  files?: Record<string, string>;
+}
+
+export interface PublishReleaseResponse {
+  success: boolean;
+  release: {
+    id: string;
+    projectId: string;
+    name: string;
+    version: string;
+    changelog: string;
+    targetOs: string;
+    minAndroidApi: number;
+    maxAndroidApi: number;
+    filesHash: string;
+    createdAt: string;
+  };
+  installUrl: string;
+  manifestUrl: string;
+  downloadUrl: string;
+  error?: string;
+}
+
+export interface PackageApkResponse {
+  success?: boolean;
+  mode?: string;
+  projectName?: string;
+  appId?: string;
+  minSdk?: number;
+  targetSdk?: number;
+  androidLabel?: string;
+  apkPath?: string | null;
+  bundleZipPath?: string;
+  compileNote?: string;
+  adbResult?: DeviceInstallResponse | null;
+  offline?: boolean;
+  error?: string;
 }
 
 export async function startKnowledgeDistillation(

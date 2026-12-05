@@ -23,6 +23,7 @@ from system_prompt import STEVE_MASTER_PROMPT, get_steve_system_prompt
 from agent_loop import agent_loop
 from browser_agent import browser_agent
 from device_agent import (
+    build_android_apk_or_bundle,
     diagnose_and_repair_software,
     exec_linux_wsl,
     install_or_deploy_to_device,
@@ -37,13 +38,13 @@ logging.basicConfig(
 logger = logging.getLogger("steve_engine")
 
 START_TIME = time.time()
-COLAB_QWYTHOS_API_URL = os.getenv("COLAB_QWYTHOS_API_URL", "https://supplemental-admit-rough-downloads.trycloudflare.com")
+COLAB_QWYTHOS_API_URL = os.getenv("COLAB_QWYTHOS_API_URL", "")
 DUAL_BRAIN_MODE = os.getenv("DUAL_BRAIN_MODE", "consensus")
 
 app = FastAPI(
-    title="Steve Model Engine (Gemma-4-12b-it 17GB)",
-    description="Local inference server with dynamic conversational reasoning and Private Network Access",
-    version="2.2.0"
+    title="Steve Model Engine (Gemma-4-12B-IT)",
+    description="Local inference server, hardware bridge & ADB/APK compiler",
+    version="2.5.0"
 )
 
 # Custom Middleware for Chrome Private Network Access (PNA) and CORS
@@ -667,8 +668,9 @@ async def health_check():
         "ok": True,
         "online": True,
         "status": "healthy",
-        "model": "Gemma-4-12b-it (17GB)",
+        "model": "Gemma-4-12B-IT",
         "backend": LOADED_BACKEND,
+        "hardwareBridge": True,
         "uptime_seconds": round(uptime, 2),
         "colab_api_url": COLAB_QWYTHOS_API_URL,
         "dual_brain_mode": DUAL_BRAIN_MODE
@@ -1283,6 +1285,27 @@ async def api_wsl_exec(req: WslExecRequest):
         command=req.command,
         distro=req.distro,
         project_name=req.project_name,
+    )
+
+
+class PackageApkRequest(BaseModel):
+    project_name: str = "steve-app"
+    files: Optional[Dict[str, str]] = None
+    min_sdk: int = 31
+    target_sdk: int = 36
+    install_on_device: bool = False
+    device_serial: Optional[str] = None
+
+
+@app.post("/api/local/devices/package-apk")
+async def api_devices_package_apk(req: PackageApkRequest):
+    return await build_android_apk_or_bundle(
+        project_name=req.project_name,
+        files=req.files,
+        min_sdk=req.min_sdk,
+        target_sdk=req.target_sdk,
+        install_on_device=req.install_on_device,
+        device_serial=req.device_serial,
     )
 
 
