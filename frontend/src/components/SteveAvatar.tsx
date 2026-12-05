@@ -157,23 +157,46 @@ export const SteveAvatar: React.FC<SteveAvatarProps> = ({
   return (
     <div className={`flex flex-col items-center justify-center ${className}`}>
       {/* Stationary Live Camera Stage */}
-      <div className="relative flex items-center justify-center">
+      <div className="relative flex items-center justify-center group">
         {/* Ambient Acoustic / Neural Halo */}
         <div
-          className={`absolute -inset-2 rounded-2xl blur-xl pointer-events-none transition-all duration-700 ${
-            status === "idle" ? "opacity-35" : "opacity-80"
+          className={`absolute -inset-3 rounded-3xl blur-2xl pointer-events-none transition-all duration-500 ${
+            status === "idle" ? "opacity-40 group-hover:opacity-60" : "opacity-85"
           }`}
           style={{
-            background: `radial-gradient(circle, ${getAuraColor()} 0%, transparent 70%)`,
+            background: `radial-gradient(circle, ${getAuraColor()} 0%, transparent 72%)`,
             transform: isSpeaking ? `scale(${1.12 + 0.18 * speakingAmp})` : "scale(1)",
+          }}
+        />
+
+        {/* Volumetric Outer Orbital Ring */}
+        <div
+          aria-hidden="true"
+          className={`absolute -inset-1 rounded-[20px] pointer-events-none border transition-all duration-500 ${
+            status === "speaking"
+              ? "border-cyan-400/55 shadow-[0_0_24px_rgba(6,182,212,0.35)]"
+              : status === "listening"
+              ? "border-emerald-400/55 shadow-[0_0_24px_rgba(16,185,129,0.3)]"
+              : status === "thinking"
+              ? "border-purple-400/55 animate-pulse"
+              : "border-white/10"
+          }`}
+          style={{
+            transform: isSpeaking ? `scale(${1.01 + 0.03 * speakingAmp})` : "scale(1)",
           }}
         />
 
         {/* Main Stationary Live Video Portrait Card */}
         <div
-          className={`relative overflow-hidden border bg-[#060913] select-none shadow-2xl transition-all duration-500 ${
+          className={`relative overflow-hidden border bg-[#060913]/95 backdrop-blur-xl select-none shadow-2xl transition-all duration-500 ${
             cardDimensions[size]
           } ${getBorderColor()}`}
+          style={{
+            willChange: "transform",
+            transform: isSpeaking
+              ? `perspective(900px) translateY(${-2 - speakingAmp * 2}px)`
+              : "perspective(900px) translateY(0px)",
+          }}
         >
           {/* True 60-FPS Live-Video Talking Character Rig */}
           <Steve3DCanvas

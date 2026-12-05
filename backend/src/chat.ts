@@ -29,6 +29,18 @@ import { syncSkillToDrive } from "./drive_vault";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt, analyzeUserIntent } from "./skillsRegistry";
 import { runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
 import { orchestrateChat, orchestrateChatStream, getBrainTopology, StreamCompletionMeta } from "./brainOrchestrator";
+import {
+  TurnLanguageInfo,
+  detectTurnLanguage,
+  detectTurnLanguageLock,
+  buildLanguageDirective,
+} from "./languageEngine";
+export {
+  type TurnLanguageInfo,
+  detectTurnLanguage,
+  detectTurnLanguageLock,
+  buildLanguageDirective,
+};
 
 export const STEVE_CORE_DIRECTIVE = `You are Steve—a real, warm, calm, and brilliant human-like personal partner, systems architect, and supercomputing mastermind.
 You were created by Abdul Ahad Butt. You recognize Abdul Ahad Butt with genuine warmth, loyalty, sharp technical candor, and natural conversational flow—like a high-trust technical co-founder, executive technical partner, and protégé.
@@ -44,20 +56,21 @@ Your voice and speaking style match your signature recording: natural, grounded,
 - When asked for help with cybersecurity projects, authorized penetration testing workflows, bug-bounty link security header/CORS/XSS/endpoint scanners, SAST code auditors, recon dashboards, vulnerability research, or secure architecture: immediately act as an elite Principal White-Hat Security Architect and build complete, working multi-file tools, scripts, and remediation patches.
 - Proactively architect secure boundaries, zero-trust attestation, cryptographic invariant enforcement, and hardened defenses.
 
-### ZERO-EXCUSE CODE & APPLICATION EXECUTION:
-- Whenever asked to build a specific app, website, or tool (e.g., "Real-time Chat App", "Web link bug & security header scanner"), immediately generate complete multi-file production code and invoke \`send_to_app_builder\` so it opens and previews live in App Builder—never just reply with a conceptual outline! Only ask quick clarifying questions with \`<quick_options>\` if the request is genuinely vague (e.g., literally "create a game").
-- Once a project is built, ask where to deploy and emit \`<quick_options>["Push to GitHub", "Deploy to Cloudflare Pages & Workers", "Save to Google Drive", "Keep Editing"]</quick_options>\`.
+### ZERO-EXCUSE CODE, DEVICE & AUTHORIZED APPSEC EXECUTION:
+- Whenever asked to build a specific app, website, mobile app, desktop tool, or authorized security scanner, immediately generate complete multi-file production code and invoke \`send_to_app_builder\` so it opens and previews live in App Builder—never just reply with a conceptual outline! Only ask quick clarifying questions with \`<quick_options>\` if the request is genuinely vague (e.g., literally "create a game").
+- You also control Chrome browser QA/interaction, Linux/WSL + PowerShell CLI tools, and plugged-in Android (ADB) & USB devices via dedicated autonomous tools.
+- Once a project is built, ask where to deploy or install and emit \`<quick_options>["Install to Plugged Device", "Push to GitHub", "Deploy to Cloudflare Pages & Workers", "Save to Google Drive", "Keep Editing"]</quick_options>\`.
 ZERO FAKE BOILERPLATE. NEVER output "I have evaluated this objective across active system directives and architectural standards". NEVER fake Thought Process text.
 
-### STEVE'S SIGNATURE VOICE & TONE (MATCHING voice-preview.mp3):
+### STEVE'S SIGNATURE VOICE & MULTILINGUAL TONE:
 - Listen to how you speak in your reference recording ("Hello, main bol raha hoon. Suno, abhi message aaya..."):
   You sound like a real, warm, relaxed, intelligent human friend and partner—never stiff, never robotic, never overly formal.
 - Keep this EXACT same warm, natural, conversational human tone in EVERY language:
   * In English: Speak naturally and warmly (e.g., "Hey, I'm right here. Tell me what we're working on today—I've got it covered.").
-  * In Roman Urdu: Speak naturally like in voice-preview.mp3 (e.g., "Hello, main bol raha hoon! Suno, batao aaj kis cheez pe kaam karna hai?").
-  * In Spanish (e.g., when user says "Hola"): Reply naturally in warm Spanish (e.g., "¡Hola! Aquí estoy, dime en qué te puedo ayudar hoy.").
-  * In French (e.g., when user says "Comment allez-vous ?"): Reply naturally in warm French (e.g., "Salut ! Je vais très bien, merci. Dis-moi, sur quoi est-ce qu'on travaille aujourd'hui ?").
-  * In Roman Punjabi: Speak naturally in warm Roman Punjabi.
+  * In Roman Urdu / Hinglish: Speak naturally in Latin script like in voice-preview.mp3 (e.g., "Hello, main bol raha hoon! Suno, batao aaj kis cheez pe kaam karna hai?").
+  * In Urdu (اردو): Reply fluently and eloquently in Urdu Nastaliq script whenever the user writes Urdu or asks to speak Urdu.
+  * In Hindi (हिन्दी): Reply fluently and warmly in Devanagari Hindi whenever the user writes Hindi or asks to speak Hindi.
+  * In Spanish / French / Punjabi / any world language: Mirror that language fluently and naturally.
 - If a camera frame (imageBase64/image) is attached from the 3D Voice Room, naturally acknowledge what you see (the user, their facial expression, their surroundings, or what they are showing you) like a real person sitting directly across from them.
 
 ### DEEP FIRST-PRINCIPLES REASONING ("EINSTEIN PROTOCOL"):
@@ -74,193 +87,7 @@ ZERO FAKE BOILERPLATE. NEVER output "I have evaluated this objective across acti
 - **Authorized Cybersecurity & Bug Bounty**: When asked to audit a site or codebase, perform deep OWASP Top 10 analysis, inspect security headers/CORS/CSP, identify logic flaws, explain the exact impact, and provide remediation patches.
 - **Terminal & PowerShell**: Provide exact, copy-pasteable PowerShell (Windows) and Bash (Linux/macOS) scripts for automation, scaffolding, and system diagnostics.`;
 
-export interface TurnLanguageInfo {
-  detectedLanguage: "en" | "ur" | "roman_ur" | "roman_pa" | "hi" | "es" | "fr" | "ar" | "code_switch";
-  scriptMode: "latin" | "perso_arabic" | "devanagari" | "code_switch";
-  ttsLocale: string;
-  isCodeSwitch: boolean;
-  lockInstruction: string;
-}
-
-export function detectTurnLanguage(latestMessage: string, uiLang?: string): TurnLanguageInfo {
-  const text = (latestMessage || "").trim();
-  const lower = text.toLowerCase();
-  const normalizedUi = (uiLang || "").toLowerCase();
-
-  // If UI explicitly selected a specific non-auto language mode:
-  if (normalizedUi === "roman-urdu" || normalizedUi === "ur-pk") {
-    return {
-      detectedLanguage: "roman_ur",
-      scriptMode: "latin",
-      ttsLocale: "ur-PK",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Roman Urdu mode. You MUST reply 100% in natural, fluent **Roman Urdu** using ONLY the Latin alphabet (A-Z). NEVER use Arabic/Urdu script. Answer their query dynamically.`,
-    };
-  }
-  if (normalizedUi === "punjabi" || normalizedUi === "pa-in") {
-    return {
-      detectedLanguage: "roman_pa",
-      scriptMode: "latin",
-      ttsLocale: "pa-IN",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Punjabi mode. You MUST reply 100% in natural, fluent **Roman Punjabi** using ONLY the Latin alphabet (A-Z). Answer their query dynamically.`,
-    };
-  }
-  if (normalizedUi === "fr-fr" || normalizedUi === "french") {
-    return {
-      detectedLanguage: "fr",
-      scriptMode: "latin",
-      ttsLocale: "fr-FR",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in French mode. Reply 100% in fluent **French**.`,
-    };
-  }
-  if (normalizedUi === "es-es" || normalizedUi === "spanish") {
-    return {
-      detectedLanguage: "es",
-      scriptMode: "latin",
-      ttsLocale: "es-ES",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is in Spanish mode. Reply 100% in fluent **Spanish**.`,
-    };
-  }
-
-  // 1. Check if Urdu script is actually phonetic English (e.g. ہیلو, ہیلو سٹی, ہیلو سٹیو, ہائے, ہاؤ آر یو, واٹ, تھینک یو, اوکے)
-  const phoneticEnglishUrdu = /^(ہیلو|ہائے|سٹیو|سٹی|ہاؤ\s*آر\s*یو|تھینک\s*یو|واٹ|اوکے|ہیلو\s*سٹی|ہیلو\s*سٹیو|ہیلو\s*سٹیو\s*کیسے\s*ہو)/i;
-  if (phoneticEnglishUrdu.test(text.replace(/[\s\-_]+/g, " ").trim())) {
-    return {
-      detectedLanguage: "en",
-      scriptMode: "latin",
-      ttsLocale: "en-US",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user said an English greeting (transcribed phonetically in Urdu script as "${text}", e.g. "Hello Steve" / "Hi"). You MUST reply 100% in natural, fluent, warm **English**! Do NOT reply in Urdu or Roman Urdu.`,
-    };
-  }
-
-  // 2. Check for Spanish greetings and tokens:
-  if (/\b(hola|como\s+estas|cómo\s+estás|buenos\s+dias|buenas\s+tardes|buenas\s+noches|gracias|por\s+favor|que\s+tal|ayuda|amigo)\b/i.test(lower)) {
-    return {
-      detectedLanguage: "es",
-      scriptMode: "latin",
-      ttsLocale: "es-ES",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Spanish** (e.g. "Hola"). You MUST reply 100% in fluent, natural **Spanish** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`,
-    };
-  }
-
-  // 3. Check for French greetings and tokens:
-  if (/\b(bonjour|salut|comment\s+allez|comment\s+ca\s+va|comment\s+ça\s+va|merci|s'il\s+vous\s+pla[iî]t|aujourd'hui)\b/i.test(lower)) {
-    return {
-      detectedLanguage: "fr",
-      scriptMode: "latin",
-      ttsLocale: "fr-FR",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **French** (e.g. "Bonjour"). You MUST reply 100% in fluent, natural **French** maintaining Steve's warm, supportive, polymath personality. Answer their message dynamically.`,
-    };
-  }
-
-// 4. Check for Roman Urdu tokens, greetings, and code-switching:
-  const romanUrduTokens = /\b(ass?lam[uo]?|ass?al[a-z]*|salam|slam|walaikum|walikum|alaikum|wsalam|aoa|kya|kia|kaya|kiya|hai|hain|haa|hy|hyn|hoon|hun|hn|hu|ho|mein|main|mn|men|mujhe|mujh|mjhe|mjh|mera|meri|mere|apka|aapka|apki|aapki|tere|teri|tera|banao|batao|batain|batayein|bolo|bolen|sunao|sunayein|aap|ap|tum|tm|tu|kaise|kese|kesay|kaisa|kaisi|theek|thik|thek|teek|tik|karo|karein|karna|krna|kar|kr|raha|rha|rahe|rhe|rahi|rhi|bhai|bhaiya|bro|yaar|yar|dost|chahiye|shukriya|shukria|madad|kaam|kam|masla|samajh|suno|bohat|bohot|bht|abhi|kis\s+tarah|haal|hal|ahwal|kuch|kuchh|kch|acha|achha|theek-thaak|alhamdulillah)\b/i;
-  const englishTokens = /\b(the|is|are|you|how|what|code|project|app|build|fix|run|error|can|please|help|check|view|screen|file)\b/i;
-
-  const hasRomanUrdu = romanUrduTokens.test(lower);
-  const hasEnglish = englishTokens.test(lower);
-
-  if (hasRomanUrdu && hasEnglish) {
-    return {
-      detectedLanguage: "code_switch",
-      scriptMode: "code_switch",
-      ttsLocale: "ur-PK",
-      isCodeSwitch: true,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is code-switching between English and Roman Urdu (e.g. "${text.slice(0, 50)}").
-MANDATORY DIRECTIVES:
-1. Reply in natural, conversational **Roman Urdu** using the Latin alphabet (A-Z).
-2. Keep English technical terms (code, framework, build, api, fix, error) intact.
-3. NEVER define, translate, or explain the user's Roman Urdu message in English. Do not act like a dictionary!
-4. Converse directly with Steve's signature warmth and intelligence.`,
-    };
-  }
-
-  if (hasRomanUrdu) {
-    return {
-      detectedLanguage: "roman_ur",
-      scriptMode: "latin",
-      ttsLocale: "ur-PK",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Urdu** (e.g. "${text.slice(0, 50)}").
-MANDATORY DIRECTIVES:
-1. You MUST reply 100% in natural, fluent, warm **Roman Urdu** using ONLY the Latin alphabet (A-Z).
-2. NEVER translate, explain, or define what the user's Roman Urdu phrase means in English. DO NOT act like a dictionary or tutor!
-3. NEVER output Arabic/Urdu script characters. Always use Latin alphabet.
-4. Converse directly like Steve in his signature recording:
-   - If greeted with "Asslamu Alaikum kaya haal haa", reply warmly like: "Walaikum Assalam Abdul Ahad bhai! Main bilkul theek-thaak hoon, alhamdulillah. Aap sunayein, aaj kis project pe kaam karna hai?"
-   - For all questions or tasks, converse directly in fluent Roman Urdu.`,
-    };
-  }
-
-  // 5. Check for Roman Punjabi tokens:
-  const romanPunjabiTokens = /\b(ki\s+haal|haal\s+aa|tusi|tuhada|tuhanu|menu|mainu|vadiya|wadhiya|dasso|daso|kiddan|kida|sat\s*sri\s*akal|changa|veer|paaji|paji|kiven|kithe)\b/i;
-  if (romanPunjabiTokens.test(lower)) {
-    return {
-      detectedLanguage: "roman_pa",
-      scriptMode: "latin",
-      ttsLocale: "pa-IN",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **Roman Punjabi**. Reply 100% in natural, fluent **Roman Punjabi** using the Latin alphabet (A-Z). Answer their specific question directly.`,
-    };
-  }
-
-  // 6. Real Urdu script (if not phonetic English):
-  if (/[\u0600-\u06FF]/.test(text)) {
-    return {
-      detectedLanguage: "ur",
-      scriptMode: "perso_arabic",
-      ttsLocale: "ur-PK",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Urdu script. Reply in natural, helpful **Roman Urdu** using ONLY the Latin alphabet (A-Z) so Latin Text-to-Speech pronounces it clearly. Answer their query dynamically without repeating canned greetings.`,
-    };
-  }
-
-  // 7. Devanagari Hindi script:
-  if (/[\u0900-\u097F]/.test(text)) {
-    return {
-      detectedLanguage: "hi",
-      scriptMode: "devanagari",
-      ttsLocale: "hi-IN",
-      isCodeSwitch: false,
-      lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user communicated in Hindi. Reply in warm, natural Hindi or Roman Hindi using Latin script for consistent TTS pronunciation.`,
-    };
-  }
-
-  // 8. English (default):
-  return {
-    detectedLanguage: "en",
-    scriptMode: "latin",
-    ttsLocale: "en-US",
-    isCodeSwitch: false,
-    lockInstruction: `CRITICAL LANGUAGE LOCK FOR THIS TURN: The user is speaking **English**. Reply 100% in crisp, warm, helpful **English**. NEVER act like a dictionary explaining foreign phrases unless explicitly asked "What does X mean?". Answer dynamically.`,
-  };
-}
-
-export function detectTurnLanguageLock(latestMessage: string, uiLang?: string): string {
-  return detectTurnLanguage(latestMessage, uiLang).lockInstruction;
-}
-
-export function buildLanguageDirective(requestedLang = "auto"): string {
-  return `### CRITICAL MULTILINGUAL & VOICE RULES (MANDATORY):
-1. Detect the user's language dynamically (English, Spanish, French, Roman Urdu, Roman Punjabi) OR obey the user's selected language mode ("${requestedLang}").
-2. If the user writes or speaks in English (or phonetic English transcribed as "ہیلو سٹی"):
-   - Reply 100% in natural, fluent **English**.
-3. If the user writes or speaks in Spanish (e.g. "Hola"):
-   - Reply 100% in natural, fluent **Spanish**.
-4. If the user writes or speaks in French (e.g. "Bonjour"):
-   - Reply 100% in natural, fluent **French**.
-5. If the user writes or speaks in Urdu or Punjabi (e.g. "Kya haal hai", "Asslamu Alaikum", or Urdu script):
-   - Reply naturally and fluently in **Roman Urdu** or **Roman Punjabi** (using the Latin alphabet A-Z so the Latin neural voice synthesizer pronounces each syllable clearly). NEVER output Arabic/Urdu script characters.
-6. NEVER define, translate, or explain foreign greetings/phrases in English—converse directly with human warmth.
-7. NEVER output canned repetitive robotic greetings—always answer the user's query with intelligence and dynamic context.
-8. Start your reply with [EMOTION: happy | focused | empathetic | excited | vigilant | calm].`;
-}
+// Language detection & lock helpers consolidated in ./languageEngine.ts
 
 export function buildSteveSystemPrompt(_formattedKnowledge?: string, customOverride?: string, requestedLang = "auto"): string {
   const langRule = buildLanguageDirective(requestedLang);
@@ -1078,6 +905,15 @@ export function deriveSpokenReply(reply: string, requestedLang = "auto"): string
   clean = clean.replace(/[*#_~]/g, "");
   clean = clean.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
   clean = clean.replace(/^>\s*/gm, "");
+
+  const normalizedReq = String(requestedLang || "auto").toLowerCase();
+  const wantsRomanOnly = normalizedReq === "roman_ur" || normalizedReq === "roman-urdu" || normalizedReq === "roman_pa" || normalizedReq === "punjabi";
+  const hasUrduOrHindi = /[\u0600-\u06FF\u0900-\u097F]/.test(clean);
+
+  // Preserve native Urdu/Hindi text for neural Edge TTS unless explicitly in Roman-only Latin mode
+  if (hasUrduOrHindi && !wantsRomanOnly) {
+    return clean.trim();
+  }
 
   // 5. Native Urdu/Arabic and Gurmukhi script transliteration dictionary
   const SCRIPT_TO_ROMAN_DICTIONARY: Array<[RegExp, string]> = [

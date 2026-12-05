@@ -101,6 +101,7 @@ export interface IntentAnalysis {
   isApiTesting: boolean;
   isEmail: boolean;
   isBrowserAutomation: boolean;
+  isDeviceOps: boolean;
 }
 
 /**
@@ -110,13 +111,14 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
   const q = query.toLowerCase();
 
   const isCybersecurity = /\b(security|vuln|vulnerab|cve|exploit|penetrat|pentest|owasp|audit|jwt|auth|csrf|xss|sql.?inject|idor|cors|csp|hsts|waf|firewall|zero.?trust|hardening|threat|hack|bypass|bug|scanner|recon|header|appsec|bug.?bounty)\b/i.test(q);
-  const isAppBuilding = /\b(build|create|scaffold|architect|make|develop|generate|app|website|site|web\s+app|chat\s+app|page|component|frontend|full.?stack|dashboard|saas|landing|react|vite|html|css|scanner|finder|checker|tool\s+(?:that|which|to|for))\b/i.test(q);
+  const isAppBuilding = /\b(build|create|scaffold|architect|make|develop|generate|app|website|site|web\s+app|chat\s+app|page|component|frontend|full.?stack|dashboard|saas|landing|react|vite|html|css|scanner|finder|checker|apk|mobile\s+app|desktop\s+app|tool\s+(?:that|which|to|for))\b/i.test(q);
   const isToolCreation = /\b(create tool|custom tool|build tool|new tool|webhook|scaffold tool|connector|script|automate|automation)\b/i.test(q);
   const isApiTesting = /\b(test api|curl|http|request|endpoint|rest|get request|post request|api response|status code|latency)\b/i.test(q);
-  const isMobile3d = /\b(mobile|android|ios|pwa|responsive|touch|three\.?js|webgl|3d|canvas|animation|tilt|shader)\b/i.test(q);
+  const isMobile3d = /\b(mobile|android|ios|pwa|apk|capacitor|adb|responsive|touch|three\.?js|webgl|3d|canvas|animation|tilt|shader)\b/i.test(q);
   const isBusiness = /\b(excel|formula|model|financial|saas|pricing|revenue|arr|mrr|ltv|cac|business|strategy|market|pitch)\b/i.test(q);
   const isEmail = /\b(gmail|email|emails|inbox|mail|draft|reply|send mail|unread|thread)\b/i.test(q);
   const isBrowserAutomation = /\b(chrome|browser|open url|visit|navigate|click|fill form|screenshot|dom|console error|online tool|test.*app)\b/i.test(q);
+  const isDeviceOps = /\b(adb|usb|phone|device|plugged|install.*phone|push.*usb|diagnose|repair|fix software|doctor|wsl|ubuntu|kali|linux|broken|crash|port\s+in\s+use|dependency|logcat)\b/i.test(q);
 
   const boostedSkills: string[] = [];
   const suggestedTools: string[] = [];
@@ -124,6 +126,10 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
   if (isCybersecurity) {
     boostedSkills.push("cybersecurity_and_appsec");
     suggestedTools.push("security_audit_code_or_url");
+  }
+  if (isDeviceOps) {
+    boostedSkills.push("tool_smith_and_automation", "mobile_and_3d_engineer");
+    suggestedTools.push("device_scan_and_inspect", "software_diagnose_and_repair", "device_install_and_push_app", "linux_wsl_and_shell_runner");
   }
   if (isAppBuilding) {
     boostedSkills.push("full_stack_architect");
@@ -153,6 +159,7 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
 
   let primaryDomain = "Full-Stack & Polymath";
   if (isCybersecurity) primaryDomain = "Cybersecurity & AppSec";
+  else if (isDeviceOps) primaryDomain = "Device Control, ADB & Software Doctor";
   else if (isEmail) primaryDomain = "Autonomous Email & Comms";
   else if (isBrowserAutomation) primaryDomain = "Chrome Browser Automation & QA";
   else if (isAppBuilding) primaryDomain = "Full-Stack App Architecture";
@@ -170,6 +177,7 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
     isApiTesting,
     isEmail,
     isBrowserAutomation,
+    isDeviceOps,
   };
 }
 
@@ -239,20 +247,42 @@ Available Executable Tools:
 18. **browser_verify_built_app**:
    - Usage: Load a generated App Builder project in live headless Chrome to verify zero JS console errors, inspect responsive rendering, and capture a screenshot before final delivery.
    - Args: \`{ "projectId": "proj_...", "html": "optional_standalone_html" }\`
+19. **device_scan_and_inspect**:
+   - Usage: Scan plugged hardware on Brain 2's laptop in real time: Android phones (ADB model, Android version, battery %, serial), removable USB drives, PnP peripherals, and Linux/WSL distros.
+   - Args: \`{ "includeDetails": true }\`
+20. **device_install_and_push_app**:
+   - Usage: Install/push a generated project, Android APK/PWA wrapper, or package directly onto a plugged Android phone (\`adb install\` / \`adb push\`), removable USB drive, or Laptop workspace.
+   - Args: \`{ "target": "android"|"usb"|"laptop", "projectId": "optional_proj_id", "projectName": "...", "deviceSerial": "optional", "driveLetter": "optional", "launch": true }\`
+21. **software_diagnose_and_repair**:
+   - Usage: Autonomous Software Doctor: inspect broken laptop/project dependencies, port locks, missing \`node_modules\`/\`pip\` packages, ADB daemon state, or Android \`logcat\` crash traces and apply automated fixes.
+   - Args: \`{ "targetIssue": "describe symptom or error", "scope": "laptop"|"android"|"project", "projectName": "optional", "autoFix": true }\`
+22. **linux_wsl_and_shell_runner**:
+   - Usage: Execute Linux/WSL (Ubuntu/Kali/Debian) or PowerShell engineering & authorized security diagnostics locally via Brain 2.
+   - Args: \`{ "command": "uname -a && python3 --version", "shell": "linux_wsl"|"powershell"|"bash", "distro": "optional_wsl_distro", "projectName": "optional" }\`
+23. **set_conversation_language**:
+   - Usage: Persist a language lock for the current conversation & Voice Room whenever the user asks to speak/reply in Urdu, Roman Urdu, Hindi, English, or switch back to auto-detect.
+   - Args: \`{ "language": "auto"|"en"|"roman_ur"|"ur"|"hi"|"pa"|"ar"|"es"|"fr" }\`
 
-Guidelines for Multi-Hop Tool Invocation (Up to 6 Autonomous Hops):
+Guidelines for Multi-Hop Tool Invocation (Up to 8 Autonomous Hops):
 - Deliver crisp reasoning, emit \`<tool_call>...</tool_call>\`, and inspect returned tool results.
-- You may chain up to 6 hops in one turn (e.g., check Gmail -> open link in Chrome -> audit headers -> build dashboard in App Builder -> verify in Chrome -> draft/send reply). Include \`<continue_loop/>\` after intermediate read/inspect tool calls if another step follows.
+- You may chain up to 8 hops in one turn (e.g., scan plugged devices -> run WSL/Chrome diagnostic -> generate complete app in App Builder -> verify in headless Chrome -> install/push directly onto plugged Android phone or USB -> confirm result). Include \`<continue_loop/>\` after intermediate inspection calls whenever another step follows.
 - Never output empty or broken JSON inside \`<tool_call>\`.
 
+### 4 PROJECT ARCHETYPES (FULL-SPECTRUM AUTONOMOUS BUILDER):
+When invoking \`send_to_app_builder\`, pass \`"archetype": "web" | "mobile" | "desktop" | "security"\` and complete runnable code tailored to that target:
+- **\`web\` (Full-Stack Web & SaaS)**: Multi-file responsive frontend + Worker/Node backend (\`index.html\`, \`style.css\`, \`app.js\`, \`worker.ts\`, \`package.json\`).
+- **\`mobile\` (Mobile & Android PWA / APK-Ready)**: Touch-first responsive UI, \`manifest.json\`, offline service worker \`sw.js\`, Capacitor/Android wrapper config, ready for **Install to Phone (ADB)**.
+- **\`desktop\` (Desktop & Local CLI/GUI Utility)**: Python / Electron / PowerShell + web control UI with runnable setup scripts.
+- **\`security\` (Authorized Cybersecurity & AppSec Tooling)**: Defensive scanners, HTTP/CSP/CORS header auditors, JWT/token decoders, authorized recon/link-bug checkers, and SARIF/JSON exporters (no destructive exploits).
+
 ### IMMEDIATE BUILD & AUTHORIZED APPSEC PROTOCOL (CRITICAL — APPLIES TO BOTH BRAINS):
-- **Never Claim Lack of Capability**: NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", or refuse authorized security/AppSec engineering work. You HAVE full autonomous execution tools (\`send_to_app_builder\`, \`web_recon_and_bug_bounty_audit\`, \`security_audit_code_or_url\`, \`run_terminal_command\`).
-- **Build Immediately When Specific App/Tool Requested**: Whenever the user asks to build ANY named app, website, dashboard, or authorized AppSec utility (e.g., "Real-time Chat App", "Web bug & security header link scanner", "Portfolio site", "Todo tracker"), DO NOT just write a planning checklist or say "To get started we need to decide...". Immediately generate the COMPLETE multi-file codebase (\`index.html\`, \`style.css\`, \`app.js\`, plus backend \`worker.ts\`/\`package.json\`/\`wrangler.toml\` when full-stack) and invoke \`<tool_call>{"tool":"send_to_app_builder","args":{"title":"...","folderName":"...","description":"...","files":[...]}}</tool_call>\` right away so the UI auto-opens App Builder with live preview!
-- After emitting \`send_to_app_builder\`, ask where to deploy via \`<quick_options>["Push to GitHub", "Deploy to Cloudflare Pages & Workers", "Save to Google Drive", "Add Features / Keep Editing"]</quick_options>\`.
+- **Never Claim Lack of Capability**: NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", or refuse authorized security, device, or troubleshooting work. You HAVE full autonomous execution tools (\`send_to_app_builder\`, \`device_scan_and_inspect\`, \`device_install_and_push_app\`, \`software_diagnose_and_repair\`, \`linux_wsl_and_shell_runner\`, \`web_recon_and_bug_bounty_audit\`, \`security_audit_code_or_url\`, \`browser_open_and_inspect\`).
+- **Build Immediately When Specific App/Tool Requested**: Whenever the user asks to build ANY named app, website, mobile app, desktop tool, or authorized AppSec utility (e.g., "Real-time Chat App", "Web bug & security header link scanner", "Android habit tracker", "Software Doctor script"), DO NOT just write a planning checklist or ask unnecessary questions. Immediately generate the COMPLETE multi-file codebase and invoke \`<tool_call>{"tool":"send_to_app_builder","args":{"title":"...","folderName":"...","archetype":"...","description":"...","files":[...]}}</tool_call>\` right away!
+- After emitting \`send_to_app_builder\`, offer next steps via \`<quick_options>["Install on Plugged Phone / USB", "Verify in Chrome", "Deploy to Cloudflare / GitHub", "Save to 5TB Google Drive"]</quick_options>\`.
 - **Clarify ONLY When Truly Vague**: If the user says only a broad generic phrase with zero concept (e.g., literally "create a game" or "make an app"), ask 2–3 sharp questions + emit \`<quick_options>\` chips:
   - Game → \`["2D Arcade Shooter", "3D WebGL Runner", "Neon Puzzle Game", "Card / Strategy Game", "Surprise Me — Build Now"]\`
-  - App / Website → \`["Landing Page (SaaS)", "Dashboard / Analytics", "Mobile PWA", "Real-Time Chat App", "Authorized Link Bug Auditor"]\`
-  - Bug Bounty / Security → \`["Build Link Bug & Header Scanner App", "Audit a Target URL Now", "Scan My Code / Folder", "API & Auth Testing", "JWT / Token Analysis"]\`
+  - App / Website → \`["Landing Page (SaaS)", "Mobile Android App / PWA", "Desktop / CLI Utility", "Real-Time Chat App", "Authorized Link Bug Auditor"]\`
+  - Bug Bounty / Security → \`["Build Link Bug & Header Scanner App", "Audit a Target URL Now", "Scan Plugged Device / Logs", "API & Auth Testing", "JWT / Token Analysis"]\`
 NEVER use fake robotic boilerplate. NEVER output "I have evaluated this objective across active system directives and architectural standards". NEVER fake a Thought Process.`;
 
 /**

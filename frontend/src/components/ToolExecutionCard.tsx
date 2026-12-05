@@ -19,6 +19,9 @@ import {
   Sparkles,
   Monitor,
   Terminal,
+  Smartphone,
+  Stethoscope,
+  Languages,
 } from "lucide-react";
 import type { ToolExecutionItem } from "../lib/api";
 
@@ -61,7 +64,19 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
       case "learn_and_save_skill":
         return <Sparkles className="w-4 h-4 text-emerald-400" />;
       case "run_terminal_command":
+      case "linux_wsl_and_shell_runner":
+      case "run_linux_or_shell_tool":
         return <Terminal className="w-4 h-4 text-emerald-400" />;
+      case "device_scan_and_inspect":
+      case "detect_plugged_devices":
+      case "device_install_and_push_app":
+      case "deploy_or_install_to_device":
+        return <Smartphone className="w-4 h-4 text-cyan-400" />;
+      case "software_diagnose_and_repair":
+      case "diagnose_and_fix_software":
+        return <Stethoscope className="w-4 h-4 text-amber-400" />;
+      case "set_conversation_language":
+        return <Languages className="w-4 h-4 text-sky-400" />;
       case "gmail_search_emails":
       case "gmail_read_thread":
       case "gmail_create_draft":
@@ -99,6 +114,20 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         return "Persist D1 Skill";
       case "run_terminal_command":
         return "Brain 2 Shell Executor";
+      case "linux_wsl_and_shell_runner":
+      case "run_linux_or_shell_tool":
+        return "Linux / WSL & Shell Runner";
+      case "device_scan_and_inspect":
+      case "detect_plugged_devices":
+        return "Plugged Device & Hardware Scan";
+      case "device_install_and_push_app":
+      case "deploy_or_install_to_device":
+        return "Install / Push App to Device";
+      case "software_diagnose_and_repair":
+      case "diagnose_and_fix_software":
+        return "Autonomous Software Doctor";
+      case "set_conversation_language":
+        return "Multilingual Session Lock";
       case "gmail_search_emails":
         return "Gmail Inbox Search (Account A)";
       case "gmail_read_thread":
@@ -122,6 +151,12 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
 
   const isBrowserTool = tool.startsWith("browser_");
   const isGmailTool = tool.startsWith("gmail_");
+  const isDeviceOrDoctorTool =
+    tool.includes("device_") ||
+    tool.includes("plugged_devices") ||
+    tool.includes("deploy_or_install") ||
+    tool.includes("diagnose") ||
+    tool.includes("wsl");
   const screenshotB64 = execution.output?.screenshotBase64 || execution.output?.screenshot;
   const consoleErrCount = Array.isArray(execution.output?.consoleErrors)
     ? execution.output.consoleErrors.length
@@ -297,6 +332,50 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Inline Device / Software Doctor / WSL Strip */}
+      {isDeviceOrDoctorTool && execution.output && (
+        <div className="px-3 py-2 bg-[#060b16] border-b border-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {Array.isArray(execution.output.androidDevices) && (
+              <span className="px-2 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-500/35 text-cyan-300">
+                Android ADB: {execution.output.androidDevices.length}
+              </span>
+            )}
+            {Array.isArray(execution.output.usbDrives) && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/35 text-emerald-300">
+                USB: {execution.output.usbDrives.length}
+              </span>
+            )}
+            {Array.isArray(execution.output.wslDistros) && (
+              <span className="px-2 py-0.5 rounded-full bg-purple-950/70 border border-purple-500/35 text-purple-300">
+                WSL: {execution.output.wslDistros.length}
+              </span>
+            )}
+            {Array.isArray(execution.output.findings) && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/35 text-amber-300">
+                Findings: {execution.output.findings.length} · Actions:{" "}
+                {Array.isArray(execution.output.actionsTaken) ? execution.output.actionsTaken.length : 0}
+              </span>
+            )}
+            {execution.output.remotePath && (
+              <span className="px-2 py-0.5 rounded bg-white/5 text-slate-300 truncate max-w-[220px]">
+                {execution.output.remotePath}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              window.dispatchEvent(new CustomEvent("steve:open-devices-drawer"));
+            }}
+            className="px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-semibold cursor-pointer"
+          >
+            Open Devices Hub
+          </button>
         </div>
       )}
 

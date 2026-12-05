@@ -22,6 +22,12 @@ from pydantic import BaseModel, Field
 from system_prompt import STEVE_MASTER_PROMPT, get_steve_system_prompt
 from agent_loop import agent_loop
 from browser_agent import browser_agent
+from device_agent import (
+    diagnose_and_repair_software,
+    exec_linux_wsl,
+    install_or_deploy_to_device,
+    scan_connected_devices,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1041,6 +1047,8 @@ class LocalShellExecRequest(BaseModel):
     command: str
     project_name: Optional[str] = None
     confirmed: bool = False
+    shell: Optional[str] = "auto"
+    distro: Optional[str] = None
 
 @app.post("/api/local/write-project")
 async def api_local_write_project(req: LocalProjectWriteRequest):
@@ -1111,6 +1119,14 @@ async def api_local_exec_shell(req: LocalShellExecRequest):
         )
 
     is_windows = sys.platform.startswith("win")
+    req_shell = (req.shell or "auto").strip().lower()
+    if is_windows and req_shell in ("linux", "linux_wsl", "wsl", "bash"):
+        return await exec_linux_wsl(
+            command=req.command,
+            distro=req.distro,
+            project_name=req.project_name,
+        )
+
     if is_windows:
         # Check pwsh or powershell.exe
         shell_binary = "powershell.exe"
@@ -1202,6 +1218,72 @@ async def api_browser_state():
 @app.post("/api/local/browser/close")
 async def api_browser_close():
     return await browser_agent.close()
+
+
+# -------------------------------------------------------------
+# PLUGGED DEVICE MANAGER, ADB INSTALLER, SOFTWARE DOCTOR & WSL
+# -------------------------------------------------------------
+class DeviceInstallRequest(BaseModel):
+    target: str = "laptop"  # android | usb | laptop
+    project_name: str = "steve-app"
+    files: Optional[Dict[str, str]] = None
+    source_path: Optional[str] = None
+    device_serial: Optional[str] = None
+    drive_letter: Optional[str] = None
+    launch: bool = True
+
+
+class SoftwareDiagnoseRequest(BaseModel):
+    target_issue: str = ""
+    scope: str = "laptop"  # laptop | android | project
+    project_name: Optional[str] = None
+    auto_fix: bool = True
+    device_serial: Optional[str] = None
+
+
+class WslExecRequest(BaseModel):
+    command: str
+    distro: Optional[str] = None
+    project_name: Optional[str] = None
+
+
+@app.get("/api/local/devices/scan")
+@app.post("/api/local/devices/scan")
+async def api_devices_scan():
+    return await scan_connected_devices()
+
+
+@app.post("/api/local/devices/install")
+async def api_devices_install(req: DeviceInstallRequest):
+    return await install_or_deploy_to_device(
+        target=req.target,
+        project_name=req.project_name,
+        files=req.files,
+        source_path=req.source_path,
+        device_serial=req.device_serial,
+        drive_letter=req.drive_letter,
+        launch=req.launch,
+    )
+
+
+@app.post("/api/local/devices/diagnose")
+async def api_devices_diagnose(req: SoftwareDiagnoseRequest):
+    return await diagnose_and_repair_software(
+        target_issue=req.target_issue,
+        scope=req.scope,
+        project_name=req.project_name,
+        auto_fix=req.auto_fix,
+        device_serial=req.device_serial,
+    )
+
+
+@app.post("/api/local/wsl-exec")
+async def api_wsl_exec(req: WslExecRequest):
+    return await exec_linux_wsl(
+        command=req.command,
+        distro=req.distro,
+        project_name=req.project_name,
+    )
 
 
 # -------------------------------------------------------------

@@ -5,6 +5,7 @@ import type { User } from "./lib/api";
 import { Login } from "./components/Login";
 import { ChatView } from "./components/ChatView";
 import { Navbar, type NavTab } from "./components/Navbar";
+import { Ambient3DStage } from "./components/Ambient3DStage";
 
 const ProjectBuilderTab = lazy(() =>
   import("./components/ProjectBuilderTab").then((m) => ({ default: m.ProjectBuilderTab }))
@@ -17,6 +18,9 @@ const SkillsToolsModal = lazy(() =>
 );
 const BrowserLiveDrawer = lazy(() =>
   import("./components/BrowserLiveDrawer").then((m) => ({ default: m.BrowserLiveDrawer }))
+);
+const DevicesDrawer = lazy(() =>
+  import("./components/DevicesDrawer").then((m) => ({ default: m.DevicesDrawer }))
 );
 
 export function App() {
@@ -43,6 +47,8 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>("brain");
   const [skillsToolsOpen, setSkillsToolsOpen] = useState(false);
   const [browserDrawerOpen, setBrowserDrawerOpen] = useState(false);
+  const [devicesDrawerOpen, setDevicesDrawerOpen] = useState(false);
+  const [activeBuilderProject, setActiveBuilderProject] = useState<{ id?: string; name?: string }>({});
   const [autoStudyEnabled, setAutoStudyEnabled] = useState<boolean>(() => {
     return localStorage.getItem("steve_auto_study_daemon") !== "false";
   });
@@ -100,6 +106,7 @@ export function App() {
         setSettingsOpen(false);
         setSkillsToolsOpen(false);
         setBrowserDrawerOpen(false);
+        setDevicesDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", handleGlobalKey);
@@ -122,12 +129,21 @@ export function App() {
     };
     const handleOpenSkills = () => setSkillsToolsOpen(true);
     const handleOpenBrowser = () => setBrowserDrawerOpen(true);
+    const handleOpenDevices = () => setDevicesDrawerOpen(true);
+    const handleBuilderProjectChanged = (e: Event) => {
+      const custom = e as CustomEvent<{ projectId?: string; projectName?: string }>;
+      if (custom.detail) {
+        setActiveBuilderProject({ id: custom.detail.projectId, name: custom.detail.projectName });
+      }
+    };
 
     window.addEventListener("steve:open-brain-config", handleOpenBrain);
     window.addEventListener("steve:open-drive-vault", handleOpenVault);
     window.addEventListener("steve:open-app-builder", handleOpenBuilder);
     window.addEventListener("steve:open-skills-tools", handleOpenSkills);
     window.addEventListener("steve:open-browser-drawer", handleOpenBrowser);
+    window.addEventListener("steve:open-devices-drawer", handleOpenDevices);
+    window.addEventListener("steve:builder-project-changed", handleBuilderProjectChanged);
 
     return () => {
       window.removeEventListener("steve:open-brain-config", handleOpenBrain);
@@ -135,6 +151,8 @@ export function App() {
       window.removeEventListener("steve:open-app-builder", handleOpenBuilder);
       window.removeEventListener("steve:open-skills-tools", handleOpenSkills);
       window.removeEventListener("steve:open-browser-drawer", handleOpenBrowser);
+      window.removeEventListener("steve:open-devices-drawer", handleOpenDevices);
+      window.removeEventListener("steve:builder-project-changed", handleBuilderProjectChanged);
     };
   }, []);
 
@@ -224,7 +242,8 @@ export function App() {
   }
 
   return (
-    <div className="w-full h-[100dvh] min-h-[100dvh] flex flex-col bg-cyber-950 text-slate-100 overflow-hidden">
+    <div className="relative w-full h-[100dvh] min-h-[100dvh] flex flex-col bg-cyber-950 text-slate-100 overflow-hidden">
+      <Ambient3DStage intensity="subtle" />
       {/* Top Navbar — Clean Executive Layout */}
       <Navbar
         activeTab={activeTab}
@@ -291,6 +310,15 @@ export function App() {
           <BrowserLiveDrawer
             isOpen={browserDrawerOpen}
             onClose={() => setBrowserDrawerOpen(false)}
+          />
+        )}
+
+        {devicesDrawerOpen && (
+          <DevicesDrawer
+            isOpen={devicesDrawerOpen}
+            onClose={() => setDevicesDrawerOpen(false)}
+            activeProjectId={activeBuilderProject.id}
+            activeProjectName={activeBuilderProject.name}
           />
         )}
       </Suspense>

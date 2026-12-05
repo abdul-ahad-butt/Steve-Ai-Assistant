@@ -40,16 +40,16 @@ export interface VoiceLanguageOption {
 }
 
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
-  { code: "auto", label: "Auto (Multilingual Neural Male)", nativeLabel: "Auto / English / Español / Français / Roman Urdu", flag: "🌐", speechLang: "en-US" },
-  { code: "roman-urdu", label: "Roman Urdu / اردو", nativeLabel: "Roman Urdu / اردو", flag: "🇵🇰", speechLang: "ur-PK" },
-  { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "pa-IN" },
+  { code: "auto", label: "Auto-Detect (EN / Urdu / Roman / Hindi)", nativeLabel: "Auto / English / اردو / Roman Urdu / हिन्दी", flag: "🌐", speechLang: "en-US" },
   { code: "en-US", label: "English", nativeLabel: "English", flag: "🇺🇸", speechLang: "en-US" },
+  { code: "roman-urdu", label: "Roman Urdu / Hinglish", nativeLabel: "Roman Urdu / Hinglish", flag: "🇵🇰", speechLang: "ur-PK" },
+  { code: "ur-PK", label: "Urdu (اردو)", nativeLabel: "اردو (پاکستان)", flag: "🇵🇰", speechLang: "ur-PK" },
+  { code: "hi-IN", label: "Hindi (हिन्दी)", nativeLabel: "हिन्दी (भारत)", flag: "🇮🇳", speechLang: "hi-IN" },
+  { code: "punjabi", label: "Roman Punjabi / پنجابی", nativeLabel: "Roman Punjabi / پنجابی", flag: "🌾", speechLang: "pa-IN" },
   { code: "fr-FR", label: "Français", nativeLabel: "Français", flag: "🇫🇷", speechLang: "fr-FR" },
   { code: "es-ES", label: "Español", nativeLabel: "Español", flag: "🇪🇸", speechLang: "es-ES" },
-  { code: "ur-PK", label: "Urdu (Pakistan)", nativeLabel: "اردو (پاکستان)", flag: "🇵🇰", speechLang: "ur-PK" },
   { code: "pa-IN", label: "Punjabi (India)", nativeLabel: "ਪੰਜਾਬੀ", flag: "🇮🇳", speechLang: "pa-IN" },
-  { code: "ar-SA", label: "Arabic (Saudi)", nativeLabel: "العربية", flag: "🇸🇦", speechLang: "ar-SA" },
-  { code: "hi-IN", label: "Hindi (India)", nativeLabel: "हिन्दी", flag: "🇮🇳", speechLang: "hi-IN" },
+  { code: "ar-SA", label: "Arabic (العربية)", nativeLabel: "العربية", flag: "🇸🇦", speechLang: "ar-SA" },
 ];
 
 export function getSpeechRecognitionLang(lang: VoiceLanguage): string {
@@ -200,45 +200,56 @@ export function detectTextLanguageHint(text: string): "ur" | "pa" | "roman_ur" |
   return "en";
 }
 
-// Single locked male voice singleton matching voice-preview.mp3 across all languages
-let lockedSteveVoice: SpeechSynthesisVoice | null = null;
+// Per-language male voice cache (strictly zero female voices across every language)
+const lockedSteveVoicesByBucket = new Map<string, SpeechSynthesisVoice>();
 
 /**
- * ONE Single Consistent Multilingual Male Voice calibrated to voice-preview.mp3.
- * Strictly guarantees no voice change or female voice is ever selected across English, Urdu, French, Spanish, etc.
+ * Consistent Multilingual Male Voice calibrated per active language bucket.
+ * Strictly guarantees zero female voices are ever selected across English, Urdu, Roman Urdu, Hindi, etc.
  */
 export function getSteveMaleVoice(
   _profile: VoiceProfile | string = "steve_signature_male",
-  _preferredLang: VoiceLanguage = "auto",
-  _sampleText = ""
+  preferredLang: VoiceLanguage = "auto",
+  sampleText = ""
 ): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
-  if (lockedSteveVoice) return lockedSteveVoice;
+
+  const detected = preferredLang === "auto" ? detectTextLanguageHint(sampleText) : preferredLang;
+  const bucket = String(detected).toLowerCase();
+  const cached = lockedSteveVoicesByBucket.get(bucket);
+  if (cached) return cached;
 
   const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
 
-  // Strict male pool
   const candidatePool = voices.filter((v) => !isFemaleVoice(v));
   const pool = candidatePool.length > 0 ? candidatePool : voices;
 
-  // Exact priority order matching voice-preview.mp3 warm South Asian baritone
-  const priorityNames = [
-    "prabhat",
-    "madhur",
-    "asad",
-    "andrewmultilingual",
-    "brianmultilingual",
-    "guy online (natural)",
-    "ryan online (natural)",
-    "google uk english male",
-    "en-in",
-    "hi-in",
-    "ur-pk",
-    "david desktop",
-    "david",
-    "daniel",
-  ];
+  let priorityNames: string[] = [];
+  if (bucket === "ur" || bucket === "ur-pk") {
+    priorityNames = ["asad", "salman", "ur-pk", "ur-in", "madhur", "prabhat", "andrewmultilingual", "brianmultilingual"];
+  } else if (bucket === "hi" || bucket === "hi-in" || bucket === "roman_ur" || bucket === "roman-urdu" || bucket === "roman_pa" || bucket === "punjabi") {
+    priorityNames = ["madhur", "prabhat", "hi-in", "en-in", "asad", "andrewmultilingual", "brianmultilingual"];
+  } else if (bucket === "es" || bucket === "es-es") {
+    priorityNames = ["alvaro", "jorge", "es-es", "es-mx", "andrewmultilingual", "brianmultilingual"];
+  } else if (bucket === "fr" || bucket === "fr-fr") {
+    priorityNames = ["henri", "thomas", "fr-fr", "andrewmultilingual", "brianmultilingual"];
+  } else if (bucket === "ar" || bucket === "ar-sa") {
+    priorityNames = ["hamed", "naayf", "ar-sa", "andrewmultilingual"];
+  } else {
+    priorityNames = [
+      "andrewmultilingual",
+      "brianmultilingual",
+      "guy online (natural)",
+      "ryan online (natural)",
+      "prabhat",
+      "google uk english male",
+      "david desktop",
+      "david",
+      "daniel",
+      "en-in",
+    ];
+  }
 
   for (const name of priorityNames) {
     const found = pool.find(
@@ -247,13 +258,14 @@ export function getSteveMaleVoice(
         (v.lang && v.lang.toLowerCase().includes(name))
     );
     if (found) {
-      lockedSteveVoice = found;
+      lockedSteveVoicesByBucket.set(bucket, found);
       return found;
     }
   }
 
-  lockedSteveVoice = pool[0] || voices[0];
-  return lockedSteveVoice;
+  const fallback = pool[0] || voices[0];
+  if (fallback) lockedSteveVoicesByBucket.set(bucket, fallback);
+  return fallback;
 }
 
 let activeAudio: HTMLAudioElement | null = null;

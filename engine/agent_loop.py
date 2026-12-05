@@ -43,6 +43,10 @@ CASUAL_PATTERNS = [
     r"^\s*thanks?(\s+you)?[\s!.]*$",
     r"^\s*bye(\s+steve)?[\s!.]*$",
     r"^\s*goodbye[\s!.]*$",
+    r"^\s*(?:assalam\s*o?\s*alaikum|as-?salamu\s*alaykum|salam|aoa)(\s+steve)?[\s!?.]*$",
+    r"^\s*(?:kya\s+haal\s+hai|kaise\s+ho|kesay\s+ho|theek\s+ho)[\s!?.]*$",
+    r"^\s*(?:namaste|namaskar|shukriya|dhanyavaad)(\s+steve)?[\s!?.]*$",
+    r"^\s*(?:السلام\s+علیکم|سلام|کیسے\s+ہو|شکریہ|नमस्ते|धन्यवाद)[\s!?.؟]*$",
 ]
 
 
@@ -368,8 +372,20 @@ class AgentLoop:
         yield "data: [DONE]\n\n"
 
     def _generate_casual_response(self, query: str) -> str:
-        """Generates natural, friendly, non-tool responses for casual messages."""
+        """Generates natural, friendly, non-tool responses for casual messages in matching language."""
         q = query.strip().lower()
+        if any(u in query for u in ["السلام", "سلام", "کیسے", "شکریہ"]):
+            if "شکریہ" in query:
+                return "خوش آمدید! جب بھی کسی کوڈنگ، سیکیورٹی آڈٹ یا ڈیوائس ٹاسک میں مدد چاہیے ہو تو بتائیں۔"
+            return "وعلیکم السلام! میں بالکل ٹھیک ہوں اور سافٹ ویئر انجینئرنگ، ایپ بلڈنگ، ڈیوائس کنٹرول اور سیکیورٹی آڈٹ کے لیے حاضر ہوں۔ بتائیں آج کیا بنانا یا ٹھیک کرنا ہے؟"
+        if any(h in query for h in ["नमस्ते", "धन्यवाद"]):
+            return "नमस्ते! मैं पूरी तरह तैयार हूँ। आज सॉफ्टवेयर इंजीनियरिंग, ऐप बिल्डिंग या डिवाइस कंट्रोल में आपकी क्या मदद करूँ?"
+        if any(r in q for r in ["assalam", "as-salam", "salam", "aoa", "kya haal", "kaise ho", "kesay ho", "shukriya"]):
+            if "shukriya" in q:
+                return "Koi baat nahi, khushi hui! Jab bhi coding, debugging, device install ya security audit karwana ho bata dein."
+            return "Walaikum Assalam! Main bilkul theek hoon aur coding, App Builder, USB/Android device deployment aur Software Doctor tasks ke liye ready hoon. Batayein aaj kya banayein ya fix karein?"
+        if any(d in q for d in ["namaste", "namaskar", "dhanyavaad"]):
+            return "Namaste! Main poori tarah ready hoon. Batayein aaj hum kaunsa app, fix ya system task execute karein?"
         if any(g in q for g in ["hi", "hello", "hey", "greetings"]):
             return (
                 "Hello! I'm doing well and standing by to assist with software engineering, "
@@ -486,6 +502,18 @@ class AgentLoop:
             return {
                 "tool": "get_system_info",
                 "args": {}
+            }
+
+        if any(s in q_lower for s in ["scan devices", "plugged devices", "adb devices", "usb devices", "check plugged", "connected phones"]):
+            return {
+                "tool": "scan_plugged_devices",
+                "args": {}
+            }
+
+        if any(s in q_lower for s in ["diagnose software", "software doctor", "repair software", "fix broken app"]):
+            return {
+                "tool": "diagnose_and_repair_software",
+                "args": {"target_issue": query.strip(), "scope": "laptop", "auto_fix": True}
             }
 
         # Check for URL to fetch

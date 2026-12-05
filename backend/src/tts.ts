@@ -5,6 +5,7 @@
  */
 
 import { isEngineReachable, recordEngineFailure, recordEngineSuccess } from "./chat";
+import { resolveVoiceForLanguage } from "./languageEngine";
 
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 export const DEFAULT_CANONICAL_VOICE_ID = "hi-IN-MadhurNeural";
@@ -429,10 +430,13 @@ export async function synthesizeNeuralAudio(
     throw new Error("Text is empty for voice synthesis");
   }
 
-  // Unified Canonical Voice Lock: Default to Madhur baritone matching voice-preview.mp3
-  const canonicalVoiceId = (env.STEVE_CANONICAL_VOICE_ID || DEFAULT_CANONICAL_VOICE_ID).trim();
-  const targetVoice = canonicalVoiceId;
-  const targetLang = "hi"; // Anchored South Asian phoneme cadence
+  // Resolve language-matched male baritone profile (ur-PK-AsadNeural, hi-IN-MadhurNeural, etc.)
+  const resolved = resolveVoiceForLanguage(language, clean);
+  const canonicalVoiceId = (env.STEVE_CANONICAL_VOICE_ID || "").trim();
+  const targetVoice = resolved.effectiveLang === "ur"
+    ? "ur-PK-AsadNeural"
+    : canonicalVoiceId || resolved.voiceId || DEFAULT_CANONICAL_VOICE_ID;
+  const targetLang = resolved.googleLang || "hi";
 
   // 1. Local Python Engine Gateway (if online with edge-tts or custom voice clone via tunnel)
   const engineUrl = env.ENGINE_URL || env.ENGINE_API_URL;

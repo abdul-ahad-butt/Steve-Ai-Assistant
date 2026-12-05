@@ -13,7 +13,7 @@ import { AttachmentItem, ChatMessage, SteveChatOptions } from "./types";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt } from "./skillsRegistry";
 import { loadEnabledD1Skills, runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
 
-export const MAX_AUTONOMOUS_HOPS = 6;
+export const MAX_AUTONOMOUS_HOPS = 8;
 
 const OBSERVATION_TOOLS = new Set([
   "gmail_search_emails",
@@ -26,6 +26,15 @@ const OBSERVATION_TOOLS = new Set([
   "memory_store_and_recall",
   "self_evolve_skill",
   "synthesize_and_run_tool",
+  "device_scan_and_inspect",
+  "detect_plugged_devices",
+  "software_diagnose_and_repair",
+  "diagnose_and_fix_software",
+  "linux_wsl_and_shell_runner",
+  "run_linux_or_shell_tool",
+  "run_terminal_command",
+  "device_install_and_push_app",
+  "deploy_or_install_to_device",
 ]);
 
 function stripInternalTags(raw: string): string {
@@ -593,6 +602,14 @@ export async function orchestrateChat(
 
   const isComplex = isComplexTask(latestUserMsg);
 
+  const makeFollowup = (brainId: "brain1" | "brain2") => async (msgs: ChatMessage[]) => {
+    const res =
+      brainId === "brain1"
+        ? await queryBrain1(topology.brain1.url, msgs, options, effectiveSystemPrompt, undefined, env)
+        : await queryBrain2(topology.brain2.url, msgs, options, effectiveSystemPrompt, undefined, env);
+    return res.text;
+  };
+
   const finalize = async (
     initialText: string,
     model: string,
@@ -666,7 +683,8 @@ export async function orchestrateChat(
           primaryRes.text,
           `🧠 Dual-Brain (Fast Path: ${primaryRes.model})`,
           `dual-fast:${primaryBrainId}`,
-          [primaryRes.model]
+          [primaryRes.model],
+          makeFollowup(primaryBrainId)
         );
       } catch (primaryErr: any) {
         console.warn(`[ORCHESTRATOR] Primary brain (${primaryBrainId}) failed, failing over to ${fallbackBrainId}:`, primaryErr?.message);
@@ -678,7 +696,8 @@ export async function orchestrateChat(
           fallbackRes.text,
           `🧠 Dual-Brain (Failover: ${fallbackRes.model})`,
           `dual-failover:${fallbackBrainId}`,
-          [fallbackRes.model]
+          [fallbackRes.model],
+          makeFollowup(fallbackBrainId)
         );
       }
     }
@@ -698,27 +717,31 @@ export async function orchestrateChat(
         const b2 = b2Result.value;
         const b1HasTools = b1.text.includes("<tool_call") || b1.text.includes("filepath:");
         const b2HasTools = b2.text.includes("<tool_call") || b2.text.includes("filepath:");
-        const combinedText = (b1HasTools && !b2HasTools) || (!b2HasTools && b1.text.length >= b2.text.length) ? b1.text : b2.text;
+        const useB2 = !((b1HasTools && !b2HasTools) || (!b2HasTools && b1.text.length >= b2.text.length));
+        const combinedText = useB2 ? b2.text : b1.text;
 
         return await finalize(
           combinedText,
           "🧠 Dual-Brain: Qwythos-9B + Gemma-12B (Parallel Consensus)",
           "dual-consensus:qwythos9b+gemma4",
-          ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"]
+          ["Qwythos-9B-Claude-Mythos-5-1M", "Gemma-4-12b-it"],
+          makeFollowup(useB2 ? "brain2" : "brain1")
         );
       } else if (b1Ok) {
         return await finalize(
           b1Result.value.text,
           "🧠 Brain 1: Qwythos-9B-Mythos",
           "colab:qwythos-9b-claude-mythos",
-          ["Qwythos-9B-Claude-Mythos-5-1M"]
+          ["Qwythos-9B-Claude-Mythos-5-1M"],
+          makeFollowup("brain1")
         );
       } else if (b2Ok) {
         return await finalize(
           b2Result.value.text,
           "🧠 Brain 2: Gemma-12B",
           "local:gemma-4-12b",
-          ["Gemma-4-12b-it"]
+          ["Gemma-4-12b-it"],
+          makeFollowup("brain2")
         );
       }
     } catch (dualErr: any) {
@@ -735,7 +758,7 @@ export async function orchestrateChat(
         "🧠 Brain 1: Qwythos-9B-Mythos (Single-Brain Mode)",
         "colab:qwythos-9b-claude-mythos",
         ["Qwythos-9B-Claude-Mythos-5-1M"],
-        async (msgs) => (await queryBrain1(topology.brain1.url, msgs, options, effectiveSystemPrompt, undefined, env)).text
+        makeFollowup("brain1")
       );
     } catch (err: any) {
       console.warn("[ORCHESTRATOR] Single-brain Brain 1 failed:", err?.message);
@@ -751,7 +774,7 @@ export async function orchestrateChat(
         "🧠 Brain 2: Gemma-12B (Single-Brain Mode)",
         "local:gemma-4-12b",
         ["Gemma-4-12b-it"],
-        async (msgs) => (await queryBrain2(topology.brain2.url, msgs, options, effectiveSystemPrompt, undefined, env)).text
+        makeFollowup("brain2")
       );
     } catch (err: any) {
       console.warn("[ORCHESTRATOR] Single-brain Brain 2 failed:", err?.message);
@@ -1080,6 +1103,19 @@ export async function orchestrateChatStream(
                     })}\n\n`
                   )
                 );
+
+                if (exec.tool === "set_conversation_language" && exec.status === "success" && exec.output?.language) {
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: "language_changed",
+                        language: exec.output.language,
+                        label: exec.output.label,
+                        persisted: Boolean(exec.output.persisted),
+                      })}\n\n`
+                    )
+                  );
+                }
               }
             } catch (toolErr) {
               console.warn("[ORCHESTRATOR-STREAM] Post-stream tool execution notice:", toolErr);
@@ -1092,11 +1128,25 @@ export async function orchestrateChatStream(
               break;
             }
 
+            const lastTools = hopExecs.map((e) => e.tool).join(", ");
+            const hopActionLabel =
+              lastTools.includes("device_scan") || lastTools.includes("plugged_devices")
+                ? "Inspecting plugged devices & hardware bridge"
+                : lastTools.includes("diagnose")
+                ? "Diagnosing & repairing software environment"
+                : lastTools.includes("install") || lastTools.includes("deploy_or_install")
+                ? "Deploying package onto target device"
+                : lastTools.includes("wsl") || lastTools.includes("linux") || lastTools.includes("terminal")
+                ? "Evaluating Linux/WSL & terminal output"
+                : lastTools.includes("browser_")
+                ? "Inspecting Chrome DOM, network & visual state"
+                : `Processing ${hopExecs.length} tool observation(s)`;
+
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({
                   type: "thought",
-                  content: `Hop ${hop + 1}/${MAX_AUTONOMOUS_HOPS}: Processing ${hopExecs.length} tool observation(s) via ${activeId}...`,
+                  content: `Hop ${hop + 1}/${MAX_AUTONOMOUS_HOPS}: ${hopActionLabel} via ${activeId}...`,
                 })}\n\n`
               )
             );

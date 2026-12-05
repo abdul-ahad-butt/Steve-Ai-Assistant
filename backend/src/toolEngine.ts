@@ -6,6 +6,7 @@
 import { runSecurityHeaderAudit, runStaticVulnScan } from "./tools";
 import { resolveDynamicBrainUrls, markBrainOffline } from "./brainOrchestrator";
 import { decryptJsonPayload, encryptJsonPayload } from "./cryptoVault";
+import { getLanguageDisplayLabel, normalizeLanguageCode } from "./languageEngine";
 import type { SteveSkill } from "./skillsRegistry";
 import {
   gmailCreateDraft,
@@ -15,34 +16,35 @@ import {
   gmailSendEmail,
 } from "./gmailEngine";
 
-async function callBrain2BrowserEndpoint(
+async function callBrain2LocalEndpoint(
   env: any,
   path: string,
   payload?: Record<string, any>,
-  method: "GET" | "POST" = "POST"
-): Promise<{ ok: boolean; offline?: boolean; data?: any; error?: string }> {
+  method: "GET" | "POST" = "POST",
+  timeoutMs = 45000
+): Promise<{ ok: boolean; offline?: boolean; status?: number; data?: any; error?: string }> {
   const { engineUrl } = await resolveDynamicBrainUrls(env);
   const cleanEngine = (engineUrl || "").replace(/\/+$/, "");
   if (!cleanEngine || cleanEngine.includes("127.0.0.1") || cleanEngine.includes("localhost")) {
-    return { ok: false, offline: true, error: "Brain 2 local tunnel URL is not registered." };
+    return { ok: false, offline: true, error: "Brain 2 local tunnel URL is not registered. Start engine/wake_gemma_brain2.py on your laptop." };
   }
 
   const ctrl = new AbortController();
-  const tid = setTimeout(() => ctrl.abort(), 30000);
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${cleanEngine}${path}`, {
       method,
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Browser/5.0" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Bridge/5.5" },
       body: method === "POST" ? JSON.stringify(payload || {}) : undefined,
       signal: ctrl.signal,
     });
     clearTimeout(tid);
     if (res.status === 530 || res.status === 502 || res.status === 503) {
       markBrainOffline("brain2", true, env);
-      return { ok: false, offline: true, error: `Brain 2 tunnel offline (HTTP ${res.status})` };
+      return { ok: false, offline: true, status: res.status, error: `Brain 2 tunnel offline (HTTP ${res.status})` };
     }
     const data: any = await res.json().catch(() => ({}));
-    return { ok: res.ok && data?.success !== false, data, error: data?.error };
+    return { ok: res.ok && data?.success !== false, status: res.status, data, error: data?.error };
   } catch (err: any) {
     clearTimeout(tid);
     markBrainOffline("brain2", true, env);
@@ -214,6 +216,7 @@ export async function executeToolCall(
           .replace(/^-+|-+$/g, "")
           .slice(0, 48) || `steve-app-${Date.now()}`;
         const sessionId = String(args.sessionId || "").trim();
+        const archetype = String(args.archetype || "web").trim();
         const description = args.description || "Generated interactive application ready for live preview.";
         const rawFiles: Array<{ path: string; content: string }> = Array.isArray(args.files) ? args.files : [];
 
@@ -239,6 +242,7 @@ export async function executeToolCall(
             {
               name: rawFolder,
               version: "1.0.0",
+              steveArchetype: archetype,
               description,
               scripts: { start: "npx serve ." },
             },
@@ -901,81 +905,76 @@ export async function executeToolCall(
       }
 
       // ═══════════════════════════════════════════════════════════════════════
-      // 9. run_terminal_command — bridges to local engine /api/local/exec-shell
+      // 9. run_terminal_command & linux_wsl_and_shell_runner
       // ═══════════════════════════════════════════════════════════════════════
+      case "linux_wsl_and_shell_runner":
+      case "run_linux_or_shell_tool":
       case "run_terminal_command": {
         const command = String(args.command || "").trim();
-        if (!command) throw new Error("run_terminal_command requires a 'command' argument.");
+        if (!command) throw new Error(`${toolName} requires a 'command' argument.`);
 
         const projectName = args.projectName ? String(args.projectName).trim() : undefined;
-        const confirmed = args.confirmed === true || args.confirmed === "true";
+        const confirmed = args.confirmed === true || args.confirmed === "true" || toolName === "linux_wsl_and_shell_runner";
+        const requestedShell = String(args.shell || args.environment || "auto").toLowerCase();
+        const isLinuxCli =
+          requestedShell === "linux_wsl" ||
+          requestedShell === "wsl" ||
+          requestedShell === "linux" ||
+          /^\s*(nmap|ffuf|nuclei|nikto|sqlmap|gobuster|dig|whois|openssl|curl|grep|awk|sed|bash|python3|ls|cat|find|chmod)\b/i.test(
+            command
+          );
 
-        // Route to live local engine tunnel resolved from D1/KV/env
-        const { engineUrl } = await resolveDynamicBrainUrls(env);
-        const engineBase = engineUrl.replace(/\/+$/, "");
+        const endpoint = isLinuxCli && requestedShell !== "powershell" ? "/api/local/wsl-exec" : "/api/local/exec-shell";
+        const bridge = await callBrain2LocalEndpoint(
+          env,
+          endpoint,
+          endpoint === "/api/local/wsl-exec"
+            ? { command, distro: args.distro, project_name: projectName }
+            : { command, project_name: projectName, confirmed, shell: requestedShell },
+          "POST",
+          60000
+        );
 
-        if (!engineBase || engineBase.includes("127.0.0.1") || engineBase.includes("localhost")) {
-          return {
-            callId, tool: toolName, args, status: "error",
-            output: { offline: true, error: "Brain 2 local tunnel URL is not registered. Start engine/wake_gemma_brain2.py on your PC." },
-            formattedSummary: `⚠️ Terminal: Brain 2 tunnel not registered yet. Start your laptop engine to execute CLI commands.`,
-            latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
-          };
-        }
-
-        try {
-          const ctrl = new AbortController();
-          const tid = setTimeout(() => ctrl.abort(), 30000);
-          const resp = await fetch(`${engineBase}/api/local/exec-shell`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Tool/4.0" },
-            body: JSON.stringify({ command, project_name: projectName, confirmed }),
-            signal: ctrl.signal,
-          });
-          clearTimeout(tid);
-
-          if (resp.status === 530 || resp.status === 502 || resp.status === 503) {
-            markBrainOffline("brain2", true, env);
-            return {
-              callId, tool: toolName, args, status: "error",
-              output: { offline: true, error: "Brain 2 tunnel is offline or refreshing—restarting heartbeat..." },
-              formattedSummary: `⚠️ Terminal: Brain 2 tunnel (${engineBase}) is offline or refreshing (HTTP ${resp.status}). Marked stale.`,
-              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
-            };
-          }
-
-          if (resp.status === 400 && !confirmed) {
-            return {
-              callId, tool: toolName, args, status: "error",
-              output: { error: "Explicit user confirmation is required. Set confirmed: true in the tool args after the user approves." },
-              formattedSummary: `⚠️ Terminal: command requires user confirmation before execution.`,
-              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
-            };
-          }
-
-          const result = await resp.json() as any;
+        if (!bridge.ok && bridge.offline) {
           return {
             callId,
             tool: toolName,
             args,
-            status: result.success !== false ? "success" : "error",
-            output: result,
-            formattedSummary: `💻 Terminal: \`${command}\` → Exit ${result.exit_code ?? "?"} (${result.duration_ms ?? 0}ms)\n${(result.stdout || "").slice(0, 300)}`,
+            status: "error",
+            output: { offline: true, error: bridge.error },
+            formattedSummary: `⚠️ ${endpoint === "/api/local/wsl-exec" ? "Linux/WSL" : "Terminal"}: ${bridge.error}`,
             latencyMs: Date.now() - startTime,
             executedAt: new Date().toISOString(),
             brainUsed,
           };
-        } catch (connErr: any) {
-          if (connErr?.name === "AbortError" || connErr?.message?.includes("fetch")) {
-            return {
-              callId, tool: toolName, args, status: "error",
-              output: { error: "Local engine tunnel is offline. Brain 2 local engine must be running to execute terminal commands." },
-              formattedSummary: `⚠️ Terminal: Local engine offline — start the engine with \`run_engine.bat\` to enable CLI tool execution.`,
-              latencyMs: Date.now() - startTime, executedAt: new Date().toISOString(), brainUsed,
-            };
-          }
-          throw connErr;
         }
+
+        if (bridge.status === 400 && !confirmed) {
+          return {
+            callId,
+            tool: toolName,
+            args,
+            status: "error",
+            output: { error: "Explicit user confirmation is required. Set confirmed: true after user approval." },
+            formattedSummary: `⚠️ Terminal: command requires confirmation before execution.`,
+            latencyMs: Date.now() - startTime,
+            executedAt: new Date().toISOString(),
+            brainUsed,
+          };
+        }
+
+        const result = bridge.data || {};
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: result.success !== false ? "success" : "error",
+          output: result,
+          formattedSummary: `💻 ${result.environment || "Shell"}: \`${command}\` → Exit ${result.exitCode ?? result.exit_code ?? "?"} (${result.durationMs ?? result.duration_ms ?? 0}ms)\n${String(result.stdout || result.stderr || "").slice(0, 350)}`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
       }
 
       // ═══════════════════════════════════════════════════════════════════════
@@ -1067,7 +1066,7 @@ export async function executeToolCall(
       case "browser_open_and_inspect": {
         const url = String(args.url || args.targetUrl || "").trim();
         if (!url) throw new Error("browser_open_and_inspect requires a 'url' argument.");
-        const nav = await callBrain2BrowserEndpoint(env, "/api/local/browser/navigate", {
+        const nav = await callBrain2LocalEndpoint(env, "/api/local/browser/navigate", {
           url,
           wait_until: args.waitUntil || "domcontentloaded",
           viewport: args.viewport,
@@ -1091,7 +1090,7 @@ export async function executeToolCall(
       case "browser_interact_and_run_online_tool": {
         let latestData: any = null;
         if (args.url) {
-          const nav = await callBrain2BrowserEndpoint(env, "/api/local/browser/navigate", {
+          const nav = await callBrain2LocalEndpoint(env, "/api/local/browser/navigate", {
             url: String(args.url).trim(),
             wait_until: args.waitUntil || "domcontentloaded",
           });
@@ -1111,7 +1110,7 @@ export async function executeToolCall(
           : [{ action: args.action || "extract", selector: args.selector, value: args.value, text: args.text, key: args.key }];
 
         for (const st of stepsList) {
-          const res = await callBrain2BrowserEndpoint(env, "/api/local/browser/act", {
+          const res = await callBrain2LocalEndpoint(env, "/api/local/browser/act", {
             action: st.action || "click",
             selector: st.selector,
             value: st.value,
@@ -1159,7 +1158,7 @@ export async function executeToolCall(
         if (!html) {
           throw new Error("browser_verify_built_app requires 'projectId' or 'html'.");
         }
-        const actRes = await callBrain2BrowserEndpoint(env, "/api/local/browser/act", {
+        const actRes = await callBrain2LocalEndpoint(env, "/api/local/browser/act", {
           action: "eval_html",
           html,
         });
@@ -1194,7 +1193,155 @@ export async function executeToolCall(
       }
 
       // ═══════════════════════════════════════════════════════════════════════
-      // 12. Custom registered user tool execution fallback (with decrypted headers)
+      // 12. Plugged Device Detection, App Deployment & Software Doctor (Brain 2)
+      // ═══════════════════════════════════════════════════════════════════════
+      case "detect_plugged_devices":
+      case "device_scan_and_inspect": {
+        const res = await callBrain2LocalEndpoint(env, "/api/local/devices/scan", {
+          includeDetails: args.includeDetails !== false,
+        });
+        if (!res.ok) {
+          return {
+            callId,
+            tool: toolName,
+            args,
+            status: "error",
+            output: { offline: true, error: res.error || "Brain 2 local hardware bridge is offline." },
+            formattedSummary: `⚠️ Hardware/device bridge offline: ${res.error || "Start Brain 2 on laptop to scan USB/ADB/WSL devices."}`,
+            latencyMs: Date.now() - startTime,
+            executedAt: new Date().toISOString(),
+            brainUsed,
+          };
+        }
+        const data = res.data || {};
+        const androidCount = Array.isArray(data.androidDevices) ? data.androidDevices.length : 0;
+        const usbCount = Array.isArray(data.usbDrives) ? data.usbDrives.length : 0;
+        const wslCount = Array.isArray(data.wslDistros) ? data.wslDistros.length : 0;
+        const pnpCount = Array.isArray(data.peripherals) ? data.peripherals.length : 0;
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output: data,
+          formattedSummary: `🔌 Scanned hardware: ${androidCount} Android (ADB) device(s), ${usbCount} USB drive(s), ${wslCount} WSL Linux distro(s), ${pnpCount} connected peripheral(s).`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "deploy_or_install_to_device":
+      case "device_install_and_push_app": {
+        const target = String(args.target || "android").toLowerCase();
+        let projectName = String(args.projectName || "").trim();
+        let files = args.files;
+        if (!files && args.projectId && db) {
+          const row: any = await db
+            .prepare(`SELECT name, files_json FROM saved_projects WHERE id = ? LIMIT 1`)
+            .bind(String(args.projectId))
+            .first();
+          if (row?.files_json) {
+            files = JSON.parse(row.files_json);
+            if (!projectName) projectName = String(row.name || "");
+          }
+        }
+        const res = await callBrain2LocalEndpoint(env, "/api/local/devices/install", {
+          target,
+          projectName: projectName || "steve-app",
+          files,
+          deviceSerial: args.deviceSerial,
+          driveLetter: args.driveLetter,
+          apkPath: args.apkPath,
+          launch: args.launch !== false,
+        });
+        const data = res.data || {};
+        const ok = res.ok && data.success !== false;
+        return {
+          callId,
+          tool: toolName,
+          args: { ...args, files: files ? `[${Object.keys(files).length} files]` : undefined },
+          status: ok ? "success" : "error",
+          output: res.ok ? data : { offline: true, error: res.error },
+          formattedSummary: ok
+            ? `📲 ${data.message || `Deployed "${projectName || "project"}" to ${target}`}`
+            : `⚠️ Device install failed: ${data.error || res.error || "Brain 2 device bridge offline"}`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "diagnose_and_fix_software":
+      case "software_diagnose_and_repair": {
+        const res = await callBrain2LocalEndpoint(env, "/api/local/devices/diagnose", {
+          targetIssue: String(args.targetIssue || args.issue || args.query || "").trim(),
+          scope: String(args.scope || "laptop").toLowerCase(),
+          projectName: args.projectName,
+          deviceSerial: args.deviceSerial,
+          autoFix: args.autoFix !== false,
+        });
+        const data = res.data || {};
+        if (!res.ok) {
+          return {
+            callId,
+            tool: toolName,
+            args,
+            status: "error",
+            output: { offline: true, error: res.error || "Brain 2 local diagnostics offline." },
+            formattedSummary: `⚠️ Software Doctor offline: ${res.error || "Connect Brain 2 on laptop to run diagnostics & repairs."}`,
+            latencyMs: Date.now() - startTime,
+            executedAt: new Date().toISOString(),
+            brainUsed,
+          };
+        }
+        const findingsCount = Array.isArray(data.findings) ? data.findings.length : 0;
+        const actionsCount = Array.isArray(data.actionsTaken) ? data.actionsTaken.length : 0;
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: data.success === false ? "error" : "success",
+          output: data,
+          formattedSummary: `🩺 Software Doctor (${args.scope || "laptop"}): ${findingsCount} finding(s), ${actionsCount} repair action(s) executed.`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "set_conversation_language": {
+        const requested = String(args.language || "auto").trim();
+        const normalized = normalizeLanguageCode(requested);
+        const label = getLanguageDisplayLabel(normalized);
+        const sessionId = String(args.sessionId || "").trim();
+        let persisted = false;
+        if (db && sessionId) {
+          try {
+            await db
+              .prepare(`UPDATE chat_sessions SET preferred_language = ?, updated_at = ? WHERE id = ?`)
+              .bind(normalized, Date.now(), sessionId)
+              .run();
+            persisted = true;
+          } catch (err) {
+            console.warn("[TOOL] Failed updating preferred_language:", err);
+          }
+        }
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output: { success: true, language: normalized, label, persisted, sessionId },
+          formattedSummary: `🌐 Language preference switched to ${label}${persisted ? " (saved for this chat)" : ""}.`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // 13. Custom registered user tool execution fallback (with decrypted headers)
       // ═══════════════════════════════════════════════════════════════════════
       default: {
         // Query custom tools in D1
@@ -1407,7 +1554,7 @@ export async function runAutonomousToolLoop(
     dedupe.add(sig);
 
     const enrichedCall =
-      call.tool === "send_to_app_builder" && sessionId && !call.args?.sessionId
+      (call.tool === "send_to_app_builder" || call.tool === "set_conversation_language") && sessionId && !call.args?.sessionId
         ? { ...call, args: { ...call.args, sessionId } }
         : call;
     const execResult = await executeToolCall(enrichedCall, env, db, brainUsed);

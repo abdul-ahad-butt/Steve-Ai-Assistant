@@ -984,14 +984,58 @@ button.ghost { background: var(--panel); color: var(--text); border: 1px solid v
     }
 
 
+def _enhance_bundle_archetype(bundle: Dict[str, Any], query: str) -> Dict[str, Any]:
+    """Enriches generated bundles with archetype files (Mobile PWA/Capacitor, Desktop CLI, Authorized AppSec)."""
+    q_lower = query.lower()
+    slug = bundle.get("projectName", "steve-app")
+    files: Dict[str, str] = dict(bundle.get("files") or {})
+
+    if any(k in q_lower for k in ("bug", "vulnerability", "vuln", "link scanner", "security scanner", "bug scanner", "url scanner", "appsec", "pentest", "header audit")):
+        bundle["archetype"] = "security"
+    elif any(k in q_lower for k in ("android", "apk", "mobile app", "capacitor", "pwa", "phone app")):
+        bundle["archetype"] = "mobile"
+        files.setdefault("manifest.json", json.dumps({
+            "name": slug,
+            "short_name": slug[:16],
+            "start_url": "./index.html",
+            "display": "standalone",
+            "background_color": "#060913",
+            "theme_color": "#06b6d4",
+        }, indent=2))
+        files.setdefault("sw.js", (
+            "const CACHE = 'steve-pwa-v1';\n"
+            "self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './style.css', './app.js']))));\n"
+            "self.addEventListener('fetch', (e) => e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request))));\n"
+        ))
+        files.setdefault("capacitor.config.json", json.dumps({
+            "appId": f"dev.steve.{re.sub(r'[^a-z0-9]', '', slug[:20]) or 'app'}",
+            "appName": slug,
+            "webDir": ".",
+            "bundledWebRuntime": False,
+        }, indent=2))
+    elif any(k in q_lower for k in ("desktop", "cli tool", "powershell", "python utility", "local utility")):
+        bundle["archetype"] = "desktop"
+        files.setdefault("run.ps1", (
+            "Write-Host 'Launching local desktop workspace...' -ForegroundColor Cyan\n"
+            "if (Get-Command python -ErrorAction SilentlyContinue) { python -m http.server 4173 } else { npx --yes serve . }\n"
+        ))
+    else:
+        bundle.setdefault("archetype", "web")
+
+    bundle["files"] = files
+    return bundle
+
+
 def build_project_bundle(query: str) -> Dict[str, Any]:
     """Selects or dynamically constructs the requested full multi-file project."""
     q_lower = query.lower()
     if any(k in q_lower for k in ("chat app", "real-time chat", "realtime chat", "messaging app")):
-        return _build_realtime_chat_bundle()
-    if any(k in q_lower for k in ("bug", "vulnerability", "vuln", "link scanner", "security scanner", "bug scanner", "url scanner")):
-        return _build_link_security_scanner_bundle()
-    return _build_generic_dynamic_bundle(query)
+        bundle = _build_realtime_chat_bundle()
+    elif any(k in q_lower for k in ("bug", "vulnerability", "vuln", "link scanner", "security scanner", "bug scanner", "url scanner")):
+        bundle = _build_link_security_scanner_bundle()
+    else:
+        bundle = _build_generic_dynamic_bundle(query)
+    return _enhance_bundle_archetype(bundle, query)
 
 
 def format_filepath_blocks(bundle: Dict[str, Any], include_tool_call: bool = False) -> str:
@@ -1004,6 +1048,7 @@ def format_filepath_blocks(bundle: Dict[str, Any], include_tool_call: bool = Fal
                 "projectName": bundle["projectName"],
                 "description": bundle["description"],
                 "stack": bundle.get("stack", "vanilla"),
+                "archetype": bundle.get("archetype", "web"),
                 "files": files,
             },
         }

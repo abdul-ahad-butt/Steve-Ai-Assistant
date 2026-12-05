@@ -339,4 +339,78 @@ registry.register(
 )
 
 
+# Phase 7: Hardware Devices, Software Doctor & WSL Linux Tools
+async def _scan_plugged_devices(**kwargs) -> Dict[str, Any]:
+    from device_agent import scan_connected_devices
+    return await scan_connected_devices()
+
+
+async def _diagnose_and_repair_software(
+    target_issue: str = "",
+    scope: str = "laptop",
+    project_name: Optional[str] = None,
+    auto_fix: bool = True,
+    device_serial: Optional[str] = None,
+    **kwargs,
+) -> Dict[str, Any]:
+    from device_agent import diagnose_and_repair_software
+    return await diagnose_and_repair_software(
+        target_issue=target_issue,
+        scope=scope,
+        project_name=project_name,
+        auto_fix=auto_fix,
+        device_serial=device_serial,
+    )
+
+
+async def _exec_linux_wsl(
+    command: str,
+    distro: Optional[str] = None,
+    project_name: Optional[str] = None,
+    **kwargs,
+) -> Dict[str, Any]:
+    from device_agent import exec_linux_wsl
+    return await exec_linux_wsl(command=command, distro=distro, project_name=project_name)
+
+
+registry.register(
+    name="scan_plugged_devices",
+    description="Scans plugged Android phones (ADB), USB removable drives, PnP peripherals, and WSL Linux distros.",
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    handler=_scan_plugged_devices,
+)
+
+registry.register(
+    name="diagnose_and_repair_software",
+    description="Diagnoses and repairs broken laptop software, project dependencies, port locks, or Android ADB logcat crashes.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "target_issue": {"type": "string", "description": "Symptom or error description"},
+            "scope": {"type": "string", "description": "laptop | android | project"},
+            "project_name": {"type": "string", "description": "Optional workspace project folder"},
+            "auto_fix": {"type": "boolean", "description": "Whether to apply safe automatic fixes"},
+        },
+        "additionalProperties": False,
+    },
+    handler=_diagnose_and_repair_software,
+)
+
+registry.register(
+    name="exec_linux_wsl",
+    description="Executes Linux bash commands via WSL (or Git Bash fallback) on the local host.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Linux shell command"},
+            "distro": {"type": "string", "description": "Optional WSL distro name"},
+            "project_name": {"type": "string", "description": "Optional project folder"},
+        },
+        "required": ["command"],
+        "additionalProperties": False,
+    },
+    handler=_exec_linux_wsl,
+)
+
+
 

@@ -67,7 +67,8 @@ export type StreamEvent =
   | { type: "complete"; success?: boolean; projectId?: string; projectName?: string; files?: Record<string, string>; routing?: string; latencyMs?: number }
   | { type: "critique"; score: number; feedback: string; rubric: Record<string, number> }
   | { type: "token"; content: string }
-  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; brainProvider?: string }
+  | { type: "recalled_context"; lessons?: any[]; memories?: any[]; domains?: string[]; turnLanguage?: TurnLanguageInfo; sessionPreferredLanguage?: string; brainProvider?: string }
+  | { type: "language_changed"; language: string; label?: string; persisted?: boolean }
   | { type: "done"; status?: string; classification?: string }
   | { type: "error"; message: string; offline?: boolean };
 
@@ -571,8 +572,19 @@ export const api = {
   async transcribeVoice(
     audioBase64: string,
     mimeType = "audio/webm",
-    language = "auto"
-  ): Promise<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean; toolExecutions?: ToolExecutionItem[] }> {
+    language = "auto",
+    sessionId?: string
+  ): Promise<{
+    transcript: string;
+    detectedLanguage?: string;
+    sessionPreferredLanguage?: string;
+    languageChanged?: boolean;
+    reply: string;
+    spokenReply?: string;
+    emotion?: SteveEmotion;
+    skipped?: boolean;
+    toolExecutions?: ToolExecutionItem[];
+  }> {
     try {
       const keys = getActiveApiKeys();
       const geminiKey = keys.gemini;
@@ -586,13 +598,14 @@ export const api = {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      return await this.request<{ transcript: string; reply: string; spokenReply?: string; emotion?: SteveEmotion; skipped?: boolean; toolExecutions?: ToolExecutionItem[] }>("/api/voice/transcribe", {
+      return await this.request("/api/voice/transcribe", {
         method: "POST",
         headers,
         body: JSON.stringify({
           audioBase64,
           mimeType,
           language,
+          sessionId,
           geminiKey,
         }),
       });
@@ -1724,6 +1737,63 @@ export const api = {
   async deleteVaultNote(id: string): Promise<{ success: boolean }> {
     return this.request(`/api/vault/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
+
+  async updateSessionLanguage(
+    sessionId: string,
+    preferredLanguage: string
+  ): Promise<{ success: boolean; sessionId: string; preferred_language: string; label: string }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/language`, {
+      method: "PATCH",
+      body: JSON.stringify({ preferred_language: preferredLanguage }),
+    });
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 9. PLUGGED DEVICE BRIDGE, SOFTWARE DOCTOR & LINUX/WSL RUNNER
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  async scanDevices(): Promise<DeviceScanResponse> {
+    return this.request<DeviceScanResponse>("/api/devices/scan", { method: "GET" });
+  },
+
+  async installToDevice(params: {
+    target: "android" | "usb" | "laptop";
+    projectId?: string;
+    projectName?: string;
+    files?: Record<string, string>;
+    deviceSerial?: string;
+    driveLetter?: string;
+    launch?: boolean;
+  }): Promise<DeviceInstallResponse> {
+    return this.request<DeviceInstallResponse>("/api/devices/install", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async diagnoseSoftware(params: {
+    targetIssue?: string;
+    scope?: "laptop" | "android" | "project";
+    projectName?: string;
+    autoFix?: boolean;
+    deviceSerial?: string;
+  }): Promise<SoftwareDiagnoseResponse> {
+    return this.request<SoftwareDiagnoseResponse>("/api/devices/diagnose", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async execWsl(params: {
+    command: string;
+    distro?: string;
+    projectName?: string;
+  }): Promise<WslExecResponse> {
+    return this.request<WslExecResponse>("/api/devices/wsl-exec", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
 };
 
 export interface GoogleSlotPublicStatus {
@@ -1848,10 +1918,104 @@ export interface ChatSessionItem {
   id: string;
   title: string;
   active_project_id?: string;
+  preferred_language?: string;
   message_count?: number;
   last_message?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AndroidDeviceInfo {
+  serial: string;
+  state: string;
+  model?: string;
+  androidVersion?: string;
+  batteryPercent?: number | null;
+  usbDebuggingReady?: boolean;
+  warning?: string;
+}
+
+export interface UsbDriveInfo {
+  letter: string;
+  label?: string;
+  freeBytes?: number;
+  totalBytes?: number;
+  freeGB?: number;
+  totalGB?: number;
+}
+
+export interface WslDistroInfo {
+  name: string;
+  state?: string;
+  version?: string;
+  isDefault?: boolean;
+}
+
+export interface DeviceScanResponse {
+  success?: boolean;
+  scannedAt?: string;
+  latencyMs?: number;
+  adbAvailable?: boolean;
+  adbPath?: string | null;
+  adbError?: string | null;
+  androidDevices?: AndroidDeviceInfo[];
+  usbDrives?: UsbDriveInfo[];
+  peripherals?: Array<{ name?: string; status?: string; pnpClass?: string; deviceId?: string }>;
+  wslDistros?: WslDistroInfo[];
+  host?: {
+    os?: string;
+    arch?: string;
+    hostname?: string;
+    platform?: string;
+    release?: string;
+    python?: string;
+    nodeVersion?: string | null;
+    freeDiskGB?: number | null;
+    totalDiskGB?: number | null;
+    workspaceDiskFreeGB?: number | null;
+    workspaceDiskTotalGB?: number | null;
+    runtimes?: Record<string, boolean>;
+  };
+  offline?: boolean;
+  error?: string;
+}
+
+export interface DeviceInstallResponse {
+  success?: boolean;
+  mode?: string;
+  target?: string;
+  serial?: string;
+  model?: string;
+  remotePath?: string;
+  projectPath?: string;
+  writtenCount?: number;
+  message?: string;
+  offline?: boolean;
+  error?: string;
+}
+
+export interface SoftwareDiagnoseResponse {
+  success?: boolean;
+  scope?: string;
+  findings?: Array<{ severity?: string; component?: string; issue?: string; message?: string; suggestion?: string }>;
+  actionsTaken?: Array<string | { action?: string; ok?: boolean; detail?: string }>;
+  postChecks?: Array<string | { check?: string; ok?: boolean; detail?: string }>;
+  host?: Record<string, any>;
+  androidDevicesCount?: number;
+  usbDrivesCount?: number;
+  offline?: boolean;
+  error?: string;
+}
+
+export interface WslExecResponse {
+  success?: boolean;
+  environment?: string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  durationMs?: number;
+  offline?: boolean;
+  error?: string;
 }
 
 export interface SavedProjectItem {

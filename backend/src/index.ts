@@ -18,7 +18,6 @@ import {
   autoExtractUserMemory,
   buildSteveSystemPrompt,
   generateSteveFastReply,
-  detectTurnLanguage,
   pingBrainHealth,
   KnowledgeItem,
   MemoryItemResult,
@@ -56,6 +55,13 @@ import {
   GOOGLE_APPS_SCRIPT_VAULT_TEMPLATE,
   DriveSyncResult,
 } from "./drive_vault";
+import {
+  buildLanguageDirective,
+  detectTurnLanguage,
+  getLanguageDisplayLabel,
+  normalizeLanguageCode,
+  parseExplicitLanguageSwitch,
+} from "./languageEngine";
 import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
 import { executeToolCall, ToolExecutionResult, SteveCustomTool, extractFilesFromMarkdown, extractFilesFromResponse } from "./toolEngine";
 import {
@@ -719,6 +725,7 @@ export async function ensureDatabaseSchema(db: any) {
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
           active_project_id TEXT DEFAULT '',
+          preferred_language TEXT DEFAULT 'auto',
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
@@ -816,6 +823,7 @@ export async function ensureDatabaseSchema(db: any) {
 
     // Migration columns for autonomous skills, tool execution history & encrypted vault
     await db.prepare("ALTER TABLE steve_skills ADD COLUMN source TEXT DEFAULT 'custom'").run().catch(() => {});
+    await db.prepare("ALTER TABLE chat_sessions ADD COLUMN preferred_language TEXT DEFAULT 'auto'").run().catch(() => {});
     await db.prepare("ALTER TABLE chat_messages ADD COLUMN tool_executions_json TEXT DEFAULT '[]'").run().catch(() => {});
     await db.prepare("ALTER TABLE notes ADD COLUMN is_encrypted INTEGER DEFAULT 0").run().catch(() => {});
     await ensureGoogleOAuthTable(db).catch(() => {});
@@ -995,6 +1003,31 @@ app.post("/api/sessions", optionalAuth, async (c) => {
     return c.json({ success: true, session: { id, title, activeProjectId } });
   } catch (err: any) {
     return c.json({ error: "Failed to save session", details: err.message }, 500);
+  }
+});
+
+// PATCH /api/sessions/:id/language - Lock or reset persistent session language preference
+app.patch("/api/sessions/:id/language", requireAuth, async (c) => {
+  const sessionId = c.req.param("id");
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const normalized = normalizeLanguageCode(body.preferred_language || body.language || "auto");
+    await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, preferred_language, updated_at) VALUES (?, 'Active Chat', ?, CURRENT_TIMESTAMP)")
+      .bind(sessionId, normalized).run();
+    await db.prepare("UPDATE chat_sessions SET preferred_language = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .bind(normalized, sessionId).run();
+    return c.json({
+      success: true,
+      sessionId,
+      preferred_language: normalized,
+      label: getLanguageDisplayLabel(normalized),
+    });
+  } catch (err: any) {
+    return c.json({ error: "Failed to update session language", details: err.message }, 500);
   }
 });
 
@@ -2194,6 +2227,68 @@ app.post("/api/local/exec-shell", requireAuth, async (c) => {
   return c.json(data, 200);
 });
 
+// Plugged Device Manager, ADB Android Installer, Software Doctor & WSL Linux Routes (/api/devices/*)
+app.get("/api/devices/scan", requireAuth, async (c) => {
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/scan", undefined, "GET");
+  return c.json(data, 200);
+});
+app.post("/api/devices/scan", requireAuth, async (c) => {
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/scan", {}, "POST");
+  return c.json(data, 200);
+});
+
+app.post("/api/devices/install", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  let files = body.files;
+  let projectName = String(body.project_name || body.projectName || "steve-app").trim();
+  const projectId = String(body.projectId || "").trim();
+
+  if (db && projectId && (!files || Object.keys(files).length === 0)) {
+    const proj: any = await db.prepare("SELECT name, files_json FROM saved_projects WHERE id = ? OR slug = ? LIMIT 1")
+      .bind(projectId, projectId).first().catch(() => null);
+    if (proj) {
+      projectName = proj.name || projectName;
+      if (proj.files_json) {
+        try { files = JSON.parse(proj.files_json); } catch {}
+      }
+    }
+  }
+
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/install", {
+    target: body.target || "laptop",
+    project_name: projectName,
+    files,
+    source_path: body.source_path || body.sourcePath,
+    device_serial: body.device_serial || body.deviceSerial,
+    drive_letter: body.drive_letter || body.driveLetter,
+    launch: body.launch !== false,
+  });
+  return c.json(data, 200);
+});
+
+app.post("/api/devices/diagnose", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/diagnose", {
+    target_issue: body.target_issue || body.targetIssue || "",
+    scope: body.scope || "laptop",
+    project_name: body.project_name || body.projectName,
+    auto_fix: body.auto_fix ?? body.autoFix ?? true,
+    device_serial: body.device_serial || body.deviceSerial,
+  });
+  return c.json(data, 200);
+});
+
+app.post("/api/devices/wsl-exec", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/wsl-exec", {
+    command: body.command || "",
+    distro: body.distro,
+    project_name: body.project_name || body.projectName,
+  });
+  return c.json(data, 200);
+});
+
 // POST /api/terminal/execute - Execute PowerShell commands via Brain 2 (Local PC Engine)
 app.post("/api/terminal/execute", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -2679,6 +2774,50 @@ app.get("/api/auth/me", requireAuth, (c) => {
  * Pure inference from active brains (Brain 1 & Brain 2) + active skills/tools.
  * Zero D1 memory/lesson recall or injection into live prompts.
  */
+async function resolveAndPersistSessionLanguage(
+  db: any,
+  sessionId: string,
+  userMessage: string,
+  uiLanguage = "auto"
+): Promise<{
+  effectiveLang: string;
+  switched: boolean;
+  label: string;
+}> {
+  let storedLang = "auto";
+  if (db && sessionId) {
+    try {
+      const row: any = await db
+        .prepare("SELECT preferred_language FROM chat_sessions WHERE id = ? LIMIT 1")
+        .bind(sessionId)
+        .first();
+      if (row?.preferred_language) {
+        storedLang = normalizeLanguageCode(String(row.preferred_language));
+      }
+    } catch {}
+  }
+
+  const explicitSwitch = parseExplicitLanguageSwitch(userMessage);
+  if (explicitSwitch) {
+    const nextLang = explicitSwitch.language;
+    if (db && sessionId) {
+      await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, preferred_language, updated_at) VALUES (?, 'Active Chat', ?, CURRENT_TIMESTAMP)")
+        .bind(sessionId, nextLang).run().catch(() => {});
+      await db.prepare("UPDATE chat_sessions SET preferred_language = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(nextLang, sessionId).run().catch(() => {});
+    }
+    return { effectiveLang: nextLang, switched: true, label: explicitSwitch.label };
+  }
+
+  const uiNorm = normalizeLanguageCode(uiLanguage);
+  const effectiveLang = uiNorm !== "auto" ? uiNorm : storedLang;
+  return {
+    effectiveLang,
+    switched: false,
+    label: getLanguageDisplayLabel(effectiveLang),
+  };
+}
+
 async function buildEnhancedSteveDirective(
   _db: any,
   _kv: any,
@@ -2801,7 +2940,12 @@ app.post("/api/chat", optionalAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
-    const requestedLang = body.language || body.selectedLang || "auto";
+    const uiLang = body.language || body.selectedLang || "auto";
+    const reqSessionId = body.sessionId ? String(body.sessionId).trim() : "";
+    await ensureDatabaseSchema(db);
+    const langResolution = await resolveAndPersistSessionLanguage(db, reqSessionId, latestMsg, uiLang);
+    const requestedLang = langResolution.effectiveLang;
+    const turnLangCheck = detectTurnLanguage(latestMsg, requestedLang);
     const {
       systemPrompt,
       recalledMemories,
@@ -2813,7 +2957,7 @@ app.post("/api/chat", optionalAuth, async (c) => {
       db,
       c.env.KV_MEMORY,
       latestMsg,
-      systemOverride,
+      systemOverride ? `${turnLangCheck.lockInstruction}\n\n${systemOverride}` : `${buildLanguageDirective(requestedLang)}\n\n${turnLangCheck.lockInstruction}`,
       requestedLang
     );
 
@@ -2905,6 +3049,8 @@ app.post("/api/chat", optionalAuth, async (c) => {
       reply: cleanReply,
       spokenReply,
       detectedLanguage: turnLangInfo.detectedLanguage,
+      sessionPreferredLanguage: requestedLang,
+      languageChanged: langResolution.switched,
       turnLanguage: turnLangInfo,
       emotion: finalEmotion,
       latencyMs: result.latencyMs,
@@ -3019,7 +3165,12 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       c.env.GROQ_API_KEY ||
       "";
     const latestMsg = messages[messages.length - 1]?.content || "";
-    const requestedLang = body.language || body.selectedLang || "auto";
+    const uiLang = body.language || body.selectedLang || "auto";
+    const sessionId = body.sessionId ? String(body.sessionId).trim() : "";
+    await ensureDatabaseSchema(db);
+    const langResolution = await resolveAndPersistSessionLanguage(db, sessionId, latestMsg, uiLang);
+    const requestedLang = langResolution.effectiveLang;
+    const turnLangCheck = detectTurnLanguage(latestMsg, requestedLang);
     const {
       systemPrompt,
       recalledLessons,
@@ -3029,7 +3180,7 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       db,
       c.env.KV_MEMORY,
       latestMsg,
-      systemOverride,
+      systemOverride ? `${turnLangCheck.lockInstruction}\n\n${systemOverride}` : `${buildLanguageDirective(requestedLang)}\n\n${turnLangCheck.lockInstruction}`,
       requestedLang
     );
 
@@ -3054,15 +3205,13 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
       DUAL_BRAIN_MODE: c.env.DUAL_BRAIN_MODE || "consensus",
     };
 
-    const sessionId = body.sessionId ? String(body.sessionId).trim() : "";
-
     // Persist the incoming user message immediately to D1 so page reloads never lose it
     if (db && sessionId && latestMsg.trim()) {
       try {
         await ensureDatabaseSchema(db);
         const cleanTitleText = latestMsg.replace(/\[Attachments?:[^\]]*\]/gi, "").replace(/\s+/g, " ").trim();
         const autoTitle = cleanTitleText.slice(0, 52) || "Active Chat";
-        await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)").bind(sessionId, autoTitle).run();
+        await db.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, preferred_language, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(sessionId, autoTitle, requestedLang).run();
         await db.prepare(`
           UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP
           WHERE id = ? AND (title = 'New Conversation' OR title = 'New Chat Session' OR title = 'Active Chat' OR title = '')
@@ -3127,8 +3276,17 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
     const initialPayload = `data: ${JSON.stringify({
       type: "recalled_context",
       turnLanguage: turnLangInfo,
+      sessionPreferredLanguage: requestedLang,
       brainProvider,
     })}\n\n`;
+    const languageChangedPayload = langResolution.switched
+      ? `data: ${JSON.stringify({
+          type: "language_changed",
+          language: requestedLang,
+          label: langResolution.label,
+          persisted: Boolean(sessionId),
+        })}\n\n`
+      : "";
 
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
@@ -3137,6 +3295,9 @@ app.post("/api/chat/stream", optionalAuth, async (c) => {
     (async () => {
       try {
         await writer.write(encoder.encode(initialPayload));
+        if (languageChangedPayload) {
+          await writer.write(encoder.encode(languageChangedPayload));
+        }
         if (streamRes.body) {
           const reader = streamRes.body.getReader();
           while (true) {
@@ -3273,6 +3434,12 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
     }
 
     // 2. Query Steve's Active Brains (Brain 1: Qwythos-9B or Brain 2: Gemma-12B) with Tool Calling
+    const voiceSessionId = body.sessionId ? String(body.sessionId).trim() : "";
+    await ensureDatabaseSchema(db);
+    const voiceLangResolution = await resolveAndPersistSessionLanguage(db, voiceSessionId, transcript, requestedLang);
+    const effectiveVoiceLang = voiceLangResolution.effectiveLang;
+    const voiceTurnInfo = detectTurnLanguage(transcript, effectiveVoiceLang);
+
     const brainUrls = await resolveDynamicBrainUrls(c.env);
     const engineUrl = brainUrls.engineUrl || c.env.ENGINE_URL || c.env.ENGINE_API_URL || "http://127.0.0.1:8000";
 
@@ -3280,8 +3447,8 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
       db,
       c.env.KV_MEMORY,
       transcript,
-      undefined,
-      requestedLang
+      `${buildLanguageDirective(effectiveVoiceLang)}\n\n${voiceTurnInfo.lockInstruction}`,
+      effectiveVoiceLang
     );
 
     const effectiveEnv = {
@@ -3302,7 +3469,8 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
           systemOverride: systemPrompt,
           temperature: 0.7,
           maxTokens: 512,
-          language: requestedLang,
+          language: effectiveVoiceLang,
+          sessionId: voiceSessionId || undefined,
         },
         effectiveEnv
       );
@@ -3317,8 +3485,11 @@ app.post("/api/voice/transcribe", optionalAuth, async (c) => {
 
     return c.json({
       transcript,
+      detectedLanguage: voiceTurnInfo.detectedLanguage,
+      sessionPreferredLanguage: effectiveVoiceLang,
+      languageChanged: voiceLangResolution.switched,
       reply,
-      spokenReply: reply,
+      spokenReply: deriveSpokenReply(reply, effectiveVoiceLang),
       emotion: "happy",
       model,
       toolExecutions,

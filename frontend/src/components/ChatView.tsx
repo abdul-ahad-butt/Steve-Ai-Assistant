@@ -324,6 +324,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => window.removeEventListener("steve:toggle-history-drawer", handleToggle);
   }, []);
 
+  const updateVoiceLangRef = useRef<(lang: any) => void>(() => {});
+
   // Auto-restore previous chat session and project from Cloudflare D1 on page reload
   useEffect(() => {
     let cancelled = false;
@@ -362,6 +364,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             timestamp: new Date(m.created_at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           }));
           setMessages(formatted);
+        }
+        if (data?.session?.preferred_language) {
+          const pl = String(data.session.preferred_language).toLowerCase();
+          const mappedUi =
+            pl === "ur" ? "ur-PK" : pl === "roman_ur" ? "roman-urdu" : pl === "hi" ? "hi-IN" : pl === "en" ? "en-US" : pl;
+          updateVoiceLangRef.current(mappedUi as any);
         }
         if (data?.activeProject) {
           setActiveProject(data.activeProject);
@@ -419,6 +427,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setMessages(formatted);
       } else {
         setMessages([]);
+      }
+      if (data?.session?.preferred_language) {
+        const pl = String(data.session.preferred_language).toLowerCase();
+        const mappedUi =
+          pl === "ur" ? "ur-PK" : pl === "roman_ur" ? "roman-urdu" : pl === "hi" ? "hi-IN" : pl === "en" ? "en-US" : pl;
+        updateVoiceLang(mappedUi as any);
       }
       if (data?.activeProject) {
         setActiveProject(data.activeProject);
@@ -582,6 +596,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   );
 
+  useEffect(() => {
+    updateVoiceLangRef.current = updateVoiceLang;
+  }, [updateVoiceLang]);
+
   const {
     isActive: isCameraActive,
     videoRef,
@@ -741,7 +759,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
           escalationConfig,
           language: voiceLang || (typeof window !== "undefined" ? (localStorage.getItem("steve_voice_lang") || "auto") : "auto"),
           onEvent: (event) => {
-            if (event.type === "recalled_context" || event.type === "brain_status") {
+            if (event.type === "language_changed") {
+              const langCode = String((event as any).language || "auto").toLowerCase();
+              const uiMapped =
+                langCode === "ur"
+                  ? "ur-PK"
+                  : langCode === "roman_ur" || langCode === "code_switch"
+                  ? "roman-urdu"
+                  : langCode === "hi"
+                  ? "hi-IN"
+                  : langCode === "en"
+                  ? "en-US"
+                  : langCode === "roman_pa"
+                  ? "punjabi"
+                  : langCode === "es"
+                  ? "es-ES"
+                  : langCode === "fr"
+                  ? "fr-FR"
+                  : langCode === "ar"
+                  ? "ar-SA"
+                  : "auto";
+              updateVoiceLang(uiMapped as any);
+            } else if (event.type === "recalled_context" || event.type === "brain_status") {
               const prov = (event as any).brainProvider || (event as any).provider;
               if (prov) {
                 setMessages((prev) =>
@@ -1871,15 +1910,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
 
           {/* Action Controls Right Dock */}
-          <div className="flex items-center gap-2 shrink-0 pr-1">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 pr-1">
             {/* Multilingual Voice / Chat Language Selector */}
-            <div className="hidden sm:flex items-center space-x-1 bg-[#0e1726] border border-[#1e2d42] rounded-xl px-2 py-1.5 text-xs shadow-sm">
+            <div className="flex items-center space-x-1 bg-[#0e1726]/90 border border-[#1e2d42] rounded-xl px-2 py-1.5 text-xs shadow-sm">
               <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <select
                 aria-label="Language Mode"
                 value={voiceLang}
-                onChange={(e) => updateVoiceLang(e.target.value as any)}
-                className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer max-w-[130px] truncate"
+                onChange={(e) => {
+                  const chosen = e.target.value as any;
+                  updateVoiceLang(chosen);
+                  if (currentSessionId) {
+                    void api.updateSessionLanguage(currentSessionId, chosen).catch(() => {});
+                  }
+                }}
+                className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer max-w-[105px] sm:max-w-[155px] truncate"
               >
                 {VOICE_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code} className="bg-[#0b1320] text-slate-200">

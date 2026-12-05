@@ -6,6 +6,11 @@
  */
 
 import { askSteve } from "./chat";
+import {
+  buildLanguageDirective,
+  detectTurnLanguage,
+  parseExplicitLanguageSwitch,
+} from "./languageEngine";
 
 export interface TelegramUpdate {
   update_id: number;
@@ -442,12 +447,25 @@ export async function handleTelegramWebhook(
 
     await sendTelegramAction(botToken, chatId, "typing");
 
+    const tgSessionId = `tg_${chatId}`;
+    let tgLang = "auto";
+    if (env.DB) {
+      try {
+        const sRow: any = await env.DB.prepare("SELECT preferred_language FROM chat_sessions WHERE id = ? LIMIT 1").bind(tgSessionId).first();
+        if (sRow?.preferred_language) tgLang = String(sRow.preferred_language);
+      } catch {}
+    }
+
     const engineUrl = env.ENGINE_API_URL || "http://127.0.0.1:8000";
+    const turnLang = detectTurnLanguage(selectedOption, tgLang);
     const steveResult = await askSteve(
       engineUrl,
       {
         messages: [{ role: "user", content: selectedOption }],
         temperature: 0.7,
+        language: tgLang,
+        sessionId: tgSessionId,
+        systemOverride: `${buildLanguageDirective(tgLang)}\n\n${turnLang.lockInstruction}`,
       },
       env as any
     );
@@ -610,16 +628,41 @@ export async function handleTelegramWebhook(
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 5. INFERENCE VIA REAL DUAL-BRAIN ORCHESTRATOR
+  // 5. INFERENCE VIA REAL DUAL-BRAIN ORCHESTRATOR (WITH MULTILINGUAL SESSION LOCK)
   // ═══════════════════════════════════════════════════════════════════════════
   await sendTelegramAction(botToken, chatId, "typing");
 
+  const tgSessionId = `tg_${chatId}`;
+  let sessionLang = "auto";
+  if (env.DB) {
+    try {
+      await env.DB.prepare("ALTER TABLE chat_sessions ADD COLUMN preferred_language TEXT DEFAULT 'auto'").run().catch(() => {});
+      const sRow: any = await env.DB.prepare("SELECT preferred_language FROM chat_sessions WHERE id = ? LIMIT 1").bind(tgSessionId).first();
+      if (sRow?.preferred_language) sessionLang = String(sRow.preferred_language);
+    } catch {}
+  }
+
+  const explicitSwitch = parseExplicitLanguageSwitch(userText);
+  if (explicitSwitch) {
+    sessionLang = explicitSwitch.language;
+    if (env.DB) {
+      await env.DB.prepare("INSERT OR IGNORE INTO chat_sessions (id, title, preferred_language, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)")
+        .bind(tgSessionId, `Telegram ${senderName}`, sessionLang).run().catch(() => {});
+      await env.DB.prepare("UPDATE chat_sessions SET preferred_language = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(sessionLang, tgSessionId).run().catch(() => {});
+    }
+  }
+
+  const turnLang = detectTurnLanguage(userText, sessionLang);
   const engineUrl = env.ENGINE_API_URL || "http://127.0.0.1:8000";
   const steveResult = await askSteve(
     engineUrl,
     {
       messages: [{ role: "user", content: userText }],
       temperature: 0.7,
+      language: sessionLang,
+      sessionId: tgSessionId,
+      systemOverride: `${buildLanguageDirective(sessionLang)}\n\n${turnLang.lockInstruction}`,
     },
     env as any
   );

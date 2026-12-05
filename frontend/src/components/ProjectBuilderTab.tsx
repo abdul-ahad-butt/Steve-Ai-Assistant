@@ -386,6 +386,15 @@ export const ProjectBuilderTab: React.FC = () => {
 
   // Listen for quick-option deploy/Drive triggers from Chat
   useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("steve:builder-project-changed", {
+        detail: { projectId: currentProjectId, projectName },
+      })
+    );
+  }, [currentProjectId, projectName]);
+
+  // Listen for quick-option deploy/Drive triggers from Chat
+  useEffect(() => {
     const handleOpenDeploy = (e: Event) => {
       const custom = e as CustomEvent<{ mode?: "github" | "cloudflare" | "firebase" }>;
       if (custom.detail?.mode) setDeployModalTab(custom.detail.mode);
@@ -1052,7 +1061,7 @@ export const ProjectBuilderTab: React.FC = () => {
         </div>
 
         {/* Template Quick Switcher & Actions */}
-        <div className="flex items-center space-x-2.5">
+        <div className="flex items-center flex-wrap gap-2">
           {savedProjects.length > 0 && (
             <select
               value={currentProjectId}
@@ -1166,6 +1175,24 @@ export const ProjectBuilderTab: React.FC = () => {
             <HardDrive className="w-3.5 h-3.5" />
             <span>{isWritingToDisk ? "Writing..." : "Write to Disk"}</span>
           </button>
+
+          {/* Install / Push to Plugged Device Button */}
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent("steve:builder-project-changed", {
+                  detail: { projectId: currentProjectId, projectName },
+                })
+              );
+              window.dispatchEvent(new CustomEvent("steve:open-devices-drawer"));
+            }}
+            className="px-3 py-1.5 rounded-xl bg-cyan-950/80 border border-cyan-500/50 hover:bg-cyan-900/80 text-cyan-200 font-semibold text-xs flex items-center space-x-1.5 transition-all cursor-pointer"
+            title="Push or install active project to plugged Android Phone (ADB), USB Drive, or Laptop"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Install to Device</span>
+          </button>
         </div>
       </div>
 
@@ -1274,10 +1301,12 @@ export const ProjectBuilderTab: React.FC = () => {
             value={appFramework}
             onChange={(e) => setAppFramework(e.target.value)}
             className="bg-[#0b1320] border border-[#1f314f] text-xs text-slate-200 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
+            title="Select Builder Project Archetype"
           >
-            <option value="pwa">📱 PWA / Mobile Web</option>
-            <option value="spa">🌐 Single Page App</option>
-            <option value="cybersecurity">🛡️ Security Dashboard</option>
+            <option value="pwa">📱 Mobile / Android PWA</option>
+            <option value="spa">🌐 Full-Stack Web / SaaS</option>
+            <option value="desktop">💻 Desktop / CLI Utility</option>
+            <option value="cybersecurity">🛡️ Authorized Security / AppSec</option>
             <option value="react">⚛️ React / Modern UI</option>
           </select>
           {isGenerating ? (

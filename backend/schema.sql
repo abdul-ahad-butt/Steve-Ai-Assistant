@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   active_project_id TEXT DEFAULT '',
+  preferred_language TEXT DEFAULT 'auto',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

@@ -8,6 +8,7 @@ import {
   PhoneCall,
   Terminal,
   Globe,
+  Cpu,
 } from "lucide-react";
 import { DualBrainStatusPills } from "./ColabBrainPill";
 
@@ -61,6 +62,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     window.dispatchEvent(new CustomEvent("steve:open-browser-drawer"));
   }, []);
 
+  const handleOpenDevicesDrawer = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("steve:open-devices-drawer"));
+  }, []);
+
   // Smart TV / Remote Control / Keyboard D-Pad Arrow Navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -78,6 +83,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         handleToggleHistory();
       } else if (e.altKey && e.key === "l") {
         handleOpenBrowserDrawer();
+      } else if (e.altKey && e.key === "d") {
+        handleOpenDevicesDrawer();
       } else if (e.key === "v" && !e.ctrlKey && !e.metaKey) {
         handleVoiceRoom();
       }
@@ -85,7 +92,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onSelectTab, handleSkillsTools, handleToggleHistory, handleVoiceRoom, handleOpenBrowserDrawer]);
+  }, [onSelectTab, handleSkillsTools, handleToggleHistory, handleVoiceRoom, handleOpenBrowserDrawer, handleOpenDevicesDrawer]);
 
   return (
     <>
@@ -197,6 +204,16 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Globe className="w-4 h-4" />
             </button>
 
+            {/* Plugged Devices, ADB & Software Doctor Trigger */}
+            <button
+              type="button"
+              onClick={handleOpenDevicesDrawer}
+              className="hidden sm:flex p-1.5 sm:p-2 rounded-xl bg-[#090f20] border border-white/10 text-emerald-300 hover:text-white hover:border-emerald-500/50 transition-colors cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-emerald-400"
+              title="Open Devices, ADB Installer & Software Doctor Hub (Alt+D)"
+            >
+              <Cpu className="w-4 h-4" />
+            </button>
+
             {/* Terminal Drawer Trigger */}
             <button
               type="button"
@@ -268,6 +285,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <Globe className="w-4 h-4 mb-0.5" />
           <span>Browser</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleOpenDevicesDrawer}
+          className="flex-1 flex flex-col items-center py-1 rounded-xl text-emerald-300 hover:text-white transition-all focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          <Cpu className="w-4 h-4 mb-0.5" />
+          <span>Devices</span>
         </button>
 
         <button

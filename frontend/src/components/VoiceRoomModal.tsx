@@ -404,6 +404,30 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
     return clean.length < 3 || /^(uh|um|ah|hmm|er|oh|hey|huh|mhm|mm)$/i.test(clean);
   };
 
+  const handleLanguageChange = useCallback((lang: VoiceLanguage) => {
+    setVoiceLang(lang);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("steve_voice_lang", lang);
+      window.dispatchEvent(new CustomEvent("steve:voice-lang-changed", { detail: lang }));
+    }
+    if (recognitionRef.current) {
+      try {
+        const speechLang = getSpeechRecognitionLang(lang);
+        recognitionRef.current.lang = speechLang;
+        if (callStatusRef.current === "listening" && !isMutedRef.current) {
+          recognitionRef.current.stop();
+          setTimeout(() => {
+            try {
+              if (recognitionRef.current && callStatusRef.current === "listening" && !isMutedRef.current) {
+                recognitionRef.current.start();
+              }
+            } catch {}
+          }, 120);
+        }
+      } catch {}
+    }
+  }, []);
+
   /**
    * Dispatches speech prompt and live camera snapshot to Steve
    */
@@ -457,11 +481,38 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         typeof window !== "undefined" &&
         Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
+      const mapBackendLangToUi = (code?: string): VoiceLanguage | null => {
+        if (!code) return null;
+        const c = code.toLowerCase();
+        if (c === "auto") return "auto";
+        if (c === "ur" || c === "ur-pk") return "ur-PK";
+        if (c === "roman_ur" || c === "roman-urdu" || c === "code_switch") return "roman-urdu";
+        if (c === "hi" || c === "hi-in") return "hi-IN";
+        if (c === "en" || c.startsWith("en-")) return "en-US";
+        if (c === "roman_pa" || c === "punjabi") return "punjabi";
+        if (c === "es" || c === "es-es") return "es-ES";
+        if (c === "fr" || c === "fr-fr") return "fr-FR";
+        if (c === "ar" || c === "ar-sa") return "ar-SA";
+        return null;
+      };
+
+      let effectiveReplyLang: VoiceLanguage = voiceLang;
       if (audioData && isOpenRef.current && (voiceLang === "auto" || !trimmed || !hasSpeechApi)) {
         try {
-          const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang);
+          const activeVoiceSid = localStorage.getItem("steve_active_session_id") || undefined;
+          const transcribeRes = await api.transcribeVoice(audioData.base64, audioData.mimeType, voiceLang, activeVoiceSid);
           if (isOpenRef.current && transcribeRes && transcribeRes.transcript && !transcribeRes.skipped) {
             userPromptToDisplay = transcribeRes.transcript;
+            if ((transcribeRes as any).languageChanged && (transcribeRes as any).sessionPreferredLanguage) {
+              const mapped = mapBackendLangToUi((transcribeRes as any).sessionPreferredLanguage);
+              if (mapped) {
+                effectiveReplyLang = mapped;
+                handleLanguageChange(mapped);
+              }
+            } else if ((transcribeRes as any).detectedLanguage && voiceLang === "auto") {
+              const detectedMapped = mapBackendLangToUi((transcribeRes as any).detectedLanguage);
+              if (detectedMapped) effectiveReplyLang = detectedMapped;
+            }
             if (transcribeRes.reply) {
               finalReply = transcribeRes.reply;
               finalSpoken = transcribeRes.spokenReply || transcribeRes.reply;
@@ -506,15 +557,27 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
             },
           ];
 
+          const activeSessionId = localStorage.getItem("steve_active_session_id") || undefined;
           const response = await api.sendChatMessage(
             history,
             systemPrompt,
             0.7,
             512,
             cameraSnapshot || undefined,
-            voiceLang
+            voiceLang,
+            activeSessionId
           );
           if (isOpenRef.current) {
+            if ((response as any).languageChanged && (response as any).sessionPreferredLanguage) {
+              const mapped = mapBackendLangToUi((response as any).sessionPreferredLanguage);
+              if (mapped) {
+                effectiveReplyLang = mapped;
+                handleLanguageChange(mapped);
+              }
+            } else if ((response as any).detectedLanguage && voiceLang === "auto") {
+              const detectedMapped = mapBackendLangToUi((response as any).detectedLanguage);
+              if (detectedMapped) effectiveReplyLang = detectedMapped;
+            }
             finalReply = response.reply || "Operational checks confirmed. Ready for your directive.";
             finalSpoken = response.spokenReply || finalReply;
             answered = true;
@@ -580,18 +643,8 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         .replace(/```[\s\S]*?```/gi, "I provided the blueprint on your screen.")
         .trim();
 
-      let cleanSpoken = rawSpoken;
-      if (/[\u0600-\u06FF]/.test(cleanSpoken)) {
-        cleanSpoken = cleanSpoken.replace(/[\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ").trim();
-        if (!cleanSpoken || cleanSpoken.length < 5) {
-          cleanSpoken = "Walaikum Assalam! Main Steve hoon. Aapki kya madad kar sakta hoon?";
-        }
-      }
-
-      let displayedAnswer = cleanAnswer;
-      if (/[\u0600-\u06FF]/.test(displayedAnswer)) {
-        displayedAnswer = cleanSpoken || "Walaikum Assalam! Main Steve hoon. Aapki kya madad kar sakta hoon?";
-      }
+      const cleanSpoken = rawSpoken || cleanAnswer;
+      const displayedAnswer = cleanAnswer;
 
       setLastUserSpeech(userPromptToDisplay);
       setSteveReplyText(displayedAnswer);
@@ -601,10 +654,10 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         onMessageLogged(userPromptToDisplay, displayedAnswer);
       }
 
-      // Vocalize using Steve Signature Male Voice
+      // Vocalize using Steve Signature Multilingual Male Voice
       speakAsSteve(
-        cleanSpoken || cleanAnswer,
-        voiceLang,
+        cleanSpoken,
+        effectiveReplyLang,
         (viseme) => {
           if (isOpenRef.current) {
             setAudioLevel(viseme.audioLevel);
@@ -629,32 +682,8 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
         }
       );
     },
-    [systemPrompt, onMessageLogged, voiceLang, isCameraActive]
+    [systemPrompt, onMessageLogged, voiceLang, isCameraActive, handleLanguageChange]
   );
-
-  const handleLanguageChange = (lang: VoiceLanguage) => {
-    setVoiceLang(lang);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("steve_voice_lang", lang);
-      window.dispatchEvent(new CustomEvent("steve:voice-lang-changed", { detail: lang }));
-    }
-    if (recognitionRef.current) {
-      try {
-        const speechLang = getSpeechRecognitionLang(lang);
-        recognitionRef.current.lang = speechLang;
-        if (callStatusRef.current === "listening" && !isMutedRef.current) {
-          recognitionRef.current.stop();
-          setTimeout(() => {
-            try {
-              if (recognitionRef.current && callStatusRef.current === "listening" && !isMutedRef.current) {
-                recognitionRef.current.start();
-              }
-            } catch {}
-          }, 120);
-        }
-      } catch {}
-    }
-  };
 
   // Set up continuous Web Speech Recognition
   useEffect(() => {
@@ -1155,7 +1184,41 @@ export const VoiceRoomModal: React.FC<VoiceRoomModalProps> = ({
                   "Modelo de amenazas"
                 </button>
               </>
-            ) : voiceLang === "roman-urdu" || voiceLang === "ur-PK" ? (
+            ) : voiceLang === "hi-IN" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("नमस्ते स्टीव भाई, क्या हाल है?")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "नमस्ते स्टीव भाई"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("मेरे लिए एक मॉडर्न ऐप बनाओ।")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "ऐप बनाओ"
+                </button>
+              </>
+            ) : voiceLang === "ur-PK" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("السلام علیکم سٹیو، کیا حال ہے؟")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "السلام علیکم سٹیو"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatchPromptToSteve("میرے لیے ایک نئی ویب ایپ بنائیں۔")}
+                  className="px-2.5 py-1 rounded bg-[#131e30] hover:bg-[#1a2a44] border border-[#233757] text-slate-300 hover:text-cyan-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  "ویب ایپ بنائیں"
+                </button>
+              </>
+            ) : voiceLang === "roman-urdu" ? (
               <>
                 <button
                   type="button"
