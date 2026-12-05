@@ -64,6 +64,10 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
   const [showAddTool, setShowAddTool] = useState(false);
   const [testingTool, setTestingTool] = useState(false);
   const [testResult, setTestResult] = useState<ToolExecutionItem | null>(null);
+  const [upgradingToolId, setUpgradingToolId] = useState<string | null>(null);
+  const [upgradePrompt, setUpgradePrompt] = useState("");
+  const [upgradeBusy, setUpgradeBusy] = useState(false);
+  const [runningToolId, setRunningToolId] = useState<string | null>(null);
   const [newTool, setNewTool] = useState({
     name: "",
     slug: "",
@@ -264,6 +268,70 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
       setTimeout(() => setFeedback(null), 3000);
     } catch (err: any) {
       setFeedback({ type: "error", text: `Failed to delete tool: ${err.message}` });
+    }
+  };
+
+  const handleRunSavedTool = async (tool: SteveCustomToolItem) => {
+    setRunningToolId(tool.id);
+    setFeedback(null);
+    try {
+      if (tool.sourceFiles && Object.keys(tool.sourceFiles).length > 0 && (!tool.endpointUrl || tool.endpointUrl.startsWith("internal:") || tool.endpointUrl.startsWith("studio:"))) {
+        handleOpenToolInStudio(tool);
+        return;
+      }
+      const res = await api.executeTool(tool.slug, {});
+      setTestResult(res);
+      setFeedback({
+        type: res.status === "success" ? "success" : "error",
+        text: `Executed "${tool.name}" (v${tool.version || "1.0.0"}): ${res.formattedSummary || res.status}`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: "error", text: `Run failed: ${err?.message || "Unknown error"}` });
+    } finally {
+      setRunningToolId(null);
+    }
+  };
+
+  const handleOpenToolInStudio = (tool: SteveCustomToolItem) => {
+    if (tool.sourceFiles && Object.keys(tool.sourceFiles).length > 0) {
+      window.dispatchEvent(
+        new CustomEvent("steve:load-app-builder-project", {
+          detail: {
+            projectId: tool.projectId || undefined,
+            name: tool.name,
+            files: tool.sourceFiles,
+            framework: tool.category === "security" ? "cybersecurity" : "pwa",
+          },
+        })
+      );
+    } else if (tool.projectId) {
+      window.dispatchEvent(new CustomEvent("steve:load-project-by-id", { detail: { projectId: tool.projectId } }));
+    }
+    onClose();
+    onOpenAppBuilder?.();
+  };
+
+  const handleUpgradeSavedTool = async (e: React.FormEvent, tool: SteveCustomToolItem) => {
+    e.preventDefault();
+    const instructions = upgradePrompt.trim();
+    if (!instructions) return;
+    setUpgradeBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.upgradeCustomTool(tool.id, instructions);
+      if (res.success && res.tool) {
+        setCustomTools((prev) => prev.map((t) => (t.id === tool.id || t.slug === res.tool.slug ? res.tool : t)));
+        setUpgradingToolId(null);
+        setUpgradePrompt("");
+        setFeedback({
+          type: "success",
+          text: `Upgraded "${res.tool.name}" to v${res.tool.version || "1.1.0"} via ${res.providerUsed || "Active Brain"} and synced to D1 + Studio!`,
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: `Upgrade failed: ${err?.message || "Brain offline or request failed"}` });
+    } finally {
+      setUpgradeBusy(false);
     }
   };
 
@@ -948,32 +1016,110 @@ export const SkillsToolsModal: React.FC<SkillsToolsModalProps> = ({
                     {customTools.map((tool) => (
                       <div
                         key={tool.id}
-                        className="p-3.5 rounded-xl bg-[#080e1c] border border-white/10 space-y-1.5"
+                        className="p-3.5 rounded-xl bg-[#080e1c] border border-white/10 space-y-2"
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-2">
-                            <Globe className="w-4 h-4 text-emerald-400" />
-                            <span className="text-xs font-bold text-white font-mono">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span className="text-xs font-bold text-white font-mono truncate">
                               {tool.name}
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/30 shrink-0">
+                              v{tool.version || "1.0.0"}
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleDeleteTool(tool.id, tool.name)}
-                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                            title="Delete saved tool"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                        <div className="flex items-center space-x-2 text-[10px] font-mono">
-                          <span className="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/30">
-                            {tool.method}
+
+                        <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/30">
+                            {tool.category || tool.method}
                           </span>
-                          <span className="text-slate-400 truncate">{tool.endpointUrl}</span>
+                          {tool.sourceFiles && Object.keys(tool.sourceFiles).length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-950/70 text-purple-300 border border-purple-500/30">
+                              {Object.keys(tool.sourceFiles).length} files
+                            </span>
+                          )}
+                          <span className="text-slate-400 truncate max-w-[200px]">{tool.endpointUrl}</span>
                         </div>
-                        <p className="text-xs text-slate-300 font-sans">
+
+                        <p className="text-xs text-slate-300 font-sans leading-relaxed">
                           {tool.description}
                         </p>
+
+                        <div className="flex items-center flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleRunSavedTool(tool)}
+                            disabled={runningToolId === tool.id}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-mono font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {runningToolId === tool.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                            <span>Run</span>
+                          </button>
+
+                          {(tool.sourceFiles && Object.keys(tool.sourceFiles).length > 0) || tool.projectId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenToolInStudio(tool)}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-[11px] font-mono font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Code2 className="w-3 h-3" />
+                              <span>Open in Studio</span>
+                            </button>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUpgradingToolId(upgradingToolId === tool.id ? null : tool.id);
+                              setUpgradePrompt("");
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/35 text-purple-200 text-[11px] font-mono font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Upgrade with Steve</span>
+                          </button>
+                        </div>
+
+                        {upgradingToolId === tool.id && (
+                          <form
+                            onSubmit={(e) => void handleUpgradeSavedTool(e, tool)}
+                            className="pt-2 border-t border-white/10 space-y-2 font-mono text-[11px]"
+                          >
+                            <input
+                              type="text"
+                              value={upgradePrompt}
+                              onChange={(e) => setUpgradePrompt(e.target.value)}
+                              placeholder="Describe upgrade (e.g. Add subdomain enumeration & PDF report)..."
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[#050811] border border-purple-500/40 text-white placeholder-slate-500 outline-none focus:border-cyan-400"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setUpgradingToolId(null)}
+                                className="px-2.5 py-1 rounded-lg border border-white/10 text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={upgradeBusy || !upgradePrompt.trim()}
+                                className="px-3 py-1 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 text-slate-950 font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1"
+                              >
+                                {upgradeBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>{upgradeBusy ? "Upgrading..." : "Apply Upgrade"}</span>
+                              </button>
+                            </div>
+                          </form>
+                        )}
                       </div>
                     ))}
                   </div>

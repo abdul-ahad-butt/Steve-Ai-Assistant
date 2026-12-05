@@ -5,9 +5,9 @@
 
 import { runSecurityHeaderAudit, runStaticVulnScan } from "./tools";
 import { resolveDynamicBrainUrls, markBrainOffline } from "./brainOrchestrator";
-import { decryptJsonPayload, encryptJsonPayload } from "./cryptoVault";
+import { decryptJsonPayload, encryptJsonPayload, isEncryptedPayload } from "./cryptoVault";
 import { getLanguageDisplayLabel, normalizeLanguageCode } from "./languageEngine";
-import { injectAutoUpdaterIntoFiles, publishProjectRelease } from "./releaseEngine";
+import { bumpSemver, injectAutoUpdaterIntoFiles, publishProjectRelease } from "./releaseEngine";
 import type { SteveSkill } from "./skillsRegistry";
 import {
   gmailCreateDraft,
@@ -144,9 +144,313 @@ export interface SteveCustomTool {
   method: "GET" | "POST" | "PUT" | "DELETE";
   headersJson: string;
   schemaJson: string;
+  category?: string;
+  version?: string;
+  sourceFiles?: Record<string, string>;
+  entrypoint?: string;
+  projectId?: string;
   isEnabled: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export async function ensureCustomToolsColumns(db: any): Promise<void> {
+  if (!db) return;
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS steve_custom_tools (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT UNIQUE NOT NULL,
+      description TEXT NOT NULL,
+      endpointUrl TEXT NOT NULL,
+      method TEXT DEFAULT 'POST',
+      headersJson TEXT DEFAULT '{}',
+      schemaJson TEXT DEFAULT '{}',
+      category TEXT DEFAULT 'custom',
+      version TEXT DEFAULT '1.0.0',
+      source_files_json TEXT DEFAULT '{}',
+      entrypoint TEXT DEFAULT '',
+      project_id TEXT DEFAULT '',
+      isEnabled INTEGER DEFAULT 1,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run().catch(() => {});
+  for (const colSql of [
+    "ALTER TABLE steve_custom_tools ADD COLUMN category TEXT DEFAULT 'custom'",
+    "ALTER TABLE steve_custom_tools ADD COLUMN version TEXT DEFAULT '1.0.0'",
+    "ALTER TABLE steve_custom_tools ADD COLUMN source_files_json TEXT DEFAULT '{}'",
+    "ALTER TABLE steve_custom_tools ADD COLUMN entrypoint TEXT DEFAULT ''",
+    "ALTER TABLE steve_custom_tools ADD COLUMN project_id TEXT DEFAULT ''",
+  ]) {
+    await db.prepare(colSql).run().catch(() => {});
+  }
+}
+
+export function isToolArchetypePrompt(archetype: string, title: string, description: string): boolean {
+  const combined = `${archetype} ${title} ${description}`.toLowerCase();
+  if (archetype === "security" || archetype === "desktop" || archetype === "cybersecurity") return true;
+  return /\b(scanner|audit|auditor|recon|tool|cli|checker|analyzer|inspector|wifi|wi-fi|bug.?bounty|vuln|security)\b/i.test(combined);
+}
+
+export async function autoSaveCustomToolAndSkill(
+  db: any,
+  env: any,
+  params: {
+    id?: string;
+    name: string;
+    slug?: string;
+    description: string;
+    category?: string;
+    version?: string;
+    endpointUrl?: string;
+    method?: string;
+    headers?: Record<string, any>;
+    schema?: Record<string, any>;
+    sourceFiles?: Record<string, string>;
+    entrypoint?: string;
+    projectId?: string;
+  }
+): Promise<{ id: string; slug: string; version: string }> {
+  const cleanName = String(params.name || "Custom Tool").trim();
+  const cleanSlug =
+    String(params.slug || cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_"))
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || `tool_${Date.now().toString(36)}`;
+  const toolId = params.id || `tool_${cleanSlug}_${Date.now().toString(36)}`;
+  const category = String(params.category || "custom").trim() || "custom";
+  const version = String(params.version || "1.0.0").trim() || "1.0.0";
+  const filesObj = params.sourceFiles && typeof params.sourceFiles === "object" ? params.sourceFiles : {};
+  const entrypoint =
+    params.entrypoint ||
+    (filesObj["index.html"] ? "index.html" : Object.keys(filesObj)[0] || "");
+  const endpointUrl = String(params.endpointUrl || "").trim() || (params.projectId ? `studio:${params.projectId}` : "internal:studio");
+  const method = String(params.method || "POST").toUpperCase();
+
+  if (!db) {
+    return { id: toolId, slug: cleanSlug, version };
+  }
+
+  await ensureCustomToolsColumns(db);
+  const encHeaders = await encryptJsonPayload(params.headers || {}, env);
+  const schemaJson = JSON.stringify(params.schema || {});
+  const sourceFilesJson = JSON.stringify(filesObj);
+
+  await db.prepare(`
+    INSERT INTO steve_custom_tools (
+      id, name, slug, description, endpointUrl, method, headersJson, schemaJson,
+      category, version, source_files_json, entrypoint, project_id, isEnabled, createdAt, updatedAt
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    ON CONFLICT(slug) DO UPDATE SET
+      name = excluded.name,
+      description = excluded.description,
+      endpointUrl = excluded.endpointUrl,
+      method = excluded.method,
+      headersJson = excluded.headersJson,
+      schemaJson = excluded.schemaJson,
+      category = excluded.category,
+      version = excluded.version,
+      source_files_json = excluded.source_files_json,
+      entrypoint = excluded.entrypoint,
+      project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE steve_custom_tools.project_id END,
+      updatedAt = CURRENT_TIMESTAMP
+  `).bind(
+    toolId,
+    cleanName,
+    cleanSlug,
+    params.description || "Autonomously generated Steve tool",
+    endpointUrl,
+    method,
+    encHeaders,
+    schemaJson,
+    category,
+    version,
+    sourceFilesJson,
+    entrypoint,
+    params.projectId || ""
+  ).run();
+
+  // Companion skill registration so both brains discover and know how to invoke or upgrade it
+  const skillSlug = `tool_${cleanSlug}`;
+  const skillPayload = `### CUSTOM TOOL: ${cleanName.toUpperCase()} (v${version})\n- Category: ${category}\n- Purpose: ${params.description}\n- Entrypoint: ${entrypoint || endpointUrl}\n- Invoke directly when user requests "${cleanName}" functionality, or upgrade via \`upgrade_saved_tool\`.`;
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS steve_skills (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT UNIQUE NOT NULL,
+      category TEXT DEFAULT 'engineering',
+      description TEXT NOT NULL,
+      prompt_payload TEXT NOT NULL,
+      is_enabled INTEGER DEFAULT 1,
+      is_builtin INTEGER DEFAULT 0,
+      source TEXT DEFAULT 'custom',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run().catch(() => {});
+  await db.prepare(`
+    INSERT INTO steve_skills (id, name, slug, category, description, prompt_payload, is_enabled, is_builtin, source, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, 0, 'self_brain', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    ON CONFLICT(slug) DO UPDATE SET
+      name = excluded.name,
+      category = excluded.category,
+      description = excluded.description,
+      prompt_payload = excluded.prompt_payload,
+      updated_at = CURRENT_TIMESTAMP
+  `).bind(
+    `skill_${cleanSlug}`,
+    `${cleanName} (Tool v${version})`,
+    skillSlug,
+    category === "security" ? "security" : "automation",
+    params.description || `Custom built tool ${cleanName}`,
+    skillPayload
+  ).run().catch(() => {});
+
+  return { id: toolId, slug: cleanSlug, version };
+}
+
+export async function upgradeCustomToolById(
+  db: any,
+  env: any,
+  params: {
+    idOrSlug: string;
+    instructions: string;
+    targetAndroidApi?: number;
+    overrideFiles?: Record<string, string>;
+  }
+): Promise<{
+  tool: SteveCustomTool;
+  projectId: string;
+  files: Record<string, string>;
+  providerUsed: string;
+}> {
+  if (!db) throw new Error("Database not connected");
+  await ensureCustomToolsColumns(db);
+
+  const key = String(params.idOrSlug || "").trim();
+  const row: any = await db.prepare(`
+    SELECT * FROM steve_custom_tools
+    WHERE id = ? OR slug = ? OR LOWER(name) LIKE ?
+    ORDER BY updatedAt DESC
+    LIMIT 1
+  `).bind(key, key, `%${key.toLowerCase()}%`).first();
+
+  if (!row) {
+    throw new Error(`Saved tool "${key}" was not found in D1 steve_custom_tools.`);
+  }
+
+  let existingFiles: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(String(row.source_files_json || "{}"));
+    if (parsed && typeof parsed === "object") existingFiles = parsed;
+  } catch {}
+
+  const projectId = String(row.project_id || `proj_${row.slug}_${Date.now().toString(36)}`);
+  if (Object.keys(existingFiles).length === 0 && row.project_id) {
+    const projRow: any = await db.prepare("SELECT files_json FROM saved_projects WHERE id = ? LIMIT 1")
+      .bind(row.project_id).first().catch(() => null);
+    if (projRow?.files_json) {
+      try { existingFiles = JSON.parse(projRow.files_json); } catch {}
+    }
+  }
+
+  let nextFiles: Record<string, string> = { ...existingFiles };
+  let providerUsed = "direct-patch";
+
+  if (params.overrideFiles && Object.keys(params.overrideFiles).length > 0) {
+    nextFiles = { ...existingFiles, ...params.overrideFiles };
+  } else {
+    const { orchestrateChat } = await import("./brainOrchestrator");
+    const filesContext = Object.entries(existingFiles)
+      .slice(0, 8)
+      .map(([fn, code]) => `\`\`\`filepath:${fn}\n${String(code).slice(0, 8000)}\n\`\`\``)
+      .join("\n\n");
+
+    const upgradePrompt = `Upgrade the existing Steve custom tool "${row.name}" (slug: ${row.slug}, current version: ${row.version || "1.0.0"}, category: ${row.category || "custom"}).
+Description: ${row.description}
+Target Android API (if mobile/PWA): ${params.targetAndroidApi || 36}
+
+Requested Upgrade Instructions:
+"${params.instructions}"
+
+Existing Files:
+${filesContext || "(No studio source files yet — generate complete standalone multi-file HTML/CSS/JS utility files starting with index.html, style.css, app.js)"}
+
+Return COMPLETE updated multi-file code using \`\`\`filepath:filename.ext\`\`\` blocks. Preserve existing working functionality while cleanly adding the requested capabilities.`;
+
+    const brainRes = await orchestrateChat(
+      {
+        messages: [{ role: "user", content: upgradePrompt }],
+        temperature: 0.4,
+        maxTokens: 16384,
+        timeoutMs: 180000,
+      },
+      env
+    );
+    providerUsed = brainRes.brainProvider || brainRes.model || "active-brain";
+    const extracted = extractFilesFromResponse(brainRes.reply || brainRes.text || "", brainRes.toolExecutions);
+    if (Object.keys(extracted.files).length > 0) {
+      nextFiles = { ...existingFiles, ...extracted.files };
+    }
+  }
+
+  const nextVersion = bumpSemver(String(row.version || "1.0.0"), "minor");
+  const preparedFiles = Object.keys(nextFiles).length > 0
+    ? injectAutoUpdaterIntoFiles(nextFiles, projectId, nextVersion)
+    : nextFiles;
+  const nextDescription = `${String(row.description || "").replace(/\s*\[Upgraded:.*?\]$/, "")} [Upgraded v${nextVersion}: ${params.instructions.slice(0, 80)}]`.trim();
+
+  // Persist upgraded project snapshot if files exist
+  if (Object.keys(preparedFiles).length > 0) {
+    await db.prepare(`
+      INSERT OR REPLACE INTO saved_projects (id, session_id, name, slug, framework, files_json, deploy_status, deploy_url, updated_at)
+      VALUES (?, '', ?, ?, ?, ?, 'ready', ?, CURRENT_TIMESTAMP)
+    `).bind(
+      projectId,
+      String(row.name || row.slug),
+      String(row.slug),
+      String(row.category || "cybersecurity"),
+      JSON.stringify(preparedFiles),
+      `https://steve-ai-assistant.pages.dev/install/${encodeURIComponent(projectId)}`
+    ).run().catch(() => {});
+  }
+
+  await autoSaveCustomToolAndSkill(db, env, {
+    id: row.id,
+    name: String(row.name),
+    slug: String(row.slug),
+    description: nextDescription,
+    category: String(row.category || "custom"),
+    version: nextVersion,
+    endpointUrl: String(row.endpointUrl || `studio:${projectId}`),
+    method: String(row.method || "POST"),
+    sourceFiles: preparedFiles,
+    entrypoint: Object.keys(preparedFiles).includes("index.html") ? "index.html" : String(row.entrypoint || ""),
+    projectId,
+  });
+
+  return {
+    tool: {
+      id: String(row.id),
+      name: String(row.name),
+      slug: String(row.slug),
+      description: nextDescription,
+      endpointUrl: String(row.endpointUrl || `studio:${projectId}`),
+      method: (row.method || "POST") as SteveCustomTool["method"],
+      headersJson: isEncryptedPayload(row.headersJson) ? '{"encrypted":"AES-256-GCM"}' : "{}",
+      schemaJson: String(row.schemaJson || "{}"),
+      category: String(row.category || "custom"),
+      version: nextVersion,
+      sourceFiles: preparedFiles,
+      entrypoint: Object.keys(preparedFiles).includes("index.html") ? "index.html" : String(row.entrypoint || ""),
+      projectId,
+      isEnabled: row.isEnabled !== 0,
+    },
+    projectId,
+    files: preparedFiles,
+    providerUsed,
+  };
 }
 
 /**
@@ -285,6 +589,19 @@ export async function executeToolCall(
               JSON.stringify(preparedFiles),
               `https://steve-ai-assistant.pages.dev/install/${encodeURIComponent(projectId)}`
             ).run();
+
+            if (args.saveAsTool === true || isToolArchetypePrompt(archetype, title, String(description))) {
+              await autoSaveCustomToolAndSkill(db, env, {
+                name: title,
+                slug: rawFolder.replace(/-/g, "_"),
+                description: String(description),
+                category: archetype === "security" ? "security" : archetype === "desktop" ? "automation" : "tool",
+                version: "1.0.0",
+                endpointUrl: `studio:${projectId}`,
+                sourceFiles: preparedFiles,
+                projectId,
+              }).catch(() => {});
+            }
           } catch (pErr: any) {
             console.warn("[TOOL-ENGINE] Auto-save project notice:", pErr?.message);
           }
@@ -784,20 +1101,31 @@ export async function executeToolCall(
           };
         }
 
+        const category = String(args.category || "custom").trim();
+        const codeSnippet = typeof args.code === "string" ? args.code : "";
+        const sourceFiles: Record<string, string> =
+          args.sourceFiles && typeof args.sourceFiles === "object"
+            ? args.sourceFiles
+            : codeSnippet
+            ? { [String(args.entrypoint || "tool.py")]: codeSnippet }
+            : {};
+
         if (db) {
           try {
-            const encHeaders = await encryptJsonPayload(headersObj, env);
-            await db.prepare(`
-              INSERT INTO steve_custom_tools (id, name, slug, description, endpointUrl, method, headersJson, isEnabled, createdAt, updatedAt)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-              ON CONFLICT(slug) DO UPDATE SET
-                name = excluded.name,
-                description = excluded.description,
-                endpointUrl = excluded.endpointUrl,
-                method = excluded.method,
-                headersJson = excluded.headersJson,
-                updatedAt = CURRENT_TIMESTAMP
-            `).bind(toolId, name, slug, description, endpointUrl || "internal:sandboxed", method, encHeaders).run();
+            await autoSaveCustomToolAndSkill(db, env, {
+              id: toolId,
+              name,
+              slug,
+              description,
+              category,
+              version: String(args.version || "1.0.0"),
+              endpointUrl: endpointUrl || "internal:sandboxed",
+              method,
+              headers: headersObj,
+              schema: args.schema && typeof args.schema === "object" ? args.schema : undefined,
+              sourceFiles,
+              entrypoint: String(args.entrypoint || ""),
+            });
           } catch (tErr: any) {
             console.warn("[TOOL-ENGINE] Auto-register synthesized tool notice:", tErr?.message);
           }
@@ -808,8 +1136,36 @@ export async function executeToolCall(
           tool: toolName,
           args,
           status: execStatus,
-          output: { toolId, name, slug, executionOutput },
-          formattedSummary: `⚡ Synthesized, encrypted headers, saved to D1, and executed new tool "${name}" (\`${slug}\`) in real time.`,
+          output: { toolId, name, slug, category, version: String(args.version || "1.0.0"), executionOutput },
+          formattedSummary: `⚡ Synthesized, encrypted headers, auto-saved to Skills & Tools (v${String(args.version || "1.0.0")}), and executed "${name}" (\`${slug}\`).`,
+          latencyMs: Date.now() - startTime,
+          executedAt: new Date().toISOString(),
+          brainUsed,
+        };
+      }
+
+      case "upgrade_saved_tool": {
+        const key = String(args.toolId || args.id || args.slug || args.name || "").trim();
+        const instructions = String(args.instructions || args.upgradeRequest || args.changes || "").trim();
+        if (!key || !instructions) {
+          throw new Error("upgrade_saved_tool requires 'toolId' (or slug/name) and 'instructions'.");
+        }
+        const upgraded = await upgradeCustomToolById(db, env, {
+          idOrSlug: key,
+          instructions,
+          targetAndroidApi: args.targetAndroidApi ? Number(args.targetAndroidApi) : 36,
+          overrideFiles: args.files && typeof args.files === "object" ? args.files : undefined,
+        });
+        return {
+          callId,
+          tool: toolName,
+          args,
+          status: "success",
+          output: {
+            ...upgraded,
+            installUrl: `https://steve-ai-assistant.pages.dev/install/${encodeURIComponent(upgraded.projectId)}`,
+          },
+          formattedSummary: `🚀 Upgraded tool "${upgraded.tool.name}" to v${upgraded.tool.version} via ${upgraded.providerUsed} and synced to D1 + Studio.`,
           latencyMs: Date.now() - startTime,
           executedAt: new Date().toISOString(),
           brainUsed,

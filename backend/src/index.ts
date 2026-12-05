@@ -63,7 +63,17 @@ import {
   parseExplicitLanguageSwitch,
 } from "./languageEngine";
 import { BUILTIN_SKILLS, SteveSkill } from "./skillsRegistry";
-import { executeToolCall, ToolExecutionResult, SteveCustomTool, extractFilesFromMarkdown, extractFilesFromResponse } from "./toolEngine";
+import {
+  executeToolCall,
+  ToolExecutionResult,
+  SteveCustomTool,
+  extractFilesFromMarkdown,
+  extractFilesFromResponse,
+  ensureCustomToolsColumns,
+  autoSaveCustomToolAndSkill,
+  isToolArchetypePrompt,
+  upgradeCustomToolById,
+} from "./toolEngine";
 import {
   getBrainTopology,
   orchestrateChat,
@@ -199,7 +209,7 @@ app.use("*", async (c, next) => {
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, x-sync-key, X-Sync-Key, x-brain-secret, X-Telegram-Bot-Api-Secret-Token"
   );
   c.header("Access-Control-Expose-Headers", "Content-Length, X-Steve-Latency, X-RateLimit-Remaining, X-Voice-Provider, X-Voice-Id, X-Voice-Fallback");
   c.header("Access-Control-Max-Age", "86400");
@@ -216,7 +226,7 @@ app.use("*", async (c, next) => {
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, x-sync-key, X-Sync-Key, x-brain-secret, X-Telegram-Bot-Api-Secret-Token"
   );
 });
 
@@ -227,7 +237,7 @@ app.options("*", (c) => {
   c.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   c.header(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, X-Telegram-Bot-Api-Secret-Token"
+    "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, x-sync-key, X-Sync-Key, x-brain-secret, X-Telegram-Bot-Api-Secret-Token"
   );
   c.header("Access-Control-Max-Age", "86400");
   return c.body(null, 204);
@@ -276,8 +286,19 @@ app.use("*", async (c, next) => {
 // Edge Rate Limiting Middleware (Phase 8 Sliding Window Protection)
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  // Exclude health checks, tunnel config, and Telegram webhooks from rate limit blocks
-  if (path.startsWith("/api/health") || path === "/api/engine/health" || path === "/api/engine/config" || path === "/api/telegram/webhook") {
+  // Exclude health checks, brain heartbeats/tests, tunnel config, and Telegram webhooks from rate limit blocks
+  if (
+    path.startsWith("/api/health") ||
+    path === "/api/engine/health" ||
+    path === "/api/engine/config" ||
+    path === "/api/settings/brains" ||
+    path === "/api/system/register-brain" ||
+    path === "/api/brain/register" ||
+    path === "/api/brain/live-status" ||
+    path === "/api/brain/test-endpoint" ||
+    path === "/api/brains/test" ||
+    path === "/api/telegram/webhook"
+  ) {
     await next();
     return;
   }
@@ -489,13 +510,14 @@ app.get("/api/engine/health", async (c) => {
         });
       }
       if (res.status === 530) {
-        markBrainOffline("brain2", true, c.env, true, "Cloudflare tunnel returned HTTP 530");
+        markBrainOffline("brain2", true, c.env, false, "Cloudflare tunnel returned HTTP 530");
       }
     } catch {
       clearTimeout(timeoutId);
     }
   }
 
+  c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
     status: "offline",
     online: false,
@@ -509,9 +531,89 @@ app.get("/api/engine/health", async (c) => {
   }, 200);
 });
 
+async function migrateBrainEndpointsTable(db: any): Promise<void> {
+  if (!db) return;
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS brain_endpoints (id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+  ).run().catch(() => {});
+  for (const colSql of [
+    "ALTER TABLE brain_endpoints ADD COLUMN model TEXT DEFAULT ''",
+    "ALTER TABLE brain_endpoints ADD COLUMN git_commit TEXT DEFAULT ''",
+    "ALTER TABLE brain_endpoints ADD COLUMN status TEXT DEFAULT 'online'",
+    "ALTER TABLE brain_endpoints ADD COLUMN last_heartbeat INTEGER DEFAULT 0",
+    "ALTER TABLE brain_endpoints ADD COLUMN source TEXT DEFAULT 'register'",
+  ]) {
+    await db.prepare(colSql).run().catch(() => {});
+  }
+}
+
+async function persistBrainRegistration(
+  env: any,
+  params: {
+    brainKey: "brain1" | "brain2";
+    url: string;
+    model: string;
+    gitCommit?: string;
+    statusText?: string;
+    source: string;
+    nowMs: number;
+  }
+): Promise<void> {
+  const { brainKey, url, model, gitCommit = "", statusText = "online", source, nowMs } = params;
+  const endpointId = brainKey === "brain1" ? "brain1_qwythos" : "brain2_gemma";
+  const cfgKey = brainKey === "brain1" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
+  const recKey = brainKey === "brain1" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
+
+  if (brainKey === "brain1") {
+    env.COLAB_QWYTHOS_API_URL = url;
+  } else {
+    env.ENGINE_URL = url;
+    env.ENGINE_API_URL = url;
+  }
+
+  const recordJson = JSON.stringify({
+    url,
+    model,
+    gitCommit,
+    status: statusText,
+    lastHeartbeat: nowMs,
+    source,
+  });
+
+  if (env.KV_MEMORY) {
+    await Promise.allSettled([
+      env.KV_MEMORY.put(cfgKey, url),
+      env.KV_MEMORY.put(recKey, recordJson),
+    ]);
+  }
+
+  const db = env.DB || env.STEVE_DB;
+  if (db) {
+    await ensureDatabaseSchema(db).catch(() => {});
+    const upsertEndpoint = () =>
+      db.prepare(
+        "INSERT OR REPLACE INTO brain_endpoints (id, url, model, git_commit, status, last_heartbeat, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+      ).bind(endpointId, url, model, gitCommit, statusText, nowMs, source).run();
+
+    try {
+      await upsertEndpoint();
+    } catch {
+      await migrateBrainEndpointsTable(db);
+      await upsertEndpoint().catch(() => {});
+    }
+
+    await db.prepare(
+      "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+    ).bind(cfgKey, url).run().catch(() => {});
+  }
+
+  invalidateBrainUrl(brainKey);
+}
+
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
-app.get("/api/engine/config", optionalAuth, async (c) => {
+const handleGetBrainConfig = async (c: any) => {
   const records = await resolveDynamicBrainRecords(c.env, true);
+  c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
     tunnelUrl: records.brain2.url,
     engineUrl: records.brain2.url,
@@ -521,12 +623,11 @@ app.get("/api/engine/config", optionalAuth, async (c) => {
     brain2Meta: records.brain2,
     dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
-});
+};
 
-app.post("/api/engine/config", optionalAuth, async (c) => {
+const handlePostBrainConfig = async (c: any) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const db = c.env.DB || (c.env as any).STEVE_DB;
     const allowLoopback = (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1";
     const testResults: Record<string, any> = {};
     const nowMs = Date.now();
@@ -534,56 +635,25 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
     const saveBrainConfig = async (brainKey: "brain1" | "brain2", rawInput: string) => {
       const cleanUrl = sanitizeBrainUrl(rawInput, allowLoopback);
       if (!cleanUrl) return null;
-      const endpointId = brainKey === "brain1" ? "brain1_qwythos" : "brain2_gemma";
-      const cfgKey = brainKey === "brain1" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
-      const recKey = brainKey === "brain1" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
       const modelName = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
-
-      if (brainKey === "brain1") {
-        c.env.COLAB_QWYTHOS_API_URL = cleanUrl;
-      } else {
-        c.env.ENGINE_URL = cleanUrl;
-        c.env.ENGINE_API_URL = cleanUrl;
-      }
-
-      if (c.env.KV_MEMORY) {
-        await Promise.allSettled([
-          c.env.KV_MEMORY.put(cfgKey, cleanUrl),
-          c.env.KV_MEMORY.put(
-            recKey,
-            JSON.stringify({
-              url: cleanUrl,
-              model: modelName,
-              gitCommit: "",
-              status: "online",
-              lastHeartbeat: nowMs,
-              source: "manual-settings",
-            })
-          ),
-        ]);
-      }
-      if (db) {
-        await ensureDatabaseSchema(db).catch(() => {});
-        await Promise.allSettled([
-          db.prepare(
-            "INSERT OR REPLACE INTO brain_endpoints (id, url, model, status, last_heartbeat, source, updated_at) VALUES (?, ?, ?, 'online', ?, 'manual-settings', CURRENT_TIMESTAMP)"
-          ).bind(endpointId, cleanUrl, modelName, nowMs).run(),
-          db.prepare(
-            "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
-          ).bind(cfgKey, cleanUrl).run(),
-        ]);
-      }
-      invalidateBrainUrl(brainKey);
-      return pingBrainHealth(cleanUrl, 3500);
+      await persistBrainRegistration(c.env, {
+        brainKey,
+        url: cleanUrl,
+        model: modelName,
+        source: "manual-settings",
+        nowMs,
+      });
+      return pingBrainHealth(cleanUrl, 6000);
     };
 
-    if (body.colabApiUrl !== undefined && String(body.colabApiUrl).trim()) {
-      const probe1 = await saveBrainConfig("brain1", String(body.colabApiUrl).trim());
+    const rawColab = body.colabApiUrl !== undefined ? body.colabApiUrl : body.brain1Url;
+    if (rawColab !== undefined && String(rawColab).trim()) {
+      const probe1 = await saveBrainConfig("brain1", String(rawColab).trim());
       if (!probe1) return c.json({ error: "Invalid public Colab URL format (loopback disallowed in Edge Worker)" }, 400);
       testResults.brain1 = probe1;
     }
 
-    const rawEngine = body.tunnelUrl !== undefined ? body.tunnelUrl : body.engineUrl;
+    const rawEngine = body.tunnelUrl !== undefined ? body.tunnelUrl : (body.engineUrl ?? body.brain2Url);
     if (rawEngine !== undefined && String(rawEngine).trim()) {
       const probe2 = await saveBrainConfig("brain2", String(rawEngine).trim());
       if (!probe2) return c.json({ error: "Invalid public Brain 2 Tunnel URL format (loopback disallowed in Edge Worker)" }, 400);
@@ -592,6 +662,7 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
 
     const topology = await getBrainTopology(c.env, true);
     const currentUrls = await resolveDynamicBrainUrls(c.env, true);
+    c.header("Cache-Control", "no-store, max-age=0");
 
     return c.json({
       success: true,
@@ -606,7 +677,12 @@ app.post("/api/engine/config", optionalAuth, async (c) => {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Failed to update brain endpoint configuration", details: errorMsg }, 500);
   }
-});
+};
+
+app.get("/api/engine/config", optionalAuth, handleGetBrainConfig);
+app.post("/api/engine/config", optionalAuth, handlePostBrainConfig);
+app.get("/api/settings/brains", optionalAuth, handleGetBrainConfig);
+app.post("/api/settings/brains", optionalAuth, handlePostBrainConfig);
 
 // POST /api/brain/register & /api/system/register-brain - Zero-Touch Auto-Registration Webhook for Colab & Local Engine
 const handleBrainRegister = async (c: any) => {
@@ -639,59 +715,27 @@ const handleBrainRegister = async (c: any) => {
       return c.json({ error: "Valid external https:// URL is required" }, 400);
     }
 
-    const defaultModel = brain === "brain1_qwythos" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
+    const brainKey: "brain1" | "brain2" = brain === "brain1_qwythos" ? "brain1" : "brain2";
+    const defaultModel = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
     const modelName = String(body.model || defaultModel).trim() || defaultModel;
     const gitCommit = String(body.git_commit || body.gitCommit || "").trim();
     const statusText = String(body.status || "online").trim() || "online";
     const nowMs = Date.now();
 
-    const probe = await pingBrainHealth(cleanUrl, 3500);
+    const [probe] = await Promise.all([
+      pingBrainHealth(cleanUrl, 6000),
+      persistBrainRegistration(c.env, {
+        brainKey,
+        url: cleanUrl,
+        model: modelName,
+        gitCommit,
+        statusText,
+        source: "auto-register",
+        nowMs,
+      }),
+    ]);
 
-    const recordJson = JSON.stringify({
-      url: cleanUrl,
-      model: modelName,
-      gitCommit,
-      status: statusText,
-      lastHeartbeat: nowMs,
-      source: "auto-register",
-    });
-
-    const configKey = brain === "brain1_qwythos" ? "STEVE_COLAB_URL" : "STEVE_TUNNEL_URL";
-    const recordKey = brain === "brain1_qwythos" ? "STEVE_BRAIN1_RECORD" : "STEVE_BRAIN2_RECORD";
-
-    if (c.env.KV_MEMORY) {
-      await Promise.allSettled([
-        c.env.KV_MEMORY.put(configKey, cleanUrl),
-        c.env.KV_MEMORY.put(recordKey, recordJson),
-      ]);
-    }
-
-    const db = c.env.DB || (c.env as any).STEVE_DB;
-    if (db) {
-      try {
-        await ensureDatabaseSchema(db).catch(() => {});
-        await Promise.allSettled([
-          db.prepare(
-            "INSERT OR REPLACE INTO brain_endpoints (id, url, model, git_commit, status, last_heartbeat, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'auto-register', CURRENT_TIMESTAMP)"
-          ).bind(brain, cleanUrl, modelName, gitCommit, statusText, nowMs).run(),
-          db.prepare(
-            "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
-          ).bind(configKey, cleanUrl).run(),
-        ]);
-      } catch (dbErr: any) {
-        console.warn("[BRAIN-REGISTER] D1 persistence note:", dbErr?.message);
-      }
-    }
-
-    if (brain === "brain1_qwythos") {
-      c.env.COLAB_QWYTHOS_API_URL = cleanUrl;
-      invalidateBrainUrl("brain1");
-    } else {
-      c.env.ENGINE_URL = cleanUrl;
-      c.env.ENGINE_API_URL = cleanUrl;
-      invalidateBrainUrl("brain2");
-    }
-
+    c.header("Cache-Control", "no-store, max-age=0");
     return c.json({
       ok: true,
       success: true,
@@ -874,6 +918,7 @@ export async function ensureDatabaseSchema(db: any) {
     await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN status TEXT DEFAULT 'online'").run().catch(() => {});
     await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN last_heartbeat INTEGER DEFAULT 0").run().catch(() => {});
     await db.prepare("ALTER TABLE brain_endpoints ADD COLUMN source TEXT DEFAULT 'register'").run().catch(() => {});
+    await ensureCustomToolsColumns(db).catch(() => {});
     await ensureAppReleasesSchema(db).catch(() => {});
     await ensureGoogleOAuthTable(db).catch(() => {});
 
@@ -1724,18 +1769,41 @@ app.get("/api/custom-tools", requireAuth, async (c) => {
       description: "Dynamically authors missing custom tools with encrypted headers, saves to D1, executes immediately, and returns telemetry.",
       category: "Autonomous",
       isBuiltin: true
+    },
+    {
+      name: "Iterative Tool Upgrader",
+      slug: "upgrade_saved_tool",
+      description: "Loads any saved D1 tool, applies feature/security upgrades via active brain(s), bumps semantic version, and re-saves to Studio.",
+      category: "Autonomous",
+      isBuiltin: true
     }
   ];
 
   let customTools: any[] = [];
   if (db) {
     try {
-      const res: any = await db.prepare("SELECT * FROM steve_custom_tools ORDER BY createdAt DESC").all();
-      customTools = (res?.results || []).map((t: any) => ({
-        ...t,
-        headersEncrypted: isEncryptedPayload(t.headersJson),
-        headersJson: isEncryptedPayload(t.headersJson) ? '{"encrypted":"AES-256-GCM"}' : (t.headersJson && t.headersJson !== "{}" ? '{"masked":true}' : "{}"),
-      }));
+      await ensureCustomToolsColumns(db);
+      const res: any = await db.prepare("SELECT * FROM steve_custom_tools ORDER BY updatedAt DESC, createdAt DESC").all();
+      customTools = (res?.results || []).map((t: any) => {
+        let parsedFiles: Record<string, string> | undefined;
+        if (t.source_files_json) {
+          try {
+            const p = JSON.parse(String(t.source_files_json));
+            if (p && typeof p === "object" && Object.keys(p).length > 0) parsedFiles = p;
+          } catch {}
+        }
+        return {
+          ...t,
+          category: t.category || "custom",
+          version: t.version || "1.0.0",
+          entrypoint: t.entrypoint || "",
+          projectId: t.project_id || "",
+          sourceFiles: parsedFiles,
+          isEnabled: t.isEnabled !== 0,
+          headersEncrypted: isEncryptedPayload(t.headersJson),
+          headersJson: isEncryptedPayload(t.headersJson) ? '{"encrypted":"AES-256-GCM"}' : (t.headersJson && t.headersJson !== "{}" ? '{"masked":true}' : "{}"),
+        };
+      });
     } catch {}
   }
 
@@ -1753,32 +1821,81 @@ app.post("/api/custom-tools", requireAuth, async (c) => {
     const slug = String(body.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, "_")).trim();
     const description = String(body.description || "").trim();
     const endpointUrl = String(body.endpointUrl || "").trim();
-    const method = String(body.method || "POST").toUpperCase();
-    const rawHeaders = typeof body.headers === "object" ? body.headers : (() => { try { return JSON.parse(String(body.headersJson || "{}")); } catch { return {}; } })();
-    const headersJson = await encryptJsonPayload(rawHeaders || {}, c.env);
-    const schemaJson = typeof body.schema === "object" ? JSON.stringify(body.schema) : String(body.schemaJson || "{}");
-    const id = String(body.id || `tool_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const sourceFiles =
+      body.sourceFiles && typeof body.sourceFiles === "object"
+        ? body.sourceFiles
+        : (() => {
+            try { return JSON.parse(String(body.source_files_json || "{}")); } catch { return {}; }
+          })();
 
-    if (!endpointUrl) {
-      return c.json({ error: "endpointUrl is required" }, 400);
+    if (!endpointUrl && (!sourceFiles || Object.keys(sourceFiles).length === 0)) {
+      return c.json({ error: "endpointUrl or sourceFiles is required" }, 400);
     }
 
-    await db.prepare(`
-      INSERT INTO steve_custom_tools (id, name, slug, description, endpointUrl, method, headersJson, schemaJson, isEnabled, createdAt, updatedAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      ON CONFLICT(slug) DO UPDATE SET
-        name = excluded.name,
-        description = excluded.description,
-        endpointUrl = excluded.endpointUrl,
-        method = excluded.method,
-        headersJson = excluded.headersJson,
-        schemaJson = excluded.schemaJson,
-        updatedAt = CURRENT_TIMESTAMP
-    `).bind(id, name, slug, description, endpointUrl, method, headersJson, schemaJson).run();
+    const rawHeaders = typeof body.headers === "object" ? body.headers : (() => { try { return JSON.parse(String(body.headersJson || "{}")); } catch { return {}; } })();
+    const rawSchema = typeof body.schema === "object" ? body.schema : (() => { try { return JSON.parse(String(body.schemaJson || "{}")); } catch { return {}; } })();
+    const saved = await autoSaveCustomToolAndSkill(db, c.env, {
+      id: body.id ? String(body.id) : undefined,
+      name,
+      slug,
+      description: description || `${name} autonomous tool`,
+      category: String(body.category || "custom"),
+      version: String(body.version || "1.0.0"),
+      endpointUrl: endpointUrl || "internal:studio",
+      method: String(body.method || "POST").toUpperCase(),
+      headers: rawHeaders || {},
+      schema: rawSchema || {},
+      sourceFiles,
+      entrypoint: body.entrypoint ? String(body.entrypoint) : undefined,
+      projectId: body.projectId ? String(body.projectId) : undefined,
+    });
 
-    return c.json({ success: true, tool: { id, name, slug, description, endpointUrl, method, encrypted: true } });
+    return c.json({
+      success: true,
+      tool: {
+        id: saved.id,
+        name,
+        slug: saved.slug,
+        description,
+        endpointUrl: endpointUrl || "internal:studio",
+        method: String(body.method || "POST").toUpperCase(),
+        category: String(body.category || "custom"),
+        version: saved.version,
+        sourceFiles,
+        projectId: body.projectId || "",
+        isEnabled: true,
+        encrypted: true,
+      },
+    });
   } catch (err: any) {
     return c.json({ error: "Failed to create custom tool", details: err.message }, 500);
+  }
+});
+
+app.post("/api/custom-tools/:id/upgrade", requireAuth, async (c) => {
+  const db = c.env.DB || (c.env as any).STEVE_DB;
+  if (!db) return c.json({ error: "Database not connected" }, 500);
+  await ensureDatabaseSchema(db);
+
+  try {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    const instructions = String(body.instructions || body.prompt || "").trim();
+    if (!instructions) {
+      return c.json({ error: "Upgrade instructions are required" }, 400);
+    }
+
+    const result = await upgradeCustomToolById(db, c.env, {
+      idOrSlug: id,
+      instructions,
+      targetAndroidApi: body.targetAndroidApi ? Number(body.targetAndroidApi) : 36,
+      overrideFiles: body.files && typeof body.files === "object" ? body.files : undefined,
+    });
+
+    return c.json({ success: true, ...result });
+  } catch (err: any) {
+    const status = err?.status || (err?.offline ? 503 : 400);
+    return c.json({ success: false, error: err?.message || "Failed to upgrade tool" }, status as any);
   }
 });
 
@@ -2262,6 +2379,29 @@ app.post("/api/browser/close", requireAuth, async (c) => {
   return c.json(data, 200);
 });
 
+app.post("/api/browser/interactive/start", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/interactive/start", body, "POST");
+  return c.json(data, 200);
+});
+
+app.post("/api/browser/interactive/navigate", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/interactive/navigate", body, "POST");
+  return c.json(data, 200);
+});
+
+app.post("/api/browser/interactive/input", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/interactive/input", body, "POST");
+  return c.json(data, 200);
+});
+
+app.get("/api/browser/interactive/frame", requireAuth, async (c) => {
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/browser/interactive/frame", undefined, "GET");
+  return c.json(data, 200);
+});
+
 // POST /api/local/write-project - Proxy project write requests to laptop Brain 2 engine via dynamic tunnel
 app.post("/api/local/write-project", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -2335,6 +2475,19 @@ app.post("/api/devices/wsl-exec", requireAuth, async (c) => {
     distro: body.distro,
     project_name: body.project_name || body.projectName,
   });
+  return c.json(data, 200);
+});
+
+app.get("/api/devices/screen", requireAuth, async (c) => {
+  const serial = c.req.query("device_serial") || c.req.query("serial") || "";
+  const qs = serial ? `?device_serial=${encodeURIComponent(serial)}` : "";
+  const { data } = await proxyToBrain2Engine(c.env, `/api/local/devices/screen${qs}`, undefined, "GET");
+  return c.json(data, 200);
+});
+
+app.post("/api/devices/input", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { data } = await proxyToBrain2Engine(c.env, "/api/local/devices/input", body, "POST");
   return c.json(data, 200);
 });
 
@@ -4235,6 +4388,19 @@ app.post("/api/builder/generate/stream", optionalAuth, async (c) => {
             await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
               .bind(projectId, sessionId).run().catch(() => {});
           }
+
+          if (body.saveAsTool === true || isToolArchetypePrompt(framework, effectiveFolderSlug, userPrompt)) {
+            await autoSaveCustomToolAndSkill(db, c.env, {
+              name: effectiveFolderSlug,
+              slug: effectiveFolderSlug.replace(/-/g, "_"),
+              description: userPrompt.slice(0, 140),
+              category: framework === "cybersecurity" ? "security" : framework === "desktop" ? "automation" : "tool",
+              version: "1.0.0",
+              endpointUrl: `studio:${projectId}`,
+              sourceFiles: files,
+              projectId,
+            }).catch(() => {});
+          }
         }
 
         await sendEvent({
@@ -4345,6 +4511,19 @@ app.post("/api/builder/generate", optionalAuth, async (c) => {
       if (body.sessionId) {
         await db.prepare("UPDATE chat_sessions SET active_project_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
           .bind(projectId, String(body.sessionId)).run().catch(() => {});
+      }
+
+      if (body.saveAsTool === true || isToolArchetypePrompt(framework, effectiveProjectName, userPrompt)) {
+        await autoSaveCustomToolAndSkill(db, c.env, {
+          name: effectiveProjectName,
+          slug: effectiveProjectName.replace(/-/g, "_"),
+          description: userPrompt.slice(0, 140),
+          category: framework === "cybersecurity" ? "security" : framework === "desktop" ? "automation" : "tool",
+          version: "1.0.0",
+          endpointUrl: `studio:${projectId}`,
+          sourceFiles: files,
+          projectId,
+        }).catch(() => {});
       }
     }
 

@@ -281,6 +281,11 @@ CREATE TABLE IF NOT EXISTS steve_custom_tools (
   method TEXT DEFAULT 'POST',
   headersJson TEXT DEFAULT '{}',
   schemaJson TEXT DEFAULT '{}',
+  category TEXT DEFAULT 'custom',
+  version TEXT DEFAULT '1.0.0',
+  source_files_json TEXT DEFAULT '{}',
+  entrypoint TEXT DEFAULT '',
+  project_id TEXT DEFAULT '',
   isEnabled INTEGER DEFAULT 1,
   createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP

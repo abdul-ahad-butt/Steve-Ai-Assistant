@@ -10,6 +10,7 @@ const compiledDir = path.resolve(__dirname, "..", ".tmp-tests");
 
 const orchestrator = require(path.join(compiledDir, "brainOrchestrator.js"));
 const releaseEngine = require(path.join(compiledDir, "releaseEngine.js"));
+const toolEngine = require(path.join(compiledDir, "toolEngine.js"));
 
 class MockKvNamespace {
   constructor(initial = {}) {
@@ -31,6 +32,8 @@ class MockReleaseDb {
     this.brainEndpoints = new Map();
     this.systemConfig = new Map();
     this.savedProjects = new Map();
+    this.customTools = new Map();
+    this.steveSkills = new Map();
     this.appReleases = [];
   }
 
@@ -61,11 +64,52 @@ class MockReleaseDb {
           if (prev) self.savedProjects.set(id, { ...prev, files_json, deploy_url, deploy_status: "published" });
           return { success: true };
         }
+        if (/^INSERT INTO steve_custom_tools/i.test(norm)) {
+          const [
+            id, name, slug, description, endpointUrl, method, headersJson, schemaJson,
+            category, version, source_files_json, entrypoint, project_id,
+          ] = this.params;
+          const prev = self.customTools.get(slug);
+          self.customTools.set(slug, {
+            id: prev?.id || id,
+            name,
+            slug,
+            description,
+            endpointUrl,
+            method,
+            headersJson,
+            schemaJson,
+            category,
+            version,
+            source_files_json,
+            entrypoint,
+            project_id: project_id || prev?.project_id || "",
+            isEnabled: 1,
+          });
+          return { success: true };
+        }
+        if (/^INSERT INTO steve_skills/i.test(norm)) {
+          const [id, name, slug, category, description, prompt_payload] = this.params;
+          self.steveSkills.set(slug, { id, name, slug, category, description, prompt_payload, is_enabled: 1 });
+          return { success: true };
+        }
+        if (/^INSERT OR REPLACE INTO saved_projects/i.test(norm)) {
+          const [id, session_id, name, slug, framework, files_json, deploy_url] = this.params;
+          self.savedProjects.set(id, { id, session_id, name, slug, framework, files_json, deploy_url });
+          return { success: true };
+        }
         return { success: true };
       },
       async first() {
         if (/FROM saved_projects WHERE id = \?/i.test(norm)) {
           return self.savedProjects.get(this.params[0]) ?? null;
+        }
+        if (/FROM steve_custom_tools/i.test(norm)) {
+          const [idOrSlug] = this.params;
+          for (const t of self.customTools.values()) {
+            if (t.id === idOrSlug || t.slug === idOrSlug) return t;
+          }
+          return null;
         }
         if (/SELECT version FROM app_releases WHERE project_id = \?/i.test(norm)) {
           const matching = self.appReleases.filter((r) => r.project_id === this.params[0]);
@@ -239,4 +283,58 @@ test("releaseEngine publishes v1.0.0 -> v1.1.0 OTA updates and idempotently embe
   const standalone = releaseEngine.buildStandaloneBundleHtml(manifest.files, "NetDiag");
   assert.match(standalone, /color: cyan/);
   assert.match(standalone, /SteveAutoUpdater/);
+});
+
+test("autoSaveCustomToolAndSkill & upgradeCustomToolById persist tool + skill and bump v1.0.0 -> v1.1.0", async () => {
+  const db = new MockReleaseDb();
+  const env = { ENCRYPTION_MASTER_KEY: "test_master_key_32_bytes_padding_ok!" };
+  const saved = await toolEngine.autoSaveCustomToolAndSkill(db, env, {
+    name: "Subdomain Link Auditor",
+    slug: "subdomain_link_auditor",
+    description: "Inspects links and HTTP headers",
+    category: "security",
+    sourceFiles: {
+      "index.html": "<!doctype html><html><body><h1>Scanner v1</h1></body></html>",
+      "app.js": "console.log('v1');",
+    },
+    projectId: "proj_sub_auditor",
+  });
+  assert.equal(saved.slug, "subdomain_link_auditor");
+  assert.equal(saved.version, "1.0.0");
+  assert.ok(db.steveSkills.has("tool_subdomain_link_auditor"));
+
+  const upgraded = await toolEngine.upgradeCustomToolById(db, env, {
+    idOrSlug: "subdomain_link_auditor",
+    instructions: "Add JSON export and CORS checker",
+    overrideFiles: {
+      "app.js": "console.log('v1.1 with CORS + JSON export');",
+    },
+  });
+  assert.equal(upgraded.tool.version, "1.1.0");
+  assert.match(upgraded.files["app.js"], /CORS/);
+  assert.match(db.steveSkills.get("tool_subdomain_link_auditor").name, /v1\.1\.0/);
+});
+
+test("markBrainOffline does not delete KV URLs on transient 530 and heartbeat beats same-second SQLite d1-config", async () => {
+  orchestrator.invalidateBrainUrl();
+  const kv = new MockKvNamespace({
+    STEVE_BRAIN1_RECORD: JSON.stringify({
+      url: "https://keep-persistent-colab.trycloudflare.com",
+      model: "empero-ai/Qwythos-9B-v2",
+      status: "online",
+      lastHeartbeat: Date.parse("2026-12-05T21:25:02.000Z"),
+      source: "auto-register",
+    }),
+  });
+  const db = new MockReleaseDb();
+  db.systemConfig.set("STEVE_COLAB_URL", {
+    key: "STEVE_COLAB_URL",
+    value: "https://older-stale-config.trycloudflare.com",
+    updated_at: "2026-12-05 21:25:02",
+  });
+
+  orchestrator.markBrainOffline("brain1", true, { KV_MEMORY: kv, DB: db }, true, "HTTP 530");
+  const resolved = await orchestrator.resolveDynamicBrainRecords({ KV_MEMORY: kv, DB: db }, true);
+  assert.equal(resolved.brain1.url, "https://keep-persistent-colab.trycloudflare.com");
+  assert.equal(resolved.brain1.source, "auto-register");
 });

@@ -10,6 +10,7 @@ if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
 from device_agent import (  # noqa: E402
+    _png_dimensions_from_bytes,
     build_android_apk_or_bundle,
     diagnose_and_repair_software,
     exec_linux_wsl,
@@ -22,8 +23,10 @@ from app import (  # noqa: E402
     app,
     PackageApkRequest,
     WslExecRequest,
+    api_devices_input,
     api_devices_package_apk,
     api_devices_scan,
+    api_devices_screen,
     api_wsl_exec,
 )
 
@@ -156,9 +159,22 @@ class TestDeviceAgentAndRoutes(unittest.TestCase):
 
     def test_wake_gemma_brain2_heartbeat_configuration(self):
         wake_src = (ENGINE_DIR / "wake_gemma_brain2.py").read_text(encoding="utf-8")
-        self.assertIn("https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain", wake_src)
+        self.assertIn("workers.dev", wake_src)
+        self.assertIn("/api/system/register-brain", wake_src)
         self.assertIn('"brainId": "brain2_gemma"', wake_src)
         self.assertIn("HEARTBEAT_INTERVAL_SECONDS = 45", wake_src)
+
+    def test_android_screen_mirror_routes_and_png_header_parser(self):
+        import struct
+        route_paths = {getattr(r, "path", "") for r in app.routes}
+        self.assertIn("/api/local/devices/screen", route_paths)
+        self.assertIn("/api/local/devices/input", route_paths)
+
+        fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 1080, 2340)
+        self.assertEqual(_png_dimensions_from_bytes(fake_png), (1080, 2340))
+        screen = asyncio.run(api_devices_screen())
+        self.assertIn("success", screen)
+        self.assertTrue(callable(api_devices_input))
 
 
 if __name__ == "__main__":

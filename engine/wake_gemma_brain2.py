@@ -14,9 +14,36 @@ import urllib.request
 import urllib.error
 import subprocess
 import shutil
+from pathlib import Path
 
-ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENGINE_PATH = Path(__file__).resolve().parent
+ENGINE_DIR = str(ENGINE_PATH)
+REPO_DIR = str(ENGINE_PATH.parent)
+
+
+def _load_dotenv_files() -> None:
+    """Loads engine/.env and repo/.env cleanly regardless of launch CWD (e.g. Windows Task Scheduler)."""
+    for env_path in (ENGINE_PATH / ".env", ENGINE_PATH.parent / ".env"):
+        if not env_path.is_file():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                k = key.strip()
+                v = val.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+        except Exception:
+            pass
+
+
+_load_dotenv_files()
+
 LOG_FILE = os.path.join(ENGINE_DIR, "wake_gemma.log")
+STATUS_FILE = os.path.join(ENGINE_DIR, "brain2_status.log")
 INFO_FILE = os.path.join(ENGINE_DIR, "tunnel_info.json")
 PID_FILE = os.path.join(ENGINE_DIR, "wake_gemma.pid")
 
@@ -31,22 +58,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger("wake_gemma")
 
-VENV_PYTHON = os.path.join(ENGINE_DIR, ".venv", "Scripts", "python.exe")
+VENV_PYTHON = str(ENGINE_PATH / ".venv" / "Scripts" / "python.exe")
 if not os.path.exists(VENV_PYTHON):
     VENV_PYTHON = sys.executable
 
-CLOUDFLARED_EXE = os.path.join(ENGINE_DIR, "cloudflared.exe")
+BIN_CLOUDFLARED_EXE = str(ENGINE_PATH / "bin" / "cloudflared.exe")
+CLOUDFLARED_EXE = str(ENGINE_PATH / "cloudflared.exe")
 CLOUDFLARED_DOWNLOAD_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
 TUNNEL_URL_REGEX = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
+WORKER_BASE = os.getenv("STEVE_WORKER_URL", "https://steve-ai-assistant.ahad35738.workers.dev").rstrip("/")
 REGISTER_ENDPOINTS = [
-    os.getenv("STEVE_REGISTER_URL", "https://steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain"),
+    os.getenv("STEVE_REGISTER_URL", f"{WORKER_BASE}/api/system/register-brain"),
     "https://steve-ai-assistant.pages.dev/api/system/register-brain",
-    "https://steve-ai-assistant.ahad35738.workers.dev/api/brain/register",
+    f"{WORKER_BASE}/api/brain/register",
     "https://steve-ai-assistant.pages.dev/api/brain/register",
 ]
-AUTH_LOGIN_URL = os.getenv("STEVE_AUTH_URL", "https://steve-ai-assistant.ahad35738.workers.dev/api/auth/login")
-SYNC_KEY = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+AUTH_LOGIN_URL = os.getenv("STEVE_AUTH_URL", f"{WORKER_BASE}/api/auth/login")
+SYNC_KEY = os.getenv("STEVE_BRAIN_SYNC_KEY") or os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
 ADMIN_USERNAME = os.getenv("STEVE_ADMIN_USERNAME", "steve_admin")
 ADMIN_PASSWORD = os.getenv("STEVE_ADMIN_PASSWORD", "")
 LOCAL_HEALTH_URL = "http://127.0.0.1:8000/health"
@@ -153,22 +182,42 @@ def start_local_engine() -> subprocess.Popen:
     return proc
 
 
+def _write_status_log(state: str, tunnel_url: str = "", registered: bool = False, detail: str = "") -> None:
+    try:
+        entry = {
+            "state": state,
+            "pid": os.getpid(),
+            "model": _get_local_engine_model() if is_local_engine_healthy(timeout=1.2) else "Gemma-4-12B-IT",
+            "localEngineHealthy": is_local_engine_healthy(timeout=1.2),
+            "tunnelUrl": tunnel_url,
+            "registered": registered,
+            "detail": detail,
+            "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        with open(STATUS_FILE, "w", encoding="utf-8") as sf:
+            json.dump(entry, sf, indent=2)
+    except Exception:
+        pass
+
+
 def ensure_cloudflared_installed() -> str:
-    # 1. Check local engine/cloudflared.exe
-    if os.path.exists(CLOUDFLARED_EXE):
-        return CLOUDFLARED_EXE
+    # 1. Check engine/bin/cloudflared.exe and engine/cloudflared.exe
+    for candidate in (BIN_CLOUDFLARED_EXE, CLOUDFLARED_EXE):
+        if os.path.exists(candidate):
+            return candidate
 
     # 2. Check PATH
     system_cf = shutil.which("cloudflared")
     if system_cf:
         return system_cf
 
-    # 3. Download official binary
-    logger.info("cloudflared.exe not found. Downloading official Cloudflare tunnel binary...")
+    # 3. Download official binary into engine/bin/cloudflared.exe
+    os.makedirs(os.path.dirname(BIN_CLOUDFLARED_EXE), exist_ok=True)
+    logger.info("cloudflared.exe not found. Downloading official Cloudflare tunnel binary into engine/bin/...")
     try:
-        urllib.request.urlretrieve(CLOUDFLARED_DOWNLOAD_URL, CLOUDFLARED_EXE)
-        logger.info(f"cloudflared.exe downloaded successfully to {CLOUDFLARED_EXE}")
-        return CLOUDFLARED_EXE
+        urllib.request.urlretrieve(CLOUDFLARED_DOWNLOAD_URL, BIN_CLOUDFLARED_EXE)
+        logger.info(f"cloudflared.exe downloaded successfully to {BIN_CLOUDFLARED_EXE}")
+        return BIN_CLOUDFLARED_EXE
     except Exception as e:
         logger.error(f"Failed to download cloudflared.exe: {e}")
         raise RuntimeError("cloudflared.exe is required for remote tunnel auto-registration.")
@@ -272,11 +321,14 @@ def register_tunnel_with_edge(tunnel_url: str) -> bool:
                 if resp.status in (200, 201):
                     res_data = json.loads(resp.read().decode("utf-8"))
                     logger.info(f"Brain 2 LIVE & SYNCED -> {ep} ({model_name}): {res_data.get('message', 'OK')}")
+                    _write_status_log("online", tunnel_url, True, f"Synced to {ep}")
                     success = True
                     break
         except Exception as e:
             logger.warning(f"Registration probe to {ep} failed: {e}")
 
+    if not success:
+        _write_status_log("degraded", tunnel_url, False, "All registration endpoints unreachable")
     return success
 
 

@@ -156,9 +156,9 @@ let activeRecordCache: { brain1: BrainRegistrationRecord; brain2: BrainRegistrat
 let lastUrlCacheTime = 0;
 
 let cachedTopology: BrainTopology | null = null;
-const URL_CACHE_TTL_MS = 3000;
-const TOPOLOGY_CACHE_TTL_MS = 4000;
-const HEALTH_PROBE_TIMEOUT_MS = 4000; // Tolerates cross-region Cloudflare Tunnel + Colab latency
+const URL_CACHE_TTL_MS = 2000;
+const TOPOLOGY_CACHE_TTL_MS = 3000;
+const HEALTH_PROBE_TIMEOUT_MS = 6000; // Clean 6000ms timeout across Colab & Quick Tunnels
 const INFERENCE_TIMEOUT_MS = 180000; // 180s ceiling for unlocked multi-file generation
 
 export function isLoopbackUrl(raw?: string | null): boolean {
@@ -204,9 +204,14 @@ function emptyBrainRecord(defaultModel: string): BrainRegistrationRecord {
 function parseTimestampMs(raw: unknown): number {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "string" && raw.trim()) {
-    const n = Number(raw);
+    const trimmed = raw.trim();
+    const n = Number(trimmed);
     if (Number.isFinite(n) && n > 1e12) return n;
-    const t = Date.parse(raw);
+    // SQLite CURRENT_TIMESTAMP produces "YYYY-MM-DD HH:MM:SS" in UTC without Z suffix
+    const sqliteNormalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+    const t = Date.parse(sqliteNormalized);
     if (!Number.isNaN(t)) return t;
   }
   return 0;
@@ -250,10 +255,26 @@ function parseRecordCandidate(
   };
 }
 
+function sourcePriorityRank(source: string): number {
+  if (source === "auto-register" || source === "kv-heartbeat" || source === "d1-endpoints") return 3;
+  if (source === "manual-settings" || source === "kv-url") return 2;
+  if (source === "d1-config") return 1;
+  return 0;
+}
+
 function pickFresherRecord(candidates: Array<BrainRegistrationRecord | null>, defaultModel: string): BrainRegistrationRecord {
   const valid = candidates.filter((c): c is BrainRegistrationRecord => Boolean(c && c.url));
   if (valid.length === 0) return emptyBrainRecord(defaultModel);
-  valid.sort((a, b) => (b.lastHeartbeat || 0) - (a.lastHeartbeat || 0));
+  valid.sort((a, b) => {
+    const tA = a.lastHeartbeat || 0;
+    const tB = b.lastHeartbeat || 0;
+    // Treat timestamps within SQLite 1s resolution as ties and prefer structured heartbeat records
+    if (Math.abs(tB - tA) <= 1500) {
+      const rankDiff = sourcePriorityRank(b.source) - sourcePriorityRank(a.source);
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return tB - tA;
+  });
   return valid[0];
 }
 
@@ -434,8 +455,11 @@ async function probeSingleBrain(
   };
 
   let probeRes = await tryProbe("/health");
-  if (probeRes.res && (probeRes.res.status === 404 || probeRes.res.status === 405)) {
+  if (probeRes.res && (probeRes.res.status === 404 || probeRes.res.status === 405 || probeRes.res.status === 501)) {
     probeRes = await tryProbe("/v1/models");
+  }
+  if (probeRes.res && (probeRes.res.status === 404 || probeRes.res.status === 405 || probeRes.res.status === 501)) {
+    probeRes = await tryProbe("/");
   }
 
   const latencyMs = Date.now() - start;
@@ -486,8 +510,8 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
   const { brain1: rec1, brain2: rec2 } = await resolveDynamicBrainRecords(env, forceRefresh);
 
   const [b1Result, b2Result] = await Promise.allSettled([
-    probeSingleBrain(rec1.url, forceRefresh ? 4500 : HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
-    probeSingleBrain(rec2.url, forceRefresh ? 4500 : HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
+    probeSingleBrain(rec1.url, HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
+    probeSingleBrain(rec2.url, HEALTH_PROBE_TIMEOUT_MS, allowLoopback),
   ]);
 
   const b1Health =
@@ -574,9 +598,10 @@ export function markBrainOffline(
 ): void {
   if (clearCachedUrl) {
     invalidateBrainUrl(brainId);
-    if (purgePersistent && env) {
-      void purgeStaleBrainUrlInStorage(env, brainId);
-    }
+    // Keep persistent KV/D1 records intact unless explicitly requested during administrative cleanup
+    // so live telemetry reports the exact registered URL & HTTP 530 reason instead of falling back to stale defaults.
+    void purgePersistent;
+    void env;
   }
   if (!cachedTopology) return;
   if (brainId === "brain1") {
@@ -1439,27 +1464,35 @@ export async function orchestrateChatStream(
         }
 
         if (!currentResp) {
-          // Non-stream single-hop fallback on active brain when /stream endpoint wasn't available
-          const res =
-            currentBrain === "brain1"
-              ? await queryBrain1(currentUrl, options.messages, options, effectiveSystemPrompt, undefined, env)
-              : await queryBrain2(currentUrl, options.messages, options, effectiveSystemPrompt, undefined, env);
-          combinedRawParts.push(res.text);
-          sendEvent({ type: "token", content: res.text });
-          const toolRun = await runAutonomousToolLoop(res.text, env, db, providerName, latestUserMsg, options.sessionId, seenSignatures);
-          allExecutions.push(...toolRun.toolExecutions);
-          for (const exec of toolRun.toolExecutions) {
-            sendEvent({
-              type: "tool_result",
-              hop: 1,
-              tool: exec.tool,
-              result: exec.output,
-              formattedSummary: exec.formattedSummary,
-              success: exec.status === "success",
-            });
+          // Multi-hop fallback on active brain when upstream SSE stream endpoint is unavailable
+          let hopMsgs: ChatMessage[] = [...options.messages];
+          for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS; hop++) {
+            const res =
+              currentBrain === "brain1"
+                ? await queryBrain1(currentUrl, hopMsgs, options, effectiveSystemPrompt, undefined, env)
+                : await queryBrain2(currentUrl, hopMsgs, options, effectiveSystemPrompt, undefined, env);
+            combinedRawParts.push(res.text);
+            sendEvent({ type: "token", content: res.text });
+            const toolRun = await runAutonomousToolLoop(res.text, env, db, providerName, latestUserMsg, options.sessionId, seenSignatures);
+            allExecutions.push(...toolRun.toolExecutions);
+            for (const exec of toolRun.toolExecutions) {
+              sendEvent({
+                type: "tool_result",
+                hop,
+                tool: exec.tool,
+                result: exec.output,
+                formattedSummary: exec.formattedSummary,
+                success: exec.status === "success",
+              });
+            }
+            const clean = stripInternalTags(toolRun.finalText);
+            if (clean) combinedCleanParts.push(clean);
+            if (!shouldContinueAutonomousHop(res.text, toolRun.toolExecutions, hop)) {
+              break;
+            }
+            hopMsgs.push({ role: "assistant", content: res.text });
+            hopMsgs.push({ role: "user", content: formatToolObservationPrompt(toolRun.toolExecutions, hop) });
           }
-          const clean = stripInternalTags(toolRun.finalText);
-          if (clean) combinedCleanParts.push(clean);
         }
 
         for (let hop = 1; hop <= MAX_AUTONOMOUS_HOPS && currentResp; hop++) {

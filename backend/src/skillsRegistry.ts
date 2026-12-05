@@ -112,7 +112,7 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
 
   const isCybersecurity = /\b(security|vuln|vulnerab|cve|exploit|penetrat|pentest|owasp|audit|jwt|auth|csrf|xss|sql.?inject|idor|cors|csp|hsts|waf|firewall|zero.?trust|hardening|threat|hack|bypass|bug|scanner|recon|header|appsec|bug.?bounty)\b/i.test(q);
   const isAppBuilding = /\b(build|create|scaffold|architect|make|develop|generate|app|website|site|web\s+app|chat\s+app|page|component|frontend|full.?stack|dashboard|saas|landing|react|vite|html|css|scanner|finder|checker|apk|mobile\s+app|desktop\s+app|tool\s+(?:that|which|to|for))\b/i.test(q);
-  const isToolCreation = /\b(create tool|custom tool|build tool|new tool|webhook|scaffold tool|connector|script|automate|automation)\b/i.test(q);
+  const isToolCreation = /\b(create tool|custom tool|build tool|new tool|webhook|scaffold tool|connector|script|automate|automation|upgrade.*tool|saved tool)\b/i.test(q);
   const isApiTesting = /\b(test api|curl|http|request|endpoint|rest|get request|post request|api response|status code|latency)\b/i.test(q);
   const isMobile3d = /\b(mobile|android|ios|pwa|apk|capacitor|adb|responsive|touch|three\.?js|webgl|3d|canvas|animation|tilt|shader)\b/i.test(q);
   const isBusiness = /\b(excel|formula|model|financial|saas|pricing|revenue|arr|mrr|ltv|cac|business|strategy|market|pitch)\b/i.test(q);
@@ -137,7 +137,7 @@ export function analyzeUserIntent(query: string): IntentAnalysis {
   }
   if (isToolCreation) {
     boostedSkills.push("tool_smith_and_automation");
-    suggestedTools.push("synthesize_and_run_tool", "self_evolve_skill");
+    suggestedTools.push("synthesize_and_run_tool", "upgrade_saved_tool", "self_evolve_skill");
   }
   if (isApiTesting) {
     suggestedTools.push("http_api_tester");
@@ -265,6 +265,9 @@ Available Executable Tools:
 24. **publish_and_share_app**:
    - Usage: Publish any generated App Builder project into a versioned shareable release (\`https://steve-ai-assistant.pages.dev/install/:projectId\`) with QR code, Android 12–16 API compatibility, automatic OTA \`SteveAutoUpdater\`, and optional direct \`adb install -r\` onto a plugged Android phone.
    - Args: \`{ "projectId": "proj_...", "version": "optional_1.1.0", "bump": "patch"|"minor", "changelog": "...", "targetOs": "android"|"ios"|"web"|"desktop", "minAndroidApi": 31, "maxAndroidApi": 36, "autoInstallToAndroid": false }\`
+25. **upgrade_saved_tool**:
+   - Usage: Load any saved custom tool from D1 \`steve_custom_tools\`, apply requested feature upgrades using active brain(s), bump semantic version (\`v1.0.0\` → \`v1.1.0\`), and save back to D1 + Skills & Tools + Studio project.
+   - Args: \`{ "toolId": "tool_id_or_slug", "name": "optional_tool_name", "instructions": "Exact features or fixes to add" }\`
 
 Guidelines for Multi-Hop Tool Invocation (Up to 8 Autonomous Hops):
 - Deliver crisp reasoning, emit \`<tool_call>...</tool_call>\`, and inspect returned tool results.

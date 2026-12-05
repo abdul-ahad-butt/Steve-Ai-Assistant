@@ -24,10 +24,12 @@ from agent_loop import agent_loop
 from browser_agent import browser_agent
 from device_agent import (
     build_android_apk_or_bundle,
+    capture_android_screen,
     diagnose_and_repair_software,
     exec_linux_wsl,
     install_or_deploy_to_device,
     scan_connected_devices,
+    send_android_input,
 )
 
 logging.basicConfig(
@@ -1222,6 +1224,67 @@ async def api_browser_close():
     return await browser_agent.close()
 
 
+class InteractiveBrowserStartRequest(BaseModel):
+    url: Optional[str] = "https://www.google.com"
+    preset: Optional[str] = "desktop"
+    viewport: Optional[Dict[str, int]] = None
+
+
+class InteractiveBrowserNavigateRequest(BaseModel):
+    target: Optional[str] = None
+    url: Optional[str] = None
+    preset: Optional[str] = None
+    viewport: Optional[Dict[str, int]] = None
+
+
+class InteractiveBrowserInputRequest(BaseModel):
+    action: str
+    x: Optional[float] = None
+    y: Optional[float] = None
+    deltaY: Optional[int] = None
+    text: Optional[str] = None
+    key: Optional[str] = None
+    submit: Optional[bool] = False
+    preset: Optional[str] = None
+
+
+@app.post("/api/local/browser/interactive/start")
+async def api_browser_interactive_start(req: InteractiveBrowserStartRequest):
+    return await browser_agent.interactive_start(
+        url=req.url or "https://www.google.com",
+        preset=req.preset or "desktop",
+        viewport=req.viewport,
+    )
+
+
+@app.post("/api/local/browser/interactive/navigate")
+async def api_browser_interactive_navigate(req: InteractiveBrowserNavigateRequest):
+    return await browser_agent.interactive_navigate(
+        target=req.target or req.url or "https://www.google.com",
+        preset=req.preset,
+        viewport=req.viewport,
+    )
+
+
+@app.post("/api/local/browser/interactive/input")
+async def api_browser_interactive_input(req: InteractiveBrowserInputRequest):
+    return await browser_agent.interactive_input(
+        action=req.action,
+        x=req.x,
+        y=req.y,
+        delta_y=req.deltaY,
+        text=req.text,
+        key=req.key,
+        submit=bool(req.submit),
+        preset=req.preset,
+    )
+
+
+@app.get("/api/local/browser/interactive/frame")
+async def api_browser_interactive_frame():
+    return await browser_agent.interactive_frame()
+
+
 # -------------------------------------------------------------
 # PLUGGED DEVICE MANAGER, ADB INSTALLER, SOFTWARE DOCTOR & WSL
 # -------------------------------------------------------------
@@ -1305,6 +1368,36 @@ async def api_devices_package_apk(req: PackageApkRequest):
         min_sdk=req.min_sdk,
         target_sdk=req.target_sdk,
         install_on_device=req.install_on_device,
+        device_serial=req.device_serial,
+    )
+
+
+class AndroidTouchInputRequest(BaseModel):
+    action: str
+    x: Optional[int] = None
+    y: Optional[int] = None
+    endX: Optional[int] = None
+    endY: Optional[int] = None
+    text: Optional[str] = None
+    keyevent: Optional[str] = None
+    device_serial: Optional[str] = None
+
+
+@app.get("/api/local/devices/screen")
+async def api_devices_screen(device_serial: Optional[str] = None):
+    return await capture_android_screen(device_serial=device_serial)
+
+
+@app.post("/api/local/devices/input")
+async def api_devices_input(req: AndroidTouchInputRequest):
+    return await send_android_input(
+        action=req.action,
+        x=req.x,
+        y=req.y,
+        end_x=req.endX,
+        end_y=req.endY,
+        text=req.text,
+        keyevent=req.keyevent,
         device_serial=req.device_serial,
     )
 

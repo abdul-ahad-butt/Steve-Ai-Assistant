@@ -10,13 +10,14 @@ ENGINE_DIR = ROOT_DIR / "engine"
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-from browser_agent import BrowserAgentManager, browser_agent  # noqa: E402
+from browser_agent import BrowserAgentManager, browser_agent, resolve_navigation_url  # noqa: E402
 from app import (  # noqa: E402
     app,
     BrowserActRequest,
     BrowserNavigateRequest,
     api_browser_act,
     api_browser_close,
+    api_browser_interactive_frame,
     api_browser_navigate,
     api_browser_state,
 )
@@ -133,6 +134,19 @@ class TestBrowserAgentAndRoutes(unittest.TestCase):
                 await browser_agent.close()
 
         asyncio.run(_run_e2e())
+
+    def test_interactive_browser_routes_and_url_resolution(self):
+        route_paths = {getattr(r, "path", "") for r in app.routes}
+        self.assertIn("/api/local/browser/interactive/start", route_paths)
+        self.assertIn("/api/local/browser/interactive/navigate", route_paths)
+        self.assertIn("/api/local/browser/interactive/input", route_paths)
+        self.assertIn("/api/local/browser/interactive/frame", route_paths)
+
+        self.assertEqual(resolve_navigation_url("example.com"), "https://example.com")
+        self.assertEqual(resolve_navigation_url("https://steve-ai-assistant.pages.dev"), "https://steve-ai-assistant.pages.dev")
+        self.assertIn("https://www.google.com/search?q=cloudflare+workers", resolve_navigation_url("cloudflare workers"))
+        frame = asyncio.run(api_browser_interactive_frame())
+        self.assertIn("viewport", frame)
 
 
 if __name__ == "__main__":

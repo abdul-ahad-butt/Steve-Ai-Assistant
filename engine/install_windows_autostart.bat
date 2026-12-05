@@ -24,7 +24,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$vbs = 'Set WshShell = C
 if %ERRORLEVEL% NEQ 0 goto :write_error
 
 echo [2/4] Registering Windows Scheduled Task (SteveBrain2AutoWake ONLOGON)...
-schtasks /Create /TN "SteveBrain2AutoWake" /SC ONLOGON /TR "wscript.exe \"%SOURCE_VBS%\"" /F >nul 2>&1
+schtasks /Create /TN "SteveBrain2AutoWake" /SC ONLOGON /RL LIMITED /TR "wscript.exe \"%SOURCE_VBS%\"" /F >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
   echo       Scheduled Task registered cleanly!
 ) else (

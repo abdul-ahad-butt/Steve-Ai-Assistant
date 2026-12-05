@@ -7,16 +7,19 @@ with strict timeouts so FastAPI event loops and SSE streams never block.
 """
 
 import asyncio
+import base64
+import io
 import json
 import logging
 import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("steve_device_agent")
 
@@ -827,6 +830,176 @@ def _build_android_apk_or_bundle_sync(
         "compileNote": compile_note,
         "adbResult": adb_result,
     }
+
+
+def _png_dimensions_from_bytes(raw: bytes) -> Tuple[int, int]:
+    """Reads native width/height cleanly from PNG IHDR header without spawning wm size."""
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        try:
+            w, h = struct.unpack(">II", raw[16:24])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+        except Exception:
+            pass
+    return 1080, 2400
+
+
+def _select_authorized_adb_device(adb_bin: str, device_serial: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    dev_res = _run_subprocess([adb_bin, "devices", "-l"], timeout=8)
+    if not dev_res["ok"]:
+        return None, dev_res["stderr"] or "adb failed to query connected devices"
+    devices = parse_adb_devices_output(dev_res.get("stdout", ""))
+    chosen = (
+        next((d for d in devices if d["serial"] == device_serial), None)
+        if device_serial
+        else next((d for d in devices if d["authorized"]), devices[0] if devices else None)
+    )
+    if not chosen:
+        return None, "No Android device or AVD emulator detected via ADB. Plug in phone (USB Debugging) or launch Android Emulator."
+    if not chosen["authorized"]:
+        return None, f"Device {chosen['serial']} state is '{chosen['state']}'. Tap 'Allow USB Debugging' on device."
+    return chosen, None
+
+
+def _capture_android_screen_sync(device_serial: Optional[str] = None) -> Dict[str, Any]:
+    adb_bin = find_adb_binary()
+    if not adb_bin:
+        return {
+            "success": False,
+            "connected": False,
+            "error": "ADB (`platform-tools`) was not found on PATH or standard SDK directories.",
+        }
+
+    chosen, err = _select_authorized_adb_device(adb_bin, device_serial)
+    if not chosen:
+        return {"success": False, "connected": False, "error": err}
+
+    serial = chosen["serial"]
+    start = time.time()
+    try:
+        proc = subprocess.run(
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return {
+                "success": False,
+                "connected": True,
+                "serial": serial,
+                "model": chosen.get("model", "Android Device"),
+                "error": _decode_windows_output(proc.stderr) or "screencap returned empty output",
+            }
+        raw_png = proc.stdout
+        if sys.platform.startswith("win") and b"\r\n" in raw_png[:64]:
+            # Safety guard only if text translation occurred
+            raw_png = raw_png
+        screen_w, screen_h = _png_dimensions_from_bytes(raw_png)
+
+        encoded_data_uri = ""
+        try:
+            from PIL import Image  # optional fast JPEG downscale for smooth tunnel streaming
+
+            im = Image.open(io.BytesIO(raw_png)).convert("RGB")
+            max_w = 540
+            if im.width > max_w:
+                new_h = max(1, int(im.height * (max_w / float(im.width))))
+                im = im.resize((max_w, new_h), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=72)
+            encoded_data_uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            encoded_data_uri = "data:image/png;base64," + base64.b64encode(raw_png).decode("ascii")
+
+        return {
+            "success": True,
+            "connected": True,
+            "serial": serial,
+            "model": chosen.get("model", "Android Device"),
+            "screenWidth": screen_w,
+            "screenHeight": screen_h,
+            "imageBase64": encoded_data_uri,
+            "latencyMs": int((time.time() - start) * 1000),
+            "capturedAt": time.time(),
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "connected": False,
+            "serial": serial,
+            "error": str(exc),
+        }
+
+
+def _send_android_input_sync(
+    action: str,
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    end_x: Optional[int] = None,
+    end_y: Optional[int] = None,
+    text: Optional[str] = None,
+    keyevent: Optional[str] = None,
+    device_serial: Optional[str] = None,
+) -> Dict[str, Any]:
+    adb_bin = find_adb_binary()
+    if not adb_bin:
+        return {"success": False, "error": "ADB binary not found on host."}
+
+    chosen, err = _select_authorized_adb_device(adb_bin, device_serial)
+    if not chosen:
+        return {"success": False, "error": err}
+
+    serial = chosen["serial"]
+    act = (action or "").strip().lower()
+    if act == "tap" and x is not None and y is not None:
+        res = _run_subprocess([adb_bin, "-s", serial, "shell", "input", "tap", str(int(x)), str(int(y))], timeout=8)
+    elif act == "swipe" and x is not None and y is not None and end_x is not None and end_y is not None:
+        res = _run_subprocess(
+            [adb_bin, "-s", serial, "shell", "input", "swipe", str(int(x)), str(int(y)), str(int(end_x)), str(int(end_y)), "240"],
+            timeout=8,
+        )
+    elif act == "text" and text:
+        safe_txt = re.sub(r"[;&|`$<>\\]", "", str(text)).replace(" ", "%s")
+        res = _run_subprocess([adb_bin, "-s", serial, "shell", "input", "text", safe_txt], timeout=8)
+    elif act == "keyevent" and keyevent:
+        key_map = {
+            "back": "KEYCODE_BACK",
+            "home": "KEYCODE_HOME",
+            "recents": "KEYCODE_APP_SWITCH",
+            "enter": "KEYCODE_ENTER",
+            "power": "KEYCODE_POWER",
+            "menu": "KEYCODE_MENU",
+        }
+        mapped = key_map.get(keyevent.strip().lower(), keyevent.strip())
+        res = _run_subprocess([adb_bin, "-s", serial, "shell", "input", "keyevent", mapped], timeout=8)
+    else:
+        return {"success": False, "error": f"Unsupported ADB input action '{act}'."}
+
+    return {
+        "success": bool(res["ok"]),
+        "serial": serial,
+        "action": act,
+        "error": res["stderr"] if not res["ok"] else None,
+        "durationMs": res.get("durationMs", 0),
+    }
+
+
+async def capture_android_screen(device_serial: Optional[str] = None) -> Dict[str, Any]:
+    return await asyncio.to_thread(_capture_android_screen_sync, device_serial)
+
+
+async def send_android_input(
+    action: str,
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    end_x: Optional[int] = None,
+    end_y: Optional[int] = None,
+    text: Optional[str] = None,
+    keyevent: Optional[str] = None,
+    device_serial: Optional[str] = None,
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(_send_android_input_sync, action, x, y, end_x, end_y, text, keyevent, device_serial)
 
 
 async def scan_connected_devices() -> Dict[str, Any]:

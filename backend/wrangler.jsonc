@@ -25,7 +25,7 @@
     "TELEGRAM_BOT_TOKEN": "",
     "TELEGRAM_ALLOWED_CHAT_IDS": "",
     "TELEGRAM_SECRET_TOKEN": "steve_webhook_guard_token_2026",
-    "COLAB_QWYTHOS_API_URL": "https://supplemental-admit-rough-downloads.trycloudflare.com",
+    "COLAB_QWYTHOS_API_URL": "",
     "DUAL_BRAIN_MODE": "consensus"
   },
   "unsafe": {

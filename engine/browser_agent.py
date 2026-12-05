@@ -16,9 +16,31 @@ import shutil
 import time
 import urllib.request
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 logger = logging.getLogger("steve_browser_agent")
+
+INTERACTIVE_VIEWPORT_PRESETS: Dict[str, Dict[str, int]] = {
+    "desktop": {"width": 1280, "height": 800},
+    "web": {"width": 1280, "height": 800},
+    "android": {"width": 412, "height": 915},
+    "iphone": {"width": 390, "height": 844},
+    "tablet": {"width": 820, "height": 1180},
+}
+
+
+def resolve_navigation_url(raw_input: str) -> str:
+    """Normalizes URLs or converts plain search queries into Google Search URLs."""
+    text = (raw_input or "").strip()
+    if not text:
+        return "https://www.google.com"
+    parsed = urlparse(text)
+    if parsed.scheme in ("http", "https"):
+        return text
+    if " " not in text and "." in text and not text.startswith("."):
+        scheme = "http" if text.startswith(("localhost", "127.0.0.1")) else "https"
+        return f"{scheme}://{text}"
+    return f"https://www.google.com/search?q={quote_plus(text)}"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -431,6 +453,131 @@ class BrowserAgentManager:
             self._driver = "closed"
             self._last_screenshot_b64 = ""
             return {"success": True, "status": "closed"}
+
+    @staticmethod
+    def _resolve_preset_viewport(preset: Optional[str]) -> Optional[Dict[str, int]]:
+        if not preset:
+            return None
+        return INTERACTIVE_VIEWPORT_PRESETS.get(preset.strip().lower())
+
+    async def _interactive_snapshot(self, page: Any) -> Dict[str, Any]:
+        snap = await self._capture_snapshot(page)
+        can_go_back = False
+        try:
+            can_go_back = bool(await page.evaluate("() => window.history.length > 1"))
+        except Exception:
+            can_go_back = False
+        return {
+            "success": True,
+            "active": True,
+            "canGoBack": can_go_back,
+            "canGoForward": False,
+            **snap,
+        }
+
+    async def interactive_start(
+        self,
+        url: str = "https://www.google.com",
+        preset: str = "desktop",
+        viewport: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, Any]:
+        target = resolve_navigation_url(url)
+        vp = viewport or self._resolve_preset_viewport(preset) or INTERACTIVE_VIEWPORT_PRESETS["desktop"]
+        res = await self.navigate(url=target, viewport=vp, timeout_ms=20000)
+        res["preset"] = preset
+        return res
+
+    async def interactive_navigate(
+        self,
+        target: str,
+        preset: Optional[str] = None,
+        viewport: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, Any]:
+        resolved = resolve_navigation_url(target)
+        vp = viewport or self._resolve_preset_viewport(preset)
+        res = await self.navigate(url=resolved, viewport=vp, timeout_ms=20000)
+        if preset:
+            res["preset"] = preset
+        return res
+
+    async def interactive_input(
+        self,
+        action: str,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        delta_y: Optional[int] = None,
+        text: Optional[str] = None,
+        key: Optional[str] = None,
+        submit: bool = False,
+        preset: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        act = (action or "").strip().lower()
+        if not act:
+            return {"success": False, "error": "Interactive action is required (click, scroll, type, key, back, forward, reload, resize)."}
+
+        async with self._lock:
+            try:
+                vp = self._resolve_preset_viewport(preset)
+                page = await self._ensure_page(viewport=vp)
+                if not page.url or page.url == "about:blank":
+                    await page.goto("https://www.google.com", wait_until="domcontentloaded", timeout=15000)
+
+                if act == "click" and x is not None and y is not None:
+                    px = max(1, min(int(round(float(x))), self._viewport["width"] - 1))
+                    py = max(1, min(int(round(float(y))), self._viewport["height"] - 1))
+                    await page.mouse.click(px, py)
+                    await page.wait_for_timeout(350)
+                elif act == "scroll":
+                    dy = int(delta_y if delta_y is not None else 360)
+                    await page.mouse.wheel(0, dy)
+                    await page.wait_for_timeout(160)
+                elif act == "type" and text:
+                    await page.keyboard.type(str(text), delay=18)
+                    if submit:
+                        await page.keyboard.press("Enter")
+                        await page.wait_for_timeout(450)
+                elif act == "key" and (key or text):
+                    await page.keyboard.press(str(key or text))
+                    await page.wait_for_timeout(300)
+                elif act == "back":
+                    await page.go_back(wait_until="domcontentloaded", timeout=12000)
+                    await page.wait_for_timeout(250)
+                elif act == "forward":
+                    await page.go_forward(wait_until="domcontentloaded", timeout=12000)
+                    await page.wait_for_timeout(250)
+                elif act == "reload":
+                    await page.reload(wait_until="domcontentloaded", timeout=15000)
+                    await page.wait_for_timeout(300)
+                elif act == "resize" and vp:
+                    await page.set_viewport_size(vp)
+                    await page.wait_for_timeout(180)
+                else:
+                    return {"success": False, "error": f"Unsupported or incomplete interactive input '{act}'."}
+
+                return await self._interactive_snapshot(page)
+            except Exception as err:
+                return {
+                    "success": False,
+                    "error": str(err),
+                    "url": self._last_url,
+                    "title": self._last_title,
+                    "viewport": self._viewport,
+                    "screenshotBase64": self._last_screenshot_b64,
+                }
+
+    async def interactive_frame(self) -> Dict[str, Any]:
+        async with self._lock:
+            if self._page is None or self._page.is_closed():
+                return {
+                    "success": False,
+                    "active": False,
+                    "url": self._last_url,
+                    "title": self._last_title,
+                    "viewport": self._viewport,
+                    "screenshotBase64": self._last_screenshot_b64,
+                    "error": "Interactive browser session not started yet.",
+                }
+            return await self._interactive_snapshot(self._page)
 
 
 browser_agent = BrowserAgentManager()

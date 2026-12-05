@@ -110,9 +110,44 @@ export interface SteveCustomToolItem {
   method: "GET" | "POST" | "PUT" | "DELETE";
   headersJson?: string;
   schemaJson?: string;
+  category?: string;
+  version?: string;
+  sourceFiles?: Record<string, string>;
+  entrypoint?: string;
+  projectId?: string;
   isEnabled: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface InteractiveBrowserFrame {
+  success?: boolean;
+  active?: boolean;
+  preset?: string;
+  url?: string;
+  title?: string;
+  driver?: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  viewport?: { width: number; height: number };
+  domSummary?: string;
+  screenshotBase64?: string;
+  consoleErrors?: string[];
+  error?: string;
+  latencyMs?: number;
+}
+
+export interface AndroidScreenFrame {
+  success?: boolean;
+  connected?: boolean;
+  serial?: string;
+  model?: string;
+  screenWidth?: number;
+  screenHeight?: number;
+  imageBase64?: string;
+  latencyMs?: number;
+  capturedAt?: number;
+  error?: string;
 }
 
 export interface SteveBuiltinToolItem {
@@ -985,6 +1020,24 @@ export const api = {
     });
   },
 
+  async upgradeCustomTool(
+    id: string,
+    instructions: string,
+    targetAndroidApi = 36
+  ): Promise<{
+    success: boolean;
+    tool: SteveCustomToolItem;
+    projectId?: string;
+    files?: Record<string, string>;
+    providerUsed?: string;
+    error?: string;
+  }> {
+    return this.request(`/api/custom-tools/${encodeURIComponent(id)}/upgrade`, {
+      method: "POST",
+      body: JSON.stringify({ instructions, targetAndroidApi }),
+    });
+  },
+
   async executeTool(tool: string, args: Record<string, any> = {}): Promise<ToolExecutionItem> {
     return this.request<ToolExecutionItem>("/api/tools/execute", {
       method: "POST",
@@ -1299,6 +1352,7 @@ export const api = {
       projectName?: string;
       sessionId?: string;
       targetAndroidApi?: number;
+      saveAsTool?: boolean;
       attachments?: AttachmentItem[];
       images?: string[];
       signal?: AbortSignal;
@@ -1318,6 +1372,7 @@ export const api = {
           prompt,
           framework,
           targetAndroidApi: options.targetAndroidApi || 36,
+          saveAsTool: options.saveAsTool,
           projectName: options.projectName,
           sessionId: options.sessionId,
           attachments: options.attachments,
@@ -1738,6 +1793,48 @@ export const api = {
     return this.request("/api/browser/close", { method: "POST", body: JSON.stringify({}) });
   },
 
+  async interactiveBrowserStart(params: {
+    url?: string;
+    preset?: string;
+    viewport?: { width: number; height: number };
+  }): Promise<InteractiveBrowserFrame> {
+    return this.request<InteractiveBrowserFrame>("/api/browser/interactive/start", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async interactiveBrowserNavigate(params: {
+    target: string;
+    preset?: string;
+    viewport?: { width: number; height: number };
+  }): Promise<InteractiveBrowserFrame> {
+    return this.request<InteractiveBrowserFrame>("/api/browser/interactive/navigate", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async interactiveBrowserInput(params: {
+    action: "click" | "scroll" | "type" | "key" | "back" | "forward" | "reload" | "resize";
+    x?: number;
+    y?: number;
+    deltaY?: number;
+    text?: string;
+    key?: string;
+    submit?: boolean;
+    preset?: string;
+  }): Promise<InteractiveBrowserFrame> {
+    return this.request<InteractiveBrowserFrame>("/api/browser/interactive/input", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async interactiveBrowserFrame(): Promise<InteractiveBrowserFrame> {
+    return this.request<InteractiveBrowserFrame>("/api/browser/interactive/frame", { method: "GET" });
+  },
+
   async getVaultNotes(): Promise<{ notes: VaultNoteItem[]; encrypted: boolean }> {
     return this.request("/api/vault/notes", { method: "GET" });
   },
@@ -1810,6 +1907,27 @@ export const api = {
     projectName?: string;
   }): Promise<WslExecResponse> {
     return this.request<WslExecResponse>("/api/devices/wsl-exec", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  async getDeviceScreen(deviceSerial?: string): Promise<AndroidScreenFrame> {
+    const qs = deviceSerial ? `?device_serial=${encodeURIComponent(deviceSerial)}` : "";
+    return this.request<AndroidScreenFrame>(`/api/devices/screen${qs}`, { method: "GET" });
+  },
+
+  async sendDeviceInput(params: {
+    action: "tap" | "swipe" | "keyevent" | "text";
+    x?: number;
+    y?: number;
+    endX?: number;
+    endY?: number;
+    text?: string;
+    keyevent?: string;
+    deviceSerial?: string;
+  }): Promise<{ success?: boolean; error?: string }> {
+    return this.request("/api/devices/input", {
       method: "POST",
       body: JSON.stringify(params),
     });

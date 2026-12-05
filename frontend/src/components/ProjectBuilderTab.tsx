@@ -348,6 +348,7 @@ export const ProjectBuilderTab: React.FC = () => {
   const [mobileTab, setMobileTab] = useState<"files" | "code" | "preview">("preview");
 
   // Local Engine Terminal execution states
+  const [shellMode, setShellMode] = useState<"powershell" | "wsl">("powershell");
   const [shellCommand, setShellCommand] = useState<string>("npm run start");
   const [isExecutingShell, setIsExecutingShell] = useState<boolean>(false);
   const [shellOutput, setShellOutput] = useState<{ stdout?: string; stderr?: string; exitCode?: number } | null>(null);
@@ -356,6 +357,7 @@ export const ProjectBuilderTab: React.FC = () => {
   const [copiedFile, setCopiedFile] = useState<boolean>(false);
   const [customPrompt, setCustomPrompt] = useState<string>("");
   const [appFramework, setAppFramework] = useState<string>("pwa");
+  const [autoSaveAsTool, setAutoSaveAsTool] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationStatus, setGenerationStatus] = useState<string | null>(null);
 
@@ -803,6 +805,7 @@ export const ProjectBuilderTab: React.FC = () => {
       const res = await api.generateAppStream(trimmed || "Build app based on attached files/screenshots", appFramework, {
         sessionId: localStorage.getItem("steve_active_session_id") || undefined,
         targetAndroidApi,
+        saveAsTool: autoSaveAsTool || appFramework === "cybersecurity" || appFramework === "desktop",
         attachments: currentAtts,
         images: imageUrls,
         signal: ctrl.signal,
@@ -1100,7 +1103,7 @@ export const ProjectBuilderTab: React.FC = () => {
     }
   };
 
-  // Run command in PowerShell via Cloudflare Worker proxy (never loopback from browser)
+  // Run command in PowerShell or Linux/WSL via Cloudflare Worker proxy (never loopback from browser)
   const handleRunPowerShell = async () => {
     setIsExecutingShell(true);
     setShellOutput(null);
@@ -1108,22 +1111,26 @@ export const ProjectBuilderTab: React.FC = () => {
     let completed = false;
 
     try {
-      const data = await api.execShellCommand(shellCommand, projectName);
+      const data =
+        shellMode === "wsl"
+          ? await api.execWsl({ command: shellCommand, projectName })
+          : await api.execShellCommand(shellCommand, projectName);
+      const exitVal = (data as any).exit_code ?? (data as any).exitCode ?? (data?.success === false ? 1 : 0);
       if (data && data.success !== false && !(data as { offline?: boolean }).offline) {
         setShellOutput({
           stdout: data.stdout,
           stderr: data.stderr,
-          exitCode: data.exit_code,
+          exitCode: exitVal,
         });
         completed = true;
       } else if (data && ((data as { stderr?: string; error?: string }).stderr || (data as { error?: string }).error)) {
         setShellOutput({
-          stdout: "",
+          stdout: (data as { stdout?: string }).stdout || "",
           stderr:
             (data as { stderr?: string }).stderr ||
             (data as { error?: string }).error ||
             "Brain 2 laptop engine is offline.",
-          exitCode: 1,
+          exitCode: exitVal || 1,
         });
         completed = true;
       }
@@ -1132,7 +1139,7 @@ export const ProjectBuilderTab: React.FC = () => {
     setIsExecutingShell(false);
     if (!completed) {
       setShellOutput({
-        stderr: "Failed to communicate with local engine. Ensure engine/app.py is running on port 8000.",
+        stderr: "Brain 2 laptop bridge unreachable. Start wake_gemma_brain2.py on Windows laptop.",
         exitCode: 1,
       });
     }
@@ -1444,6 +1451,9 @@ export const ProjectBuilderTab: React.FC = () => {
             onChange={(e) => {
               const nextFw = e.target.value;
               setAppFramework(nextFw);
+              if (nextFw === "cybersecurity" || nextFw === "desktop") {
+                setAutoSaveAsTool(true);
+              }
               if (nextFw === "ios") setViewportMode("iphone");
               else if (nextFw === "pwa") setViewportMode("android");
               else if (nextFw === "spa" || nextFw === "react" || nextFw === "desktop") setViewportMode("desktop");
@@ -1458,6 +1468,19 @@ export const ProjectBuilderTab: React.FC = () => {
             <option value="cybersecurity">🛡️ Security / AppSec Tool</option>
             <option value="react">⚛️ React / Modern UI</option>
           </select>
+
+          <label
+            className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-[#0b1320] border border-[#1f314f] text-[11px] font-mono text-slate-300 cursor-pointer hover:border-cyan-500/40"
+            title="Auto-save generated tool into Built-In Skills & Tools library for future runs and upgrades"
+          >
+            <input
+              type="checkbox"
+              checked={autoSaveAsTool}
+              onChange={(e) => setAutoSaveAsTool(e.target.checked)}
+              className="accent-cyan-400 cursor-pointer"
+            />
+            <span>Auto-Save Tool</span>
+          </label>
 
           {(appFramework === "pwa" || appFramework === "cybersecurity") && (
             <select
@@ -1757,13 +1780,41 @@ export const ProjectBuilderTab: React.FC = () => {
             />
           </div>
 
-          {/* Compact Terminal & PowerShell Bridge Footer */}
+          {/* Compact PowerShell & Linux (WSL) Execution Bridge Footer */}
           <div className="border-t border-cyber-border/70 bg-[#060a14] p-2.5 space-y-2 shrink-0">
-            <div className="flex items-center justify-between text-xs font-mono text-slate-400">
-              <span className="flex items-center space-x-1.5 font-bold text-slate-300">
-                <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-                <span>PowerShell Execution Bridge</span>
-              </span>
+            <div className="flex items-center justify-between gap-2 text-xs font-mono text-slate-400 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span className="flex items-center space-x-1.5 font-bold text-slate-300">
+                  <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Execution Bridge</span>
+                </span>
+                <div className="flex items-center bg-[#090f1d] border border-[#1e2d44] rounded-lg p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShellMode("powershell");
+                      if (shellCommand === "uname -a") setShellCommand("npm run start");
+                    }}
+                    className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                      shellMode === "powershell" ? "bg-cyan-500/25 text-cyan-200" : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    PowerShell
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShellMode("wsl");
+                      if (shellCommand === "npm run start") setShellCommand("uname -a");
+                    }}
+                    className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                      shellMode === "wsl" ? "bg-emerald-500/25 text-emerald-200" : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Linux (WSL)
+                  </button>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={handleRunPowerShell}
@@ -1771,17 +1822,22 @@ export const ProjectBuilderTab: React.FC = () => {
                 className="px-2.5 py-1 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 hover:text-white text-[11px] font-semibold flex items-center space-x-1 transition-all cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3 h-3 fill-cyan-400" />
-                <span>{isExecutingShell ? "Running..." : "Run in PowerShell"}</span>
+                <span>{isExecutingShell ? "Running..." : shellMode === "wsl" ? "Run in WSL" : "Run in PowerShell"}</span>
               </button>
             </div>
 
             <div className="flex items-center space-x-1.5 bg-[#090f1d] border border-[#1e2d44] rounded-xl px-2.5 py-1">
-              <span className="text-cyan-400 font-mono text-xs font-bold">PS &gt;</span>
+              <span className={`font-mono text-xs font-bold ${shellMode === "wsl" ? "text-emerald-400" : "text-cyan-400"}`}>
+                {shellMode === "wsl" ? "WSL $" : "PS >"}
+              </span>
               <input
                 type="text"
                 value={shellCommand}
                 onChange={(e) => setShellCommand(e.target.value)}
-                placeholder="Enter command (e.g. npx serve . or npm install)"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isExecutingShell) void handleRunPowerShell();
+                }}
+                placeholder={shellMode === "wsl" ? "Enter Linux/WSL command (e.g. uname -a && python3 --version)" : "Enter PowerShell command (e.g. npx serve . or adb devices)"}
                 className="flex-1 bg-transparent text-slate-200 font-mono text-xs outline-none"
               />
             </div>

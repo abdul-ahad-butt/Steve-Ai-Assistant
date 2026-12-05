@@ -573,6 +573,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -625,19 +626,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return "idle";
   }, [isListening, loading, isSpeaking]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
   useEffect(() => {
-    scrollToBottom();
+    if (messages.length === 0 && !loading) {
+      if (messagesScrollRef.current) {
+        messagesScrollRef.current.scrollTop = 0;
+      }
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
   // Keep textarea height synchronized and auto-expand without clipping
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.max(48, Math.min(textareaRef.current.scrollHeight, 160))}px`;
+      textareaRef.current.style.height = `${Math.max(42, Math.min(textareaRef.current.scrollHeight, 160))}px`;
     }
   }, [input]);
 
@@ -1266,9 +1269,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
       {/* Outer ChatView Canvas Container */}
-      <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 flex flex-col justify-between min-h-0">
+      <div className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 md:px-8 flex flex-col justify-between min-h-0">
         {/* Messages Scroll Area */}
-        <div className="flex-1 w-full overflow-y-auto space-y-6 py-6 pr-1 scanlines">
+        <div ref={messagesScrollRef} className="flex-1 w-full overflow-y-auto space-y-5 py-3 sm:py-5 pr-1 scanlines">
           {/* Active Project Card if associated with this session */}
           {activeProject && (
             <div className="mb-4">
@@ -1282,11 +1285,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {/* Empty State 3D Humanoid Avatar Hero — Never clips under top Navbar */}
+          {/* Empty State 3D Humanoid Avatar Hero — Anchored cleanly from top so Steve's head never clips */}
           {messages.length === 0 && !loading && (
-            <div className="min-h-full flex flex-col items-center justify-start pt-3 sm:pt-5 pb-4 px-4 select-none max-w-2xl mx-auto w-full animate-fade-in text-center">
+            <div className="w-full max-w-2xl mx-auto flex flex-col items-center justify-start pt-2 sm:pt-4 pb-3 px-2 sm:px-4 select-none animate-fade-in text-center shrink-0">
               {/* Interactive 3D Neural Canvas Avatar */}
-              <div className="mb-3 relative flex flex-col items-center">
+              <div className="mb-2.5 relative flex flex-col items-center shrink-0">
                 <SteveAvatar
                   status={avatarStatus}
                   size="md"
@@ -1828,8 +1831,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Bottom Dock Area (Sticky to bottom) */}
-      <div className="w-full pt-2 pb-6 space-y-3 flex-shrink-0">
+      {/* Bottom Dock Area (Compact & crisp) */}
+      <div className="w-full pt-1.5 pb-3 sm:pb-4 space-y-2 flex-shrink-0">
         {/* Camera / Vision Tray */}
         <VisionFeed
           isActive={isCameraActive}
@@ -1893,7 +1896,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onRemoveAttachment={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
         />
 
-        {/* Primary Input Bar (Supports Ctrl+V Paste & Drag-and-Drop) */}
+        {/* Primary Glassmorphic Composer (Auto-growing full-width prompt + compact action bar) */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -1906,31 +1909,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             const processed = await extractDropAttachments(e.dataTransfer);
             if (processed.length > 0) setAttachments((prev) => [...prev, ...processed]);
           }}
-          className={`w-full relative flex items-center gap-2 bg-[#0b1320]/95 backdrop-blur-md border rounded-2xl p-2 sm:p-2.5 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all ${
+          className={`w-full relative flex flex-col bg-[#0b1320]/95 backdrop-blur-md border rounded-2xl px-3 pt-2.5 pb-2 shadow-2xl focus-within:border-cyan-500/80 focus-within:ring-1 focus-within:ring-cyan-500/30 transition-all ${
             isDraggingFiles ? "border-cyan-400 ring-2 ring-cyan-400/50 bg-cyan-950/20" : "border-[#1e2d42]"
           }`}
         >
-          {/* Camera Snapshot & Multimodal Attachment Buttons */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={toggleCamera}
-              className={`p-2 rounded-xl transition-colors shrink-0 cursor-pointer ${
-                isCameraActive
-                  ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
-                  : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
-              }`}
-              title={isCameraActive ? "Close Vision Feed" : "Show Steve Camera Feed"}
-            >
-              <Camera className="w-5 h-5" />
-            </button>
-
-            <AttachmentButtons
-              onAddAttachments={(items) => setAttachments((prev) => [...prev, ...items])}
-            />
-          </div>
-
-          {/* Auto-Resizing Textarea with Ctrl+V Clipboard Paste */}
+          {/* Auto-Resizing Full-Width Textarea with Ctrl+V Clipboard Paste */}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -1938,7 +1921,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => {
               setInput(e.target.value);
               e.target.style.height = "auto";
-              e.target.style.height = `${Math.max(48, Math.min(e.target.scrollHeight, 160))}px`;
+              e.target.style.height = `${Math.max(42, Math.min(e.target.scrollHeight, 160))}px`;
             }}
             onPaste={async (e) => {
               const pasted = await extractClipboardAttachments(e.clipboardData);
@@ -1953,97 +1936,114 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ? "Listening to voice transcription..."
                 : "Instruct Steve, paste screenshot (Ctrl+V), or attach files/folder..."
             }
-            className="flex-1 bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-normal py-3 px-2 min-h-[48px] max-h-40 overflow-y-auto"
-            style={{ minHeight: "48px" }}
+            className="w-full bg-transparent text-slate-100 placeholder-slate-500 text-sm focus:outline-none resize-none leading-relaxed px-1 pb-1.5 min-h-[42px] max-h-[160px] overflow-y-auto"
           />
 
-          {/* Action Controls Right Dock */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 pr-1">
-            {/* Multilingual Voice / Chat Language Selector */}
-            <div className="flex items-center space-x-1 bg-[#0e1726]/90 border border-[#1e2d42] rounded-xl px-2 py-1.5 text-xs shadow-sm">
-              <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <select
-                aria-label="Language Mode"
-                value={voiceLang}
-                onChange={(e) => {
-                  const chosen = e.target.value as any;
-                  updateVoiceLang(chosen);
-                  if (currentSessionId) {
-                    void api.updateSessionLanguage(currentSessionId, chosen).catch(() => {});
-                  }
-                }}
-                className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer max-w-[105px] sm:max-w-[155px] truncate"
+          {/* Compact Aligned Action Toolbar */}
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/5 flex-wrap">
+            {/* Left Media & Multimodal Attachments */}
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={toggleCamera}
+                className={`p-2 rounded-xl transition-colors shrink-0 cursor-pointer ${
+                  isCameraActive
+                    ? "bg-cyan-500 text-cyber-950 border border-cyan-400 shadow-glow-cyan"
+                    : "text-slate-400 hover:text-cyan-400 hover:bg-[#162338]"
+                }`}
+                title={isCameraActive ? "Close Vision Feed" : "Show Steve Camera Feed"}
               >
-                {VOICE_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code} className="bg-[#0b1320] text-slate-200">
-                    {l.label}
-                  </option>
-                ))}
-              </select>
+                <Camera className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <AttachmentButtons
+                onAddAttachments={(items) => setAttachments((prev) => [...prev, ...items])}
+              />
             </div>
 
-            {/* Dedicated Real-Time Voice Mode Button */}
-            <button
-              type="button"
-              onClick={() => setIsVoiceRoomOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-cyan-950/70 border border-cyan-800/80 text-cyan-300 hover:bg-cyan-900/80 hover:border-cyan-400 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
-              title="Open Voice Call Mode"
-            >
-              <Phone className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Voice Mode</span>
-            </button>
+            {/* Right Controls Dock (Language · Voice · Mute · Mic · Send) */}
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              <div className="flex items-center space-x-1 bg-[#0e1726]/90 border border-[#1e2d42] rounded-xl px-2 py-1.5 text-xs shadow-sm">
+                <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <select
+                  aria-label="Language Mode"
+                  value={voiceLang}
+                  onChange={(e) => {
+                    const chosen = e.target.value as any;
+                    updateVoiceLang(chosen);
+                    if (currentSessionId) {
+                      void api.updateSessionLanguage(currentSessionId, chosen).catch(() => {});
+                    }
+                  }}
+                  className="bg-transparent text-xs text-slate-300 outline-none cursor-pointer max-w-[100px] sm:max-w-[150px] truncate"
+                >
+                  {VOICE_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code} className="bg-[#0b1320] text-slate-200">
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Inline Speaker Mute Toggle */}
-            <button
-              type="button"
-              onClick={toggleAutoRead}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                autoRead ? "text-cyan-400 bg-cyan-950/60" : "text-slate-500 hover:text-slate-300"
-              }`}
-              title={autoRead ? "Voice Output Enabled" : "Voice Output Muted"}
-            >
-              {autoRead ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-            </button>
+              <button
+                type="button"
+                onClick={() => setIsVoiceRoomOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-cyan-950/70 border border-cyan-800/80 text-cyan-300 hover:bg-cyan-900/80 hover:border-cyan-400 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                title="Open Voice Call Mode"
+              >
+                <Phone className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">Voice Mode</span>
+              </button>
 
-            {/* Mic Dictation with dynamic VAD activity indicators */}
-            <button
-              type="button"
-              onClick={toggleListening}
-              className={`p-2 rounded-xl transition-all cursor-pointer relative ${
-                vadState === "speech_detected"
-                  ? "text-emerald-300 bg-emerald-950/90 border border-emerald-400 shadow-glow-cyan animate-pulse ring-2 ring-emerald-500/50"
-                  : vadState === "processing"
-                  ? "text-purple-300 bg-purple-950/90 border border-purple-400 shadow-glow-purple animate-pulse"
-                  : isListening
-                  ? "text-cyan-400 bg-cyan-950/80 border border-cyan-400/60 animate-pulse"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-              title={
-                vadState === "speech_detected"
-                  ? "⚡ Speech Detected (Auto-sending in 1.1s...)"
-                  : vadState === "processing"
-                  ? "🧠 Dual-Brain Processing..."
-                  : isListening
-                  ? "🎙️ Listening... (Speak naturally, auto-submits on pause)"
-                  : "Dictate with microphone"
-              }
-            >
-              <Mic className="w-5 h-5" />
-              {vadState === "speech_detected" && (
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={toggleAutoRead}
+                className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                  autoRead ? "text-cyan-400 bg-cyan-950/60" : "text-slate-500 hover:text-slate-300 hover:bg-white/5"
+                }`}
+                title={autoRead ? "Voice Output Enabled" : "Voice Output Muted"}
+              >
+                {autoRead ? <Volume2 className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <VolumeX className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
+              </button>
 
-            {/* Send Button */}
-            <button
-              type="button"
-              onClick={() => handleSend()}
-              disabled={loading || (!input.trim() && !lastSnapshot && attachments.length === 0)}
-              className="p-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
-              title="Send Message"
-            >
-              <Send className="w-5 h-5" />
-            </button>
+              <button
+                type="button"
+                onClick={toggleListening}
+                className={`p-2 rounded-xl transition-all cursor-pointer relative ${
+                  vadState === "speech_detected"
+                    ? "text-emerald-300 bg-emerald-950/90 border border-emerald-400 shadow-glow-cyan animate-pulse ring-2 ring-emerald-500/50"
+                    : vadState === "processing"
+                    ? "text-purple-300 bg-purple-950/90 border border-purple-400 shadow-glow-purple animate-pulse"
+                    : isListening
+                    ? "text-cyan-400 bg-cyan-950/80 border border-cyan-400/60 animate-pulse"
+                    : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+                }`}
+                title={
+                  vadState === "speech_detected"
+                    ? "⚡ Speech Detected (Auto-sending in 1.1s...)"
+                    : vadState === "processing"
+                    ? "🧠 Processing..."
+                    : isListening
+                    ? "🎙️ Listening... (Speak naturally, auto-submits on pause)"
+                    : "Dictate with microphone"
+                }
+              >
+                <Mic className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                {vadState === "speech_detected" && (
+                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSend()}
+                disabled={loading || (!input.trim() && !lastSnapshot && attachments.length === 0)}
+                className="p-2 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 text-slate-950 font-bold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
+                title="Send Message"
+              >
+                <Send className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
