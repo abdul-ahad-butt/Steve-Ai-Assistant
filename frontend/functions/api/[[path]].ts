@@ -35,8 +35,7 @@ export const onRequest = async (context: any) => {
       headers: reqHeaders,
       body,
       cache: "no-store",
-      cf: { cacheTtl: 0, cacheEverything: false },
-    } as RequestInit);
+    });
 
     const newHeaders = new Headers(response.headers);
     newHeaders.set("Access-Control-Allow-Origin", "*");
