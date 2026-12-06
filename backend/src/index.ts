@@ -1,6 +1,6 @@
 /**
  * Steve Edge Backend - Cloudflare Worker Entry Point
- * Powered by Hono with Web Crypto Auth, Local Gemma-4-12b-it Engine Gateway & Telegram Bot Integration.
+ * Powered by Hono with Web Crypto Auth, Dual-Brain Engine Gateway (Mythos + Qwen2.5-Coder-7B) & Telegram Bot Integration.
  */
 
 import { Hono } from "hono";
@@ -387,7 +387,7 @@ app.get("/api/health", optionalAuth, (c) => {
     service: "Steve Edge Backend (Cloudflare Workers)",
     environment: c.env.ENVIRONMENT || "development",
     engineGateway: isAdmin ? (engineUrl || "Tunnel via D1/KV") : "Tunnel via D1/KV",
-    model: "Gemma-4-12b-it",
+    model: "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
     d1_connected: Boolean(c.env.DB || (c.env as any).STEVE_DB),
     kv_connected: Boolean(c.env.KV_MEMORY),
     encryption: vaultEnc,
@@ -511,7 +511,7 @@ app.get("/api/engine/health", optionalAuth, async (c) => {
           mode: "tunnel",
           engineUrl: isAdmin ? engineUrl : "",
           latencyMs,
-          model: data?.model || "Gemma-4-12B-IT (Local via Tunnel)",
+          model: data?.model || "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
           backendMode: data?.backend_mode || "",
           driver: data?.driver || data?.backend || "",
           details: data,
@@ -531,7 +531,7 @@ app.get("/api/engine/health", optionalAuth, async (c) => {
     online: false,
     connected: false,
     mode: "offline",
-    model: "Gemma-4-12B-IT",
+    model: "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
     engineUrl: isAdmin ? (engineUrl || "") : "",
     latencyMs: 0,
     error: engineUrl ? "Local engine health check did not respond" : "No public Brain 2 Quick Tunnel registered",
@@ -644,7 +644,7 @@ const handlePostBrainConfig = async (c: any) => {
     const saveBrainConfig = async (brainKey: "brain1" | "brain2", rawInput: string) => {
       const cleanUrl = sanitizeBrainUrl(rawInput, allowLoopback);
       if (!cleanUrl) return null;
-      const modelName = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
+      const modelName = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M";
       await persistBrainRegistration(c.env, {
         brainKey,
         url: cleanUrl,
@@ -730,7 +730,7 @@ const handleBrainRegister = async (c: any) => {
     }
 
     const brainKey: "brain1" | "brain2" = brain === "brain1_qwythos" ? "brain1" : "brain2";
-    const defaultModel = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "Gemma-4-12B-IT";
+    const defaultModel = brainKey === "brain1" ? "empero-ai/Qwythos-9B-v2" : "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M";
     const modelName = String(body.model || defaultModel).trim() || defaultModel;
     const gitCommit = String(body.git_commit || body.gitCommit || "").trim();
     const statusText = String(body.status || "online").trim() || "online";

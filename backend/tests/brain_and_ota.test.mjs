@@ -238,6 +238,15 @@ test("orchestrateChat executes 2-stage Dual-Brain Deliberation when both brains 
     );
     assert.equal(singleRes.topologyMode, "brain1_only");
     assert.ok(singleRes.reply.includes("consensus executed cleanly"));
+
+    // Verify Brain 2 Single-Brain Mode works immediately without Brain 1 & uses Qwen branding
+    orchestrator.invalidateBrainUrl();
+    const b2OnlyRes = await orchestrator.orchestrateChat(
+      { messages: [{ role: "user", content: "Build a Python port auditor CLI" }] },
+      { KV_MEMORY: new MockKvNamespace({ STEVE_TUNNEL_URL: "https://brain2.trycloudflare.com" }) }
+    );
+    assert.equal(b2OnlyRes.topologyMode, "brain2_only");
+    assert.ok(b2OnlyRes.reply.includes("Android API 36"));
   } finally {
     globalThis.fetch = originalFetch;
   }

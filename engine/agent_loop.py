@@ -29,7 +29,7 @@ from tools.scaffolds import (
 logger = logging.getLogger("steve_agent_loop")
 
 MAX_STEPS = 8
-TOTAL_TIMEOUT_SECONDS = 60.0
+TOTAL_TIMEOUT_SECONDS = 240.0
 
 CASUAL_PATTERNS = [
     r"^\s*hi(\s+steve)?[\s!.]*$",
@@ -440,6 +440,9 @@ class AgentLoop:
             if m.get("role") != "system":
                 convo.append({"role": m.get("role", "user"), "content": m.get("content", "")})
 
+        # Flush HTTP 200 SSE stream headers immediately so long CPU prefill never hits gateway TTFB timeouts
+        yield ": stream-open\n\n"
+
         collected_parts: List[str] = []
         try:
             async for chunk in llm_runtime.stream_chat(
@@ -452,10 +455,11 @@ class AgentLoop:
                 yield format_sse("token", {"content": chunk})
         except Exception as exc:
             logger.warning(f"[AGENT-LOOP] Real LLM stream interrupted: {exc}")
-            if not collected_parts:
+            current_mode = llm_runtime.get_status().get("backend_mode", "template_fallback")
+            if not collected_parts and current_mode == "template_fallback":
                 yield "__FALLBACK_TO_DETERMINISTIC__"
                 return
-            yield format_sse("error", {"message": f"Local LLM stream interrupted: {exc}"})
+            yield format_sse("error", {"message": f"Local {rt_status.get('model')} inference error: {exc}"})
             yield "data: [DONE]\n\n"
             return
 
@@ -506,7 +510,7 @@ class AgentLoop:
             "classification": classification,
             "backend_mode": "real_llm",
             "driver": rt_status.get("driver", "unknown"),
-            "model": rt_status.get("model", "Gemma-4-12B-IT"),
+            "model": rt_status.get("model", "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"),
         })
         yield "data: [DONE]\n\n"
 

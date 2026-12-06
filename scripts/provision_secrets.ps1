@@ -178,8 +178,10 @@ if (Test-Path $EngineEnvPath) {
 }
 
 $defaults = @{
-  "OLLAMA_BASE_URL" = "http://127.0.0.1:11434/v1"
-  "LOCAL_GEMMA_MODEL" = "gemma3:12b"
+  "OLLAMA_BASE_URL" = "http://127.0.0.1:11434"
+  "OLLAMA_MODELS" = "E:\Ollama\models"
+  "LOCAL_BRAIN2_MODEL" = "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"
+  "LOCAL_GEMMA_MODEL" = "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"
   "STEVE_WORKER_URL" = "https://steve-ai-assistant.pages.dev"
   "STEVE_DIRECT_WORKER_URL" = "https://steve-ai-assistant.ahad35738.workers.dev"
 }

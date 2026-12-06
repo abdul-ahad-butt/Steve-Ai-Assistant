@@ -1,8 +1,8 @@
 """
-Unified Local LLM Runtime for Steve Brain 2 (Gemma-4-12B-IT).
+Unified Local LLM Runtime for Steve Brain 2 (Qwen2.5-Coder-7B-Instruct-abliterated via E:\Ollama).
 
 Auto-detects and runs real local inference backends in priority order:
-  1. Ollama / OpenAI-compatible local server (e.g. http://127.0.0.1:11434/v1)
+  1. Ollama / OpenAI-compatible local server (http://127.0.0.1:11434)
   2. llama-cpp-python quantized GGUF weights (*.gguf under repo root or engine/models/)
   3. HuggingFace Transformers (4-bit NF4 on CUDA or bfloat16 on >=24GB RAM)
   4. Honest "template_fallback" mode only when neither server nor local weights exist.
@@ -26,16 +26,20 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("steve-llm-runtime")
 
+DEFAULT_BRAIN2_MODEL = "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"
 DEFAULT_GEMMA_REPO = os.getenv(
     "LOCAL_TRANSFORMERS_MODEL",
     "gemma-4-transformers-gemma-4-12b-it-v2",
 )
 PREFERRED_OLLAMA_MODELS = (
+    DEFAULT_BRAIN2_MODEL,
+    "Qwen2.5-Coder-7B-Instruct-abliterated",
+    "qwen2.5-coder:7b",
+    "qwen2.5-coder",
+    "abliterated",
+    "qwen",
     "gemma4:12b",
-    "gemma-4-12b-it",
     "gemma3:12b",
-    "gemma3:latest",
-    "gemma2:latest",
 )
 
 
@@ -106,58 +110,109 @@ def _get_total_ram_gb() -> float:
     return 0.0
 
 
+def _normalize_model_tag(name: str) -> str:
+    """Normalizes hf.co/ prefixes and whitespace for resilient model tag matching."""
+    cleaned = (name or "").strip().lower()
+    if cleaned.startswith("hf.co/"):
+        cleaned = cleaned[6:]
+    return cleaned
+
+
+def _resolve_best_ollama_model(configured_model: str, installed_models: List[str]) -> Tuple[str, str]:
+    """Matches configured model against installed /api/tags entries without dropping to template_fallback."""
+    if not installed_models:
+        return "", ""
+
+    cfg_lower = configured_model.lower()
+    cfg_norm = _normalize_model_tag(configured_model)
+
+    for mid in installed_models:
+        if mid == configured_model or mid.lower() == cfg_lower:
+            return mid, "Matched exact installed Ollama model"
+
+    for mid in installed_models:
+        mid_norm = _normalize_model_tag(mid)
+        if cfg_norm and (mid_norm == cfg_norm or cfg_norm in mid_norm or mid_norm in cfg_norm):
+            return mid, "Matched installed Ollama model variant"
+
+    for pref in PREFERRED_OLLAMA_MODELS:
+        pref_norm = _normalize_model_tag(pref)
+        for mid in installed_models:
+            if pref_norm in _normalize_model_tag(mid):
+                return mid, f"Auto-selected installed Ollama model ({mid})"
+
+    return installed_models[0], f"Auto-selected installed Ollama model ({installed_models[0]})"
+
+
 def probe_ollama_backend(
     base_url: Optional[str] = None,
     preferred_model: Optional[str] = None,
     timeout: float = 1.5,
 ) -> Tuple[bool, str, str, str]:
     """
-    Probes an Ollama / local OpenAI-compatible server within `timeout` seconds.
-    Returns (online, resolved_model, clean_base_url, reason).
+    Probes Ollama `/api/tags` (with `/v1/models` fallback) within `timeout` seconds.
+    Returns (online, resolved_model, clean_v1_base_url, reason).
     """
-    raw_base = (base_url or os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434/v1").strip().rstrip("/")
-    if not raw_base:
+    raw_input = (base_url or os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+    if not raw_input:
         return False, "", "", "OLLAMA_BASE_URL is empty"
 
-    configured_model = (preferred_model or os.getenv("LOCAL_GEMMA_MODEL") or "").strip()
+    ollama_root = raw_input[:-3] if raw_input.endswith("/v1") else raw_input
+    oai_base = raw_input if raw_input.endswith("/v1") else f"{ollama_root}/v1"
+    configured_model = (
+        preferred_model
+        or os.getenv("LOCAL_BRAIN2_MODEL")
+        or os.getenv("LOCAL_GEMMA_MODEL")
+        or DEFAULT_BRAIN2_MODEL
+    ).strip()
+
+    last_err = ""
+    # Priority 1: Native Ollama /api/tags probe
     try:
         req = urllib.request.Request(
-            f"{raw_base}/models",
-            headers={"User-Agent": "Steve-Brain2-Probe/1.0"},
+            f"{ollama_root}/api/tags",
+            headers={"User-Agent": "Steve-Brain2-Probe/2.0"},
             method="GET",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
+                models = data.get("models") if isinstance(data, dict) else []
+                installed = [
+                    str(item.get("name") or item.get("model") or "").strip()
+                    for item in (models or [])
+                    if isinstance(item, dict) and (item.get("name") or item.get("model"))
+                ]
+                if not installed:
+                    return False, "", oai_base, "Ollama server online on 11434 but no models are installed yet"
+                chosen, reason = _resolve_best_ollama_model(configured_model, installed)
+                return True, chosen, oai_base, reason
+    except Exception as exc:
+        last_err = str(exc)
+
+    # Priority 2: Generic OpenAI-compatible /v1/models probe
+    try:
+        req2 = urllib.request.Request(
+            f"{oai_base}/models",
+            headers={"User-Agent": "Steve-Brain2-Probe/2.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req2, timeout=timeout) as resp:
             if resp.status != 200:
-                return False, "", raw_base, f"HTTP {resp.status} from {raw_base}/models"
+                return False, "", oai_base, f"HTTP {resp.status} from {oai_base}/models"
             data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
             items = data.get("data") if isinstance(data, dict) else []
-            model_ids = [
+            installed = [
                 str(item.get("id", "")).strip()
                 for item in (items or [])
                 if isinstance(item, dict) and item.get("id")
             ]
-
-            if configured_model:
-                for mid in model_ids:
-                    if mid == configured_model or configured_model.lower() in mid.lower():
-                        return True, mid, raw_base, "Configured Ollama/OpenAI model available"
-                # Server is alive; trust explicit user model override even if /models omits aliases
-                return True, configured_model, raw_base, "Ollama server online (using configured model)"
-
-            for pref in PREFERRED_OLLAMA_MODELS:
-                for mid in model_ids:
-                    if pref.lower() in mid.lower():
-                        return True, mid, raw_base, "Auto-detected Gemma model via local OpenAI server"
-
-            for mid in model_ids:
-                if "gemma" in mid.lower() or "qwythos" in mid.lower():
-                    return True, mid, raw_base, "Auto-detected local model via OpenAI server"
-
-            if model_ids:
-                return True, model_ids[0], raw_base, "Local OpenAI server online"
-            return False, "", raw_base, "Ollama server online but no models are pulled yet"
+            if not installed:
+                return False, "", oai_base, "Local OpenAI server online but no models are loaded yet"
+            chosen, reason = _resolve_best_ollama_model(configured_model, installed)
+            return True, chosen, oai_base, reason
     except Exception as exc:
-        return False, "", raw_base, str(exc)
+        return False, "", oai_base, str(exc) or last_err
 
 
 def find_gguf_model(engine_dir: str, repo_root: str) -> Optional[str]:
@@ -260,7 +315,7 @@ class LocalGemmaRuntime:
         self.repo_root = os.path.abspath(os.path.join(self.engine_dir, ".."))
         self._lock = threading.Lock()
         self._driver: str = "template_fallback"
-        self._model_name: str = "Gemma-4-12B-IT"
+        self._model_name: str = DEFAULT_BRAIN2_MODEL
         self._model_path: str = ""
         self._ollama_base_url: str = ""
         self._detail: str = "Not initialized yet"
@@ -280,7 +335,7 @@ class LocalGemmaRuntime:
                 ok, model_id, base_url, reason = probe_ollama_backend(timeout=1.5)
                 if ok:
                     self._driver = "ollama"
-                    self._model_name = model_id or "gemma4:12b"
+                    self._model_name = model_id or DEFAULT_BRAIN2_MODEL
                     self._ollama_base_url = base_url
                     self._model_path = base_url
                     self._detail = reason
@@ -370,18 +425,19 @@ class LocalGemmaRuntime:
 
             archive_path = find_unextracted_model_archive(self.engine_dir, self.repo_root)
             self._driver = "template_fallback"
-            self._model_name = "Gemma-4-12B-IT (fallback)"
+            self._model_name = f"{DEFAULT_BRAIN2_MODEL} (fallback)"
             self._model_path = hf_dir or archive_path or ""
             if archive_path:
                 self._detail = (
                     f"Detected unextracted archive ({os.path.basename(archive_path)}). "
-                    "Extract it or run 'ollama pull gemma3:12b' (or 'ollama pull gemma3:4b' on 8-16GB RAM) "
-                    "or add a Q4_K_M .gguf file in engine/models/ to enable real local Gemma inference."
+                    "Start E:\\Ollama\\ollama.exe (Qwen2.5-Coder-7B-Instruct-abliterated) or run "
+                    "'ollama pull hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M' "
+                    "or add a Q4_K_M .gguf file in engine/models/ to enable real local inference."
                 )
             else:
                 self._detail = (
                     "No local Ollama server, GGUF file, or loadable Transformers weights active; "
-                    "run 'ollama pull gemma3:12b' or add a GGUF file in engine/models/ to enable real Gemma inference."
+                    "start E:\\Ollama\\ollama.exe with Qwen2.5-Coder-7B-Instruct-abliterated or add a GGUF file in engine/models/."
                 )
             logger.info(f"[LLM-RUNTIME] Active backend=template_fallback ({self._detail})")
             return self.get_status()
@@ -419,6 +475,75 @@ class LocalGemmaRuntime:
         images: Optional[List[str]],
         emit_chunk: Any,
     ) -> None:
+        base = self._ollama_base_url.rstrip("/")
+        ollama_root = base[:-3] if base.endswith("/v1") else base
+        native_url = f"{ollama_root}/api/chat"
+
+        native_msgs: List[Dict[str, Any]] = [
+            {"role": str(m.get("role", "user") or "user"), "content": str(m.get("content", "") or "")}
+            for m in messages
+        ]
+        clean_b64_imgs: List[str] = []
+        for raw_img in (images or [])[:4]:
+            if isinstance(raw_img, str) and raw_img.strip():
+                val = raw_img.strip()
+                if val.startswith("data:") and "," in val:
+                    val = val.split(",", 1)[1]
+                clean_b64_imgs.append(val)
+        if clean_b64_imgs and native_msgs:
+            for idx in range(len(native_msgs) - 1, -1, -1):
+                if native_msgs[idx]["role"] == "user":
+                    native_msgs[idx]["images"] = clean_b64_imgs
+                    break
+
+        native_payload = json.dumps(
+            {
+                "model": self._model_name,
+                "messages": native_msgs,
+                "stream": True,
+                "keep_alive": "15m",
+                "options": {
+                    "num_ctx": int(os.getenv("OLLAMA_CONTEXT_LENGTH", "4096")),
+                    "num_predict": max_tokens,
+                    "temperature": temperature,
+                    "use_mmap": True,
+                },
+            }
+        ).encode("utf-8")
+
+        try:
+            req = urllib.request.Request(
+                native_url,
+                data=native_payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "Steve-Brain2-Runtime/2.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=240) as resp:
+                while True:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except Exception:
+                        continue
+                    delta = parsed.get("message", {}).get("content") or ""
+                    if delta:
+                        emit_chunk(delta)
+                    if parsed.get("done"):
+                        break
+            return
+        except urllib.error.HTTPError as http_err:
+            if http_err.code not in (404, 405):
+                raise
+
+        # Fallback for generic OpenAI-compatible servers (non-Ollama /v1/chat/completions)
         payload = json.dumps(
             {
                 "model": self._model_name,
@@ -426,19 +551,21 @@ class LocalGemmaRuntime:
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
+                "keep_alive": "15m",
+                "options": {"num_ctx": 4096, "use_mmap": True},
             }
         ).encode("utf-8")
 
         req = urllib.request.Request(
-            f"{self._ollama_base_url}/chat/completions",
+            f"{base}/chat/completions",
             data=payload,
             headers={
                 "Content-Type": "application/json",
-                "User-Agent": "Steve-Brain2-Runtime/1.0",
+                "User-Agent": "Steve-Brain2-Runtime/2.0",
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=240) as resp:
             while True:
                 raw_line = resp.readline()
                 if not raw_line:

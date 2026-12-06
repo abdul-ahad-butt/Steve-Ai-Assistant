@@ -2,7 +2,7 @@
 setlocal
 
 echo =====================================================================
-echo  Steve Brain 2 (Local Gemma-12B) Windows Startup Auto-Wake Installer
+echo  Steve Brain 2 (Local Qwen2.5-Coder-7B / Ollama) Auto-Wake Installer
 echo =====================================================================
 echo.
 
@@ -17,11 +17,11 @@ set "WAKE_SCRIPT=%SCRIPT_DIR%\wake_gemma_brain2.py"
 
 if not exist "%SOURCE_VBS%" goto :source_not_found
 
-echo [1/4] Cleaning duplicate legacy auto-start entries (HKCU Run + duplicate VBS)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SteveBrain2AutoWake' -ErrorAction SilentlyContinue; if (Test-Path $env:TARGET_VBS) { Remove-Item -Force -Path $env:TARGET_VBS -ErrorAction SilentlyContinue }"
+echo [1/4] Stopping stale daemons & cleaning duplicate legacy auto-start entries...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -like '*wake_gemma_brain2.py*' -or $_.CommandLine -like '*uvicorn app:app*' -or $_.CommandLine -like '*cloudflared*127.0.0.1:8000*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SteveBrain2AutoWake' -ErrorAction SilentlyContinue; if (Test-Path $env:TARGET_VBS) { Remove-Item -Force -Path $env:TARGET_VBS -ErrorAction SilentlyContinue }"
 
 echo [2/4] Registering single clean logon trigger (Scheduled Task: SteveBrain2AutoWake)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $env:SOURCE_VBS + '\"') -WorkingDirectory $env:SCRIPT_DIR; $trigger = New-ScheduledTaskTrigger -AtLogOn -User $u; $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'SteveBrain2AutoWake' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null; Write-Host '      Task Scheduler trigger registered cleanly (single instance mode)!'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $env:SOURCE_VBS + '\"') -WorkingDirectory $env:SCRIPT_DIR; $trigger = New-ScheduledTaskTrigger -AtLogOn -User $u; $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Hidden; Register-ScheduledTask -TaskName 'SteveBrain2AutoWake' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null; Write-Host '      Task Scheduler trigger registered cleanly (battery-safe, unlimited PT0S, hidden)!'"
 if errorlevel 1 goto :task_fallback
 goto :after_task
 
@@ -33,10 +33,11 @@ if errorlevel 1 goto :write_error
 
 :after_task
 echo [3/4] Startup hooks verified!
-echo       On Windows boot/logon, Steve Brain 2 Gemma-4-12B-IT will automatically:
-echo       1. Launch engine\app.py on http://127.0.0.1:8000
-echo       2. Start self-healing Cloudflare Quick Tunnel with HTTP2
-echo       3. Sync every 45s to steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain
+echo       On Windows boot/logon (AC or battery), Local Brain 2 (Qwen2.5-Coder-7B / E:\Ollama) will automatically:
+echo       1. Launch E:\Ollama\ollama.exe serve with E:\Ollama\models + q8_0 + 4096 ctx
+echo       2. Launch engine\app.py on http://127.0.0.1:8000
+echo       3. Start self-healing Cloudflare Quick Tunnel with HTTP2
+echo       4. Sync every 45s to steve-ai-assistant.ahad35738.workers.dev/api/system/register-brain
 echo.
 goto :step_launch
 

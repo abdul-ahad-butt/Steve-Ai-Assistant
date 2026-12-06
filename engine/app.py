@@ -1,5 +1,5 @@
 """
-Steve Inference Engine (Gemma-4-12b-it)
+Steve Inference Engine (Brain 2: Local Qwen2.5-Coder-7B-Instruct-abliterated via Ollama)
 High-performance dynamic inference server with adaptive casual/technical dialogue policy,
 Chain-of-Thought (CoT) reasoning, multimodal vision support, and SSE token streaming.
 """
@@ -48,9 +48,9 @@ COLAB_QWYTHOS_API_URL = os.getenv("COLAB_QWYTHOS_API_URL", "")
 DUAL_BRAIN_MODE = os.getenv("DUAL_BRAIN_MODE", "consensus")
 
 app = FastAPI(
-    title="Steve Model Engine (Gemma-4-12B-IT)",
-    description="Local inference server, hardware bridge & ADB/APK compiler",
-    version="2.5.0"
+    title="Steve Brain 2 Engine (Qwen2.5-Coder-7B-Instruct-abliterated)",
+    description="Local uncensored inference server, hardware bridge & ADB/APK compiler",
+    version="2.6.0"
 )
 
 PUBLIC_ENGINE_PATHS = {"/", "/health", "/v1/models"}
@@ -150,7 +150,7 @@ def get_relevant_vault_axioms(user_query: str, max_items: int = 4) -> str:
     if not selected:
         selected = entries[-max_items:]
 
-    lines = ["### LOCAL KNOWLEDGE VAULT (17GB GEMMA-4-12B-IT BRAIN):"]
+    lines = ["### LOCAL KNOWLEDGE VAULT (BRAIN 2 LOCAL ENGINE):"]
     for e in selected:
         d = e.get("directive", "")
         a = e.get("axioms", "")
@@ -205,7 +205,7 @@ class EscalationConfigModel(BaseModel):
     openai_api_key: Optional[str] = None
 
 class ChatCompletionRequest(BaseModel):
-    model: Optional[str] = "Gemma-4-12b-it"
+    model: Optional[str] = "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"
     messages: List[ChatMessage]
     temperature: Optional[float] = 0.6
     top_p: Optional[float] = 0.9
@@ -579,10 +579,13 @@ def generate_dynamic_response(messages: List[ChatMessage], image_data: Optional[
 
 @app.get("/")
 def root():
+    rt = llm_runtime.get_status()
     return {
-        "service": "Steve Model Engine",
-        "model": "Gemma-4-12b-it (17GB)",
-        "version": "2.2.0",
+        "service": "Steve Brain 2 Local Engine",
+        "model": rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
+        "backend_mode": rt.get("backend_mode", "template_fallback"),
+        "driver": rt.get("driver", "template_fallback"),
+        "version": "2.6.0",
         "status": "ready"
     }
 
@@ -594,7 +597,7 @@ async def health_check():
         "ok": True,
         "online": True,
         "status": "healthy",
-        "model": rt.get("model") or "Gemma-4-12B-IT",
+        "model": rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
         "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
         "driver": rt.get("driver", "template_fallback"),
@@ -607,11 +610,12 @@ async def health_check():
 
 @app.get("/v1/models")
 async def list_models():
+    rt = llm_runtime.get_status()
     return {
         "object": "list",
         "data": [
             {
-                "id": "Gemma-4-12b-it",
+                "id": rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
                 "object": "model",
                 "created": int(START_TIME),
                 "owned_by": "steve-platform",
@@ -626,8 +630,8 @@ async def api_engine_health():
     rt = llm_runtime.get_status()
     return {
         "status": "online",
-        "service": "Steve Model Engine (Gemma-4-12b-it 17GB)",
-        "model": rt.get("model") or "Gemma-4-12b-it",
+        "service": "Steve Brain 2 Engine (Qwen2.5-Coder-7B / Ollama)",
+        "model": rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
         "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
         "driver": rt.get("driver", "template_fallback"),
@@ -790,7 +794,7 @@ async def direct_chat(req: Request):
     rt = llm_runtime.get_status()
     return {
         "reply": reply_text,
-        "model": rt.get("model") or "Gemma-4-12b-it",
+        "model": rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
         "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
         "driver": rt.get("driver", "template_fallback"),
@@ -872,10 +876,11 @@ async def chat_completions(req: ChatCompletionRequest):
     prompt_tokens = sum(len(m["content"].split()) for m in messages_dicts)
     completion_tokens = len(full_response_text.split())
 
+    rt = llm_runtime.get_status()
     return ChatCompletionResponse(
         id=completion_id,
         created=created_ts,
-        model=req.model or "Gemma-4-12b-it",
+        model=req.model or rt.get("model") or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
         choices=[
             ChatChoice(
                 index=0,

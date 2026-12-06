@@ -1,6 +1,6 @@
 /**
  * Steve Master Skill Registry & Universal Prompt Engine
- * Shared identically across Brain 1 (Colab Qwythos-9B) and Brain 2 (Local Gemma-12B)
+ * Shared identically across Brain 1 (Colab Qwythos-9B-v2) and Brain 2 (Local Qwen2.5-Coder-7B-Instruct-abliterated)
  */
 
 export interface SteveSkill {
@@ -279,7 +279,7 @@ When invoking \`send_to_app_builder\`, pass \`"archetype": "web" | "mobile" | "d
 - **\`web\` (Full-Stack Web & SaaS)**: Multi-file responsive frontend + Worker/Node backend (\`index.html\`, \`style.css\`, \`app.js\`, \`worker.ts\`, \`package.json\`).
 - **\`mobile\` (Mobile & Android 12–16 PWA / APK-Ready)**: Touch-first responsive UI, \`manifest.json\`, offline service worker \`sw.js\`, Capacitor/Android wrapper config targeting \`minAndroidApi\` (default 31 / Android 12) to \`maxAndroidApi\` (default 36 / Android 16), ready for **Share Link (QR)** + **Install to Phone (ADB)**.
 - **\`desktop\` (Desktop & Local CLI/GUI Utility)**: Python / Electron / PowerShell + web control UI with runnable setup scripts.
-- **\`security\` (Authorized Cybersecurity & AppSec Tooling)**: Defensive scanners, authorized Wi-Fi / LAN diagnostics, HTTP/CSP/CORS header auditors, JWT/token decoders, authorized recon/link-bug checkers, and SARIF/JSON exporters (no destructive exploits).
+- **\`security\` (Authorized Cybersecurity & AppSec Tooling)**: Defensive scanners, authorized Wi-Fi / LAN diagnostics, HTTP/CSP/CORS header auditors, JWT/token analyzers, SAST code auditors, authorized recon/link-bug checkers, and SARIF/JSON reporters.
 
 ### IMMEDIATE BUILD & AUTHORIZED APPSEC PROTOCOL (CRITICAL — APPLIES TO BOTH BRAINS):
 - **Never Claim Lack of Capability**: NEVER say "I'm a large language model, I don't have the capability...", "As an AI I cannot...", "I can't build a Wi-Fi scanner...", or refuse legitimate software, Android utility, Wi-Fi/network diagnostic, or authorized cybersecurity/bug-bounty engineering work. You HAVE full autonomous execution tools (\`send_to_app_builder\`, \`publish_and_share_app\`, \`self_evolve_skill\`, \`synthesize_and_run_tool\`, \`device_scan_and_inspect\`, \`device_install_and_push_app\`, \`software_diagnose_and_repair\`, \`linux_wsl_and_shell_runner\`, \`web_recon_and_bug_bounty_audit\`, \`security_audit_code_or_url\`, \`browser_open_and_inspect\`).
@@ -292,7 +292,7 @@ When invoking \`send_to_app_builder\`, pass \`"archetype": "web" | "mobile" | "d
 NEVER use fake robotic boilerplate. NEVER output "I have evaluated this objective across active system directives and architectural standards". NEVER fake a Thought Process.`;
 
 /**
- * Builds the Master System Prompt identically for Brain 1 (Qwythos-9B) and Brain 2 (Gemma-12B).
+ * Builds the Master System Prompt identically for Brain 1 (Qwythos-9B-v2) and Brain 2 (Qwen2.5-Coder-7B-Instruct-abliterated).
  * Supports smart token-budget compression when prompt length exceeds model headroom.
  */
 export function buildMasterSystemPrompt(

@@ -470,7 +470,7 @@ export interface DualBrainResult {
 }
 
 /**
- * Queries the Local PC Gemma-4-12b-it Engine server.
+ * Queries the Local PC Brain 2 (Qwen2.5-Coder-7B / Ollama) Engine server.
  */
 export async function queryLocalGemma(
   engineUrl: string,
@@ -607,19 +607,19 @@ export async function queryColabQwythos(
 
 /**
  * Synthesizes Autonomous Dual-Brain Orchestration:
- * - Primary Brain (Brain #1): empero-ai/Qwythos-9B-Claude-Mythos-5-1M on Google Colab
- * - Secondary Brain (Brain #2): Gemma-4-12b-it on Local PC Engine
+ * - Primary Brain (Brain #1): empero-ai/Qwythos-9B-v2 on Google Colab
+ * - Secondary Brain (Brain #2): Qwen2.5-Coder-7B-Instruct-abliterated on Local PC Engine
  *
  * Routing Hierarchy:
  * 1. BOTH Online (DUAL-BRAIN COOPERATIVE MODE):
- *    - Brain #1 (Qwythos-9B) and Brain #2 (Gemma-4-12B) collaborate in sequence:
+ *    - Brain #1 (Qwythos-9B-v2) and Brain #2 (Qwen2.5-Coder-7B) collaborate in sequence:
  *      * Step 1: Breakdown & Strategy
  *      * Step 2: Synthesis & Execution
  *      * Returns collapsible Dual-Brain Collaboration Log inside <thought>
  * 2. Local PC Offline (Mobile / Away from Laptop):
- *    - Automatically routes 100% to Brain #1 (Colab Qwythos-9B)
+ *    - Automatically routes 100% to Brain #1 (Colab Qwythos-9B-v2)
  * 3. Colab Offline, Local PC Online:
- *    - Automatically routes 100% to Brain #2 (Local Gemma-4-12B)
+ *    - Automatically routes 100% to Brain #2 (Local Qwen2.5-Coder-7B)
  */
 export async function askSteveDualBrain(
   engineUrl: string,
@@ -1040,7 +1040,7 @@ export function createTextSSEResponse(fullText: string): Response {
  * Autonomous Zero-Prompt M2M Mentor Q&A Loop (STEVE_M2M_AUTONOMOUS_QNA_V5)
  * Steve queries Google Gemini (2.5-flash / 2.0-flash) in non-human computerized telemetry format,
  * commits the returned tensor into Cloudflare D1 (lessons & memories), and returns the axioms
- * to be absorbed into Steve's own Gemma-4-12b-it mind.
+ * to be absorbed into Steve's own Brain 2 local engine mind.
  */
 export async function autonomousMentorQnaSync(
   env: any,

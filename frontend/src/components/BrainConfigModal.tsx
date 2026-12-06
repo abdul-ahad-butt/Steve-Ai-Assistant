@@ -242,11 +242,11 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
               <div className="flex items-center space-x-2">
                 <Cpu className="w-4 h-4 text-emerald-400" />
                 <span className="text-xs font-bold text-emerald-200 uppercase tracking-wider font-mono">
-                  Brain 2: Secondary Core (Local Gemma-4-12B)
+                  Brain 2: Secondary Core ({secondaryBrainTelemetry?.model || "Qwen2.5-Coder-7B"})
                 </span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
-                17GB Local Core • Private Network Access
+                E:\Ollama Uncensored Local Core
               </span>
             </div>
 
@@ -306,8 +306,8 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
                   <span className={`w-2 h-2 rounded-full ${testResult2.online ? "bg-emerald-400" : "bg-rose-500"}`} />
                   <span>
                     {testResult2.online
-                      ? `Connected — Gemma-4-12B (${testResult2.latencyMs ?? 0}ms)`
-                      : `Unreachable: ${testResult2.error || "Verify engine/app.py or tunnel is running"}`}
+                      ? `Connected — ${secondaryBrainTelemetry?.model || "Qwen2.5-Coder-7B"} (${testResult2.latencyMs ?? 0}ms)`
+                      : `Unreachable: ${testResult2.error || "Verify E:\\Ollama + engine/app.py tunnel is running"}`}
                   </span>
                 </div>
               )}

@@ -683,7 +683,7 @@ export const LessonsTab: React.FC = () => {
                     {autoStudyEnabled ? "DAEMON ACTIVE (60s INTERVAL)" : "DAEMON PAUSED"}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px]">
-                    🟢 Gemma-4-12b-it 17GB Core + M2M Auto-Q&A Active
+                    🟢 Local Qwen2.5-Coder-7B Core + M2M Auto-Q&amp;A Active
                   </span>
                 </h2>
               </div>

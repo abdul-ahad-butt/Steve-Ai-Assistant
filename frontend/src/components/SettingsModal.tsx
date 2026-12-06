@@ -806,13 +806,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Brain 2: Local Gemma-4-12B-IT */}
+              {/* Brain 2: Local Qwen2.5-Coder-7B */}
               <div className="glass-panel p-4 rounded-xl border border-emerald-500/40 space-y-3 bg-[#0d1424]">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center space-x-2">
                     <Cpu className="w-4 h-4 text-emerald-400" />
                     <span className="text-xs font-bold text-emerald-200 uppercase tracking-wider font-mono">
-                      Brain 2: Local ({brainTelemetry?.secondaryBrain?.model || "Gemma-4-12B-IT"})
+                      Brain 2: Local ({brainTelemetry?.secondaryBrain?.model || "Qwen2.5-Coder-7B"})
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -850,7 +850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span className="flex flex-wrap items-center gap-2">
                           <span>
                             {brainTelemetry.secondaryBrain.online
-                              ? `Model: ${brainTelemetry.secondaryBrain.model || "Gemma-4-12B-IT"}${
+                              ? `Model: ${brainTelemetry.secondaryBrain.model || "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"}${
                                   brainTelemetry.secondaryBrain.gitCommit
                                     ? ` • commit ${brainTelemetry.secondaryBrain.gitCommit}`
                                     : ""
@@ -918,8 +918,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className={`w-2 h-2 rounded-full ${testResult2.online ? "bg-emerald-400" : "bg-rose-500"}`} />
                       <span>
                         {testResult2.online
-                          ? `Connected — Gemma-4-12B (${testResult2.latencyMs ?? 0}ms)`
-                          : `Unreachable: ${testResult2.error || "Verify engine/app.py or tunnel is running"}`}
+                          ? `Connected — ${brainTelemetry?.secondaryBrain?.model || "Qwen2.5-Coder-7B"} (${testResult2.latencyMs ?? 0}ms)`
+                          : `Unreachable: ${testResult2.error || "Verify E:\\Ollama + engine/app.py tunnel is running"}`}
                       </span>
                     </div>
                   )}
@@ -1164,7 +1164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               Prioritize Local Engine (Auto-fallback to Gemini Edge)
                             </div>
                             <div className="text-[10px] text-slate-400 font-sans mt-0.5">
-                              When local engine is running, answers directly via Gemma-4-12b-it. Seamlessly uses Google Gemini when local engine is offline.
+                              When local engine is running, answers directly via Qwen2.5-Coder-7B (Ollama). Seamlessly uses Google Gemini when offline.
                             </div>
                           </div>
                         </div>
@@ -1290,7 +1290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="text-slate-500 block mb-1">Inference Engine:</span>
                       <span className="text-purple-400 flex items-center space-x-1.5">
                         <Cpu className="w-3.5 h-3.5" />
-                        <span>{healthData?.model || "Gemma-4-12b-it"}</span>
+                        <span>{healthData?.model || "Qwen2.5-Coder-7B (Ollama)"}</span>
                       </span>
                     </div>
                     <div className="p-3 rounded-xl bg-cyber-900/80 border border-cyber-border">

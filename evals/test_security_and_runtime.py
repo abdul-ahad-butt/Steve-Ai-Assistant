@@ -182,7 +182,7 @@ class EngineAuthAndRuntimeTests(unittest.TestCase):
             st = rt.initialize(allow_network_probe=True)
             self.assertEqual(st["backend_mode"], "template_fallback")
             self.assertIn("unextracted archive", st["detail"].lower())
-            self.assertIn("ollama pull gemma3:12b", st["detail"])
+            self.assertIn("Qwen2.5-Coder-7B-Instruct-abliterated", st["detail"])
 
         colab_script = ENGINE_DIR / "colab_brain1_launcher.py"
         self.assertTrue(colab_script.is_file(), "colab_brain1_launcher.py must exist")
@@ -198,14 +198,48 @@ class EngineAuthAndRuntimeTests(unittest.TestCase):
         with (
             mock.patch.object(wake_mod, "_is_ollama_listening", side_effect=[False, True]),
             mock.patch.object(wake_mod.shutil, "which", return_value="C:\\Ollama\\ollama.exe"),
-            mock.patch.object(wake_mod.os.path, "isfile", return_value=True),
+            mock.patch.object(
+                wake_mod.os.path,
+                "isfile",
+                side_effect=lambda p: str(p).lower().endswith("ollama.exe") and str(p).startswith("E:"),
+            ),
             mock.patch.object(wake_mod.subprocess, "Popen") as mock_popen,
         ):
             ok = wake_mod.ensure_ollama_running(max_wait_seconds=2.0)
             self.assertTrue(ok)
             mock_popen.assert_called_once()
-            args, _ = mock_popen.call_args
-            self.assertEqual(args[0], ["C:\\Ollama\\ollama.exe", "serve"])
+            args, kwargs = mock_popen.call_args
+            self.assertEqual(args[0], [r"E:\Ollama\ollama.exe", "serve"])
+            self.assertEqual(kwargs["env"]["OLLAMA_KV_CACHE_TYPE"], "q8_0")
+            self.assertEqual(kwargs["env"]["OLLAMA_CONTEXT_LENGTH"], "4096")
+            self.assertEqual(kwargs["env"]["OLLAMA_FLASH_ATTENTION"], "1")
+            self.assertEqual(kwargs["env"]["OLLAMA_MAX_LOADED_MODELS"], "1")
+
+    def test_ollama_api_tags_auto_resolves_qwen_never_false_fallback(self):
+        tags_json = json.dumps({
+            "models": [
+                {"name": "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"}
+            ]
+        }).encode("utf-8")
+
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return tags_json
+
+        prev = os.environ.get("LOCAL_GEMMA_MODEL")
+        os.environ["LOCAL_GEMMA_MODEL"] = "gemma3:12b"
+        try:
+            with mock.patch.object(llm_runtime_mod.urllib.request, "urlopen", return_value=_FakeResp()):
+                ok, resolved_model, _, _ = llm_runtime_mod.probe_ollama_backend(timeout=1.0)
+                self.assertTrue(ok)
+                self.assertEqual(resolved_model, "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M")
+        finally:
+            if prev is None:
+                os.environ.pop("LOCAL_GEMMA_MODEL", None)
+            else:
+                os.environ["LOCAL_GEMMA_MODEL"] = prev
 
 
 if __name__ == "__main__":

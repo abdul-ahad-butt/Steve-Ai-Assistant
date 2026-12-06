@@ -1,4 +1,4 @@
-' Steve Engine - Silent Auto-Start Wrapper for Brain 2 (Local Gemma-12B)
+' Steve Engine - Silent Auto-Start Wrapper for Local Brain 2 (Qwen2.5-Coder-7B / Ollama)
 ' Runs wake_gemma_brain2.py in the background with zero console windows.
 
 Set WshShell = CreateObject("WScript.Shell")

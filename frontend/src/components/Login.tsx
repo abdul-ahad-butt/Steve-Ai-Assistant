@@ -71,7 +71,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
               </p>
               <div className="mt-2.5 inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono bg-cyber-850 border border-cyan-500/30 text-cyan-300">
                 <Cpu className="w-3 h-3 text-cyan-400" />
-                <span>Gemma-4-12b-it Engine</span>
+                <span>Dual-Brain Engine · Mythos + Qwen2.5-Coder</span>
               </div>
             </div>
 

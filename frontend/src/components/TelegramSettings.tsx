@@ -113,7 +113,7 @@ export const TelegramSettings: React.FC = () => {
                 </span>
               </h1>
               <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-                Bind Steve directly to your private Telegram Bot. Forward prompts to the local Gemma-4-12b-it engine and enforce strict Chat ID access control at the Cloudflare edge.
+                Bind Steve directly to your private Telegram Bot. Forward prompts to your active Dual-Brain architecture (Mythos + Qwen2.5-Coder-7B) and enforce strict Chat ID access control at the Cloudflare edge.
               </p>
             </div>
           </div>

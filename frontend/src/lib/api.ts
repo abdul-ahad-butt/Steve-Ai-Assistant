@@ -332,7 +332,7 @@ export async function fetchWithRetry(
     cleanEndpoint.includes("/stream") ||
     cleanEndpoint.includes("/deploy/");
 
-  const effectiveTimeout = timeoutMs ?? (isLongOp ? 180000 : 45000);
+  const effectiveTimeout = timeoutMs ?? (isLongOp ? 240000 : 45000);
   const effectiveRetries = cleanEndpoint.includes("/stream") ? 1 : maxRetries;
 
   const isPagesDevOrLocal =
@@ -808,7 +808,7 @@ export const api = {
           signal: options.signal,
         },
         1,
-        150000
+        240000
       );
 
     if (response.status === 401) {
@@ -1284,8 +1284,8 @@ export const api = {
           error: res.brain1?.error,
         },
         secondaryBrain: {
-          name: res.brain2?.name || "B2 Gemma",
-          model: res.brain2?.model || "Gemma-4-12B-IT",
+          name: res.brain2?.name || "B2 Qwen-Coder",
+          model: res.brain2?.model || "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M",
           url: res.brain2?.url || "",
           online: Boolean(res.brain2?.online),
           latencyMs: res.brain2?.latencyMs,
@@ -2342,7 +2342,7 @@ export function describeBrainRuntimeMode(brain?: {
 
   if (modeRaw === "real_llm") {
     const cleanDriver = driverRaw || "ollama";
-    const cleanModel = modelRaw || "gemma3:12b";
+    const cleanModel = modelRaw || "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M";
     return {
       mode: "real_llm",
       badgeText: `Real LLM · ${cleanDriver} (${cleanModel})`,
@@ -2359,7 +2359,7 @@ export function describeBrainRuntimeMode(brain?: {
       mode: "template_fallback",
       badgeText: "Template Fallback",
       noticeText:
-        "Template Fallback — run Ollama (ollama pull gemma3:12b) or add a GGUF file in engine/models/ to enable real Gemma inference",
+        "Template Fallback — start E:\\Ollama\\ollama.exe (Qwen2.5-Coder-7B-Instruct-abliterated) or add a GGUF file in engine/models/ to enable real Brain 2 inference",
     };
   }
 

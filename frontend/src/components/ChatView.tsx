@@ -998,7 +998,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             lowerErr.includes("cannot reach"));
 
         const diagnosticText = isBrainsOffline
-          ? `### 🔌 Active Brains Offline\n\n${errMsg}\n\nTurn on your laptop (**Brain 2: Gemma-12B**) or Colab (**Brain 1: Qwythos-9B**) to run live inference.`
+          ? `### 🔌 Active Brains Offline\n\n${errMsg}\n\nTurn on your laptop (**Brain 2: Qwen2.5-Coder-7B / Ollama**) or Colab (**Brain 1: Qwythos-9B-v2**) to run live inference.`
           : isNetworkError
           ? "Neural link connection failed. Please check your network or refresh the session."
           : `### ❌ Request Error\n\n${errMsg}`;
@@ -1431,7 +1431,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {isSteve && msg.deliberations && msg.deliberations.length > 0 && (
                   <div className="mb-3 rounded-xl border border-cyan-500/30 bg-[#071020]/90 overflow-hidden font-mono text-[11px]">
                     <div className="px-3 py-1.5 bg-cyan-950/40 border-b border-cyan-500/20 flex items-center justify-between text-cyan-300 font-bold">
-                      <span>Dual-Brain Deliberation (Qwythos-9B-v2 ↔ Gemma-4-12B-IT)</span>
+                      <span>Dual-Brain Deliberation (Qwythos-9B-v2 ↔ Qwen2.5-Coder-7B)</span>
                       <span className="text-[10px] text-emerald-300">2-Stage Consensus</span>
                     </div>
                     <div className="p-2.5 space-y-2">
@@ -1439,7 +1439,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         <div key={`${d.brain}-${d.phase}-${dIdx}`} className="p-2 rounded-lg bg-black/35 border border-white/10">
                           <div className="flex items-center justify-between text-[10px] mb-1">
                             <span className={d.brain === "brain1" ? "text-purple-300 font-bold" : "text-emerald-300 font-bold"}>
-                              {d.brain === "brain1" ? `Brain 1 Architect (${d.model || "Qwythos-9B-v2"})` : `Brain 2 Verifier (${d.model || "Gemma-4-12B-IT"})`}
+                              {d.brain === "brain1" ? `Brain 1 Architect (${d.model || "Qwythos-9B-v2"})` : `Brain 2 Executor (${d.model || "Qwen2.5-Coder-7B"})`}
                             </span>
                             <span className="text-slate-400 uppercase">{d.status || "done"}</span>
                           </div>
@@ -1807,17 +1807,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {msg.brainProvider?.includes("consensus") || msg.brainProvider?.includes("dual") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-gradient-to-r from-cyan-950/90 to-purple-950/90 border border-cyan-400/60 text-cyan-200 shadow-glow-cyan">
                         <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                        <span>🧠 Dual-Brain: Qwythos-9B + Gemma-12B</span>
+                        <span>🧠 Dual-Brain: Qwythos-9B-v2 + Qwen2.5-Coder-7B</span>
                       </span>
                     ) : msg.brainProvider?.includes("colab") || msg.brainProvider?.includes("brain1") ? (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-950/80 border border-purple-500/50 text-purple-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
-                        <span>🧠 Brain 1: Qwythos-9B</span>
+                        <span>🧠 Brain 1: Qwythos-9B-v2</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/50 text-emerald-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                        <span>🧠 Brain 2: Gemma-12B</span>
+                        <span>🧠 Brain 2: Qwen2.5-Coder-7B</span>
                       </span>
                     )}
                   </div>

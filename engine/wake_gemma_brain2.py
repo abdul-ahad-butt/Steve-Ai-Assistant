@@ -1,7 +1,7 @@
 """
-Steve Engine - Auto-Wake Daemon for Brain 2 (Local Gemma-4-12B)
-Automatically starts engine/app.py on port 8000, establishes a Cloudflare Tunnel,
-and registers the public tunnel URL with Steve's Edge Brain Registry (POST /api/brain/register).
+Steve Engine - Auto-Wake Daemon for Brain 2 (Local Qwen2.5-Coder-7B / Ollama)
+Automatically ensures E:\Ollama\ollama.exe is running with 8GB RAM tuning, starts engine/app.py on port 8000,
+establishes a self-healing Cloudflare Tunnel, and registers the live URL with Steve's Edge Brain Registry.
 """
 
 import os
@@ -256,11 +256,15 @@ def start_local_engine() -> subprocess.Popen:
 
 def _write_status_log(state: str, tunnel_url: str = "", registered: bool = False, detail: str = "") -> None:
     try:
+        health_info = _get_local_engine_health_details()
         entry = {
             "state": state,
             "pid": os.getpid(),
-            "model": _get_local_engine_model() if is_local_engine_healthy(timeout=1.2) else "Gemma-4-12B-IT",
-            "localEngineHealthy": is_local_engine_healthy(timeout=1.2),
+            "model": health_info["model"],
+            "backend_mode": health_info["backend_mode"],
+            "driver": health_info["driver"],
+            "ollamaRunning": _is_ollama_listening(timeout=1.0),
+            "localEngineHealthy": health_info["healthy"],
             "tunnelUrl": tunnel_url,
             "registered": registered,
             "detail": detail,
@@ -314,16 +318,37 @@ def _get_git_commit() -> str:
     return _cached_git_commit
 
 
-def _get_local_engine_model() -> str:
+DEFAULT_BRAIN2_MODEL = (
+    os.getenv("LOCAL_BRAIN2_MODEL")
+    or os.getenv("LOCAL_GEMMA_MODEL")
+    or "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"
+).strip()
+
+
+def _get_local_engine_health_details() -> dict:
     try:
         req = urllib.request.Request(LOCAL_HEALTH_URL, headers={"User-Agent": "Steve-AutoWake/2.0"})
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                return str(data.get("model") or "Gemma-4-12B-IT")
+                return {
+                    "healthy": True,
+                    "model": str(data.get("model") or DEFAULT_BRAIN2_MODEL),
+                    "backend_mode": str(data.get("backend_mode") or ""),
+                    "driver": str(data.get("driver") or data.get("backend") or ""),
+                }
     except Exception:
         pass
-    return "Gemma-4-12B-IT"
+    return {
+        "healthy": False,
+        "model": DEFAULT_BRAIN2_MODEL,
+        "backend_mode": "template_fallback",
+        "driver": "template_fallback",
+    }
+
+
+def _get_local_engine_model() -> str:
+    return _get_local_engine_health_details()["model"]
 
 
 def _ensure_worker_jwt() -> str | None:
@@ -363,13 +388,16 @@ def _is_external_tunnel_reachable(tunnel_url: str, timeout: float = 5.0) -> bool
 
 def register_tunnel_with_edge(tunnel_url: str) -> bool:
     logger.info(f"Syncing Brain 2 ({tunnel_url}) -> Steve Edge Brain Registry...")
-    model_name = _get_local_engine_model()
+    health = _get_local_engine_health_details()
+    model_name = health["model"]
     git_commit = _get_git_commit()
     payload = json.dumps({
         "brain": "brain2",
         "brainId": "brain2_gemma",
         "url": tunnel_url,
         "model": model_name,
+        "backend_mode": health["backend_mode"],
+        "driver": health["driver"],
         "status": "online",
         "git_commit": git_commit,
         "syncKey": SYNC_KEY,
@@ -497,9 +525,11 @@ def _persist_tunnel_info(tunnel_url: str) -> None:
 
 
 def _is_ollama_listening(timeout: float = 1.5) -> bool:
-    """Checks whether local Ollama server responds on 127.0.0.1:11434."""
-    base = (os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434/v1").strip().rstrip("/")
-    tags_url = base[:-3] + "/api/tags" if base.endswith("/v1") else "http://127.0.0.1:11434/api/tags"
+    """Checks whether local Ollama server responds on 127.0.0.1:11434/api/tags."""
+    base = (os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    tags_url = f"{base}/api/tags" if base else "http://127.0.0.1:11434/api/tags"
     try:
         req = urllib.request.Request(tags_url, headers={"User-Agent": "Steve-OllamaProbe/1.0"}, method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -508,31 +538,46 @@ def _is_ollama_listening(timeout: float = 1.5) -> bool:
         return False
 
 
-def ensure_ollama_running(max_wait_seconds: float = 8.0) -> bool:
-    """Probes local Ollama and starts `ollama serve` hidden on Windows if installed."""
+def _build_ollama_subprocess_env() -> dict:
+    """Builds 8GB-RAM-optimized Ollama environment variables defaulting to E:\\Ollama\\models."""
+    ollama_env = os.environ.copy()
+    if not ollama_env.get("OLLAMA_MODELS"):
+        ollama_env["OLLAMA_MODELS"] = r"E:\Ollama\models"
+    ollama_env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
+    ollama_env.setdefault("OLLAMA_KV_CACHE_TYPE", "q8_0")
+    ollama_env.setdefault("OLLAMA_CONTEXT_LENGTH", "4096")
+    ollama_env.setdefault("OLLAMA_MAX_LOADED_MODELS", "1")
+    ollama_env.setdefault("OLLAMA_KEEP_ALIVE", "15m")
+    return ollama_env
+
+
+def ensure_ollama_running(max_wait_seconds: float = 15.0) -> bool:
+    """Probes local Ollama and starts `ollama serve` hidden (prioritizing E:\\Ollama\\ollama.exe) if installed."""
     if _is_ollama_listening(timeout=1.5):
         logger.info("[OLLAMA] Local Ollama server is already listening on 127.0.0.1:11434.")
         return True
 
     ollama_candidates = [
+        r"E:\Ollama\ollama.exe",
         shutil.which("ollama"),
         os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"),
         os.path.expandvars(r"%ProgramFiles%\Ollama\ollama.exe"),
     ]
     ollama_bin = next((cand for cand in ollama_candidates if cand and os.path.isfile(cand)), None)
     if not ollama_bin:
-        logger.info("[OLLAMA] Ollama binary not found on PATH or standard Windows install path; skipping auto-start.")
+        logger.info("[OLLAMA] Ollama binary not found at E:\\Ollama\\ollama.exe, PATH, or standard install paths; skipping auto-start.")
         return False
 
-    logger.info(f"[OLLAMA] Starting hidden local Ollama daemon: {ollama_bin} serve")
+    ollama_env = _build_ollama_subprocess_env()
+    logger.info(f"[OLLAMA] Starting hidden local Ollama daemon: {ollama_bin} serve (models={ollama_env['OLLAMA_MODELS']})")
     creationflags = 0
     if sys.platform == "win32":
         creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
-
     try:
         subprocess.Popen(
             [ollama_bin, "serve"],
             cwd=os.path.dirname(ollama_bin) or ENGINE_DIR,
+            env=ollama_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
@@ -548,7 +593,7 @@ def ensure_ollama_running(max_wait_seconds: float = 8.0) -> bool:
             return True
         time.sleep(0.5)
 
-    logger.warning("[OLLAMA] Started ollama serve but port 11434 did not respond within 8s.")
+    logger.warning(f"[OLLAMA] Started ollama serve but port 11434 did not respond within {max_wait_seconds:.0f}s.")
     return False
 
 
@@ -557,7 +602,7 @@ def run_wake_loop():
         return
 
     logger.info("=================================================================")
-    logger.info("Steve Brain 2 (Local Gemma-12B) Auto-Wake Daemon Initializing")
+    logger.info("Steve Brain 2 (Local Qwen2.5-Coder-7B / Ollama) Auto-Wake Daemon Initializing")
     logger.info("=================================================================")
 
     missing_secrets = [
@@ -579,8 +624,8 @@ def run_wake_loop():
     last_registered_url = None
     unhealthy_streak = 0
 
-    # Step 0: Auto-start local Ollama daemon if installed so engine/app.py initializes straight into real_llm
-    ensure_ollama_running(max_wait_seconds=8.0)
+    # Step 0: Auto-start E:\Ollama daemon if installed so engine/app.py initializes straight into real_llm
+    ensure_ollama_running(max_wait_seconds=15.0)
 
     # Step 1: Ensure engine is running without spawning duplicate processes if already booting
     if not is_local_engine_healthy():
@@ -645,6 +690,10 @@ def run_wake_loop():
     while True:
         try:
             time.sleep(15)
+
+            if not _is_ollama_listening(timeout=1.5):
+                logger.warning("[WATCHDOG] Local Ollama server (127.0.0.1:11434) unreachable; restarting E:\\Ollama\\ollama.exe...")
+                ensure_ollama_running(max_wait_seconds=15.0)
 
             engine_healthy = is_local_engine_healthy(timeout=3.0)
             if not engine_healthy:

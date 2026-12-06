@@ -66,10 +66,10 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
       }`;
 
   const b2Title = b2Online
-    ? `Brain 2 ONLINE (${b2?.latencyMs ?? 0}ms) · ${b2?.model || "Gemma-4-12B-IT"}${
+    ? `Brain 2 ONLINE (${b2?.latencyMs ?? 0}ms) · ${b2?.model || "hf.co/criscar22/Qwen2.5-Coder-7B-Instruct-abliterated:Q4_K_M"}${
         b2?.gitCommit ? ` · commit ${b2.gitCommit}` : ""
       } · ${b2?.url || ""}`
-    : `Brain 2 OFFLINE · ${b2?.reason || b2?.error || "Start laptop wake_gemma_brain2.py daemon"}${
+    : `Brain 2 OFFLINE · ${b2?.reason || b2?.error || "Start laptop wake_gemma_brain2.py (E:\\Ollama)"}${
         b2?.url ? ` (${b2.url})` : ""
       }`;
 
@@ -122,7 +122,7 @@ export const DualBrainStatusPills: React.FC<DualBrainPillProps> = ({ onOpenConfi
           }`}
         />
         <span className="font-bold whitespace-nowrap">
-          B2<span className="hidden xl:inline"> Gemma</span>
+          B2<span className="hidden xl:inline"> Qwen-Coder</span>
         </span>
         {b2Online && typeof b2?.latencyMs === "number" && (
           <span className="hidden 2xl:inline text-[10px] text-emerald-300/80">{b2.latencyMs}ms</span>
