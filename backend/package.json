@@ -11,7 +11,7 @@
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
-    "hono": "^4.6.0"
+    "hono": "^4.13.23"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241022.0",
