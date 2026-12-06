@@ -110,22 +110,59 @@ export async function hashPassword(password: string, saltHex?: string, iteration
   return `${usedSaltHex}:${iterations}:${finalHashHex}`;
 }
 
+function normalizeStoredHashRecord(storedHashRecord: string): string {
+  let cleanRecord = String(storedHashRecord || "").trim();
+  if (
+    cleanRecord.length >= 2 &&
+    ((cleanRecord.startsWith('"') && cleanRecord.endsWith('"')) ||
+      (cleanRecord.startsWith("'") && cleanRecord.endsWith("'")))
+  ) {
+    cleanRecord = cleanRecord.slice(1, -1).trim();
+  }
+  return cleanRecord;
+}
+
 /**
  * Verify a plain password against stored <hexSalt>:<iterations>:<hexHash>
  */
 export async function verifyPassword(password: string, storedHashRecord: string): Promise<boolean> {
-  const parts = storedHashRecord.split(":");
-  if (parts.length !== 3) {
-    // Fallback: If raw SHA-256 or plaintext is set in dev env
-    const enc = new TextEncoder();
-    const digest = await crypto.subtle.digest("SHA-256", enc.encode(password));
-    return constantTimeEquals(bufferToHex(digest), storedHashRecord);
+  if (typeof password !== "string") {
+    return false;
   }
 
-  const [saltHex, iterStr, expectedHashHex] = parts;
+  const cleanRecord = normalizeStoredHashRecord(storedHashRecord);
+  if (!cleanRecord) {
+    return false;
+  }
+
+  const parts = cleanRecord.split(":");
+  if (parts.length !== 3) {
+    // Fallback: If raw SHA-256 hex digest is set in dev env
+    const enc = new TextEncoder();
+    const digest = await crypto.subtle.digest("SHA-256", enc.encode(password));
+    return constantTimeEquals(bufferToHex(digest), cleanRecord.toLowerCase());
+  }
+
+  const saltHex = parts[0].trim().toLowerCase();
+  const iterStr = parts[1].trim();
+  const expectedHashHex = parts[2].trim().toLowerCase();
   const iterations = parseInt(iterStr, 10);
+
+  if (
+    !saltHex ||
+    !/^[0-9a-f]+$/.test(saltHex) ||
+    saltHex.length % 2 !== 0 ||
+    !/^\d+$/.test(iterStr) ||
+    !Number.isFinite(iterations) ||
+    iterations <= 0 ||
+    !expectedHashHex ||
+    !/^[0-9a-f]+$/.test(expectedHashHex)
+  ) {
+    return false;
+  }
+
   const computedRecord = await hashPassword(password, saltHex, iterations);
-  const computedHashHex = computedRecord.split(":")[2];
+  const computedHashHex = (computedRecord.split(":")[2] || "").toLowerCase();
 
   return constantTimeEquals(computedHashHex, expectedHashHex);
 }
@@ -149,10 +186,11 @@ export async function createJwt(
   const encPayload = base64UrlEncode(JSON.stringify(fullPayload));
   const dataToSign = `${encHeader}.${encPayload}`;
 
+  const cleanSecret = String(secret || "").trim();
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(secret),
+    enc.encode(cleanSecret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
@@ -176,10 +214,15 @@ export async function verifyJwt(token: string, secret: string): Promise<JWTPaylo
   const [encHeader, encPayload, encSignature] = parts;
   const dataToSign = `${encHeader}.${encPayload}`;
 
+  const cleanSecret = String(secret || "").trim();
+  if (!cleanSecret) {
+    return null;
+  }
+
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(secret),
+    enc.encode(cleanSecret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["verify"]

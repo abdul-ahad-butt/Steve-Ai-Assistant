@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const compiledDir = path.resolve(__dirname, "..", ".tmp-tests");
 
 const { app } = require(path.join(compiledDir, "index.js"));
-const { createJwt, verifyPassword } = require(path.join(compiledDir, "auth.js"));
+const { createJwt, verifyJwt, hashPassword, verifyPassword } = require(path.join(compiledDir, "auth.js"));
 const { getEngineSecretHeader } = require(path.join(compiledDir, "security.js"));
 const { invalidateBrainUrl } = require(path.join(compiledDir, "brainOrchestrator.js"));
 
@@ -274,4 +274,73 @@ test("scripts/provision_secrets.ps1 PBKDF2 record verifies with backend verifyPa
   assert.match(generatedRecord, /^[0-9a-f]{32}:100000:[0-9a-f]{64}$/);
   assert.equal(await verifyPassword(samplePass, generatedRecord), true);
   assert.equal(await verifyPassword("wrong-password", generatedRecord), false);
+
+  execFileSync(
+    "powershell",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-DryRun", "-ResetPasswordOnly"],
+    { encoding: "utf8" }
+  );
+});
+
+test("verifyPassword() handles trailing CRLF, spaces, wrapping quotes, and uppercase hex while rejecting invalid inputs", async () => {
+  const pass = "SteveSecure2026!";
+  const record = await hashPassword(pass, undefined, 1000);
+
+  assert.equal(await verifyPassword(pass, `${record}\r\n`), true);
+  assert.equal(await verifyPassword(pass, `  ${record}  `), true);
+  assert.equal(await verifyPassword(pass, `"${record}"`), true);
+  assert.equal(await verifyPassword(pass, `'${record}'`), true);
+  assert.equal(await verifyPassword(pass, `  "${record}\r\n"  `), true);
+  assert.equal(await verifyPassword(pass, record.toUpperCase()), true);
+
+  assert.equal(await verifyPassword("WrongPassword!", `${record}\r\n`), false);
+  assert.equal(await verifyPassword(pass, ""), false);
+  assert.equal(await verifyPassword(pass, "   \r\n  "), false);
+  assert.equal(await verifyPassword(pass, "not-a-valid-record"), false);
+  assert.equal(await verifyPassword(pass, "zzzz:1000:abcdef"), false);
+  assert.equal(await verifyPassword(pass, "00112233:0:abcdef"), false);
+  assert.equal(await verifyPassword(pass, "00112233:abc:abcdef"), false);
+});
+
+test("createJwt(), verifyJwt(), and POST /api/auth/login stay consistent when secrets have trailing CRLF/spaces", async () => {
+  const pass = "SteveSecure2026!";
+  const cleanRecord = await hashPassword(pass, undefined, 1000);
+  const cleanSecret = "super-secret-jwt-key-minimum-32-chars-ok!";
+  const crlfSecret = `${cleanSecret}\r\n`;
+
+  const tokenFromClean = await createJwt({ sub: "steve_admin", role: "admin" }, cleanSecret, 3600);
+  const tokenFromCrlf = await createJwt({ sub: "steve_admin", role: "admin" }, crlfSecret, 3600);
+
+  assert.ok(await verifyJwt(tokenFromClean, crlfSecret));
+  assert.ok(await verifyJwt(tokenFromCrlf, cleanSecret));
+  assert.ok(await verifyJwt(tokenFromCrlf, `  ${cleanSecret}  `));
+
+  const env = makeEnv({
+    ENVIRONMENT: "production",
+    ADMIN_USERNAME: "steve_admin\r\n",
+    ADMIN_PASSWORD_HASH: `"${cleanRecord}\r\n"`,
+    JWT_SECRET: crlfSecret,
+  });
+
+  const loginRes = await app.request(
+    "http://localhost/api/auth/login",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "steve_admin", password: pass }),
+    },
+    env
+  );
+  assert.equal(loginRes.status, 200);
+  const loginBody = await loginRes.json();
+  assert.ok(loginBody.token);
+
+  const meRes = await app.request(
+    "http://localhost/api/auth/me",
+    { headers: { Authorization: `Bearer ${loginBody.token}` } },
+    env
+  );
+  assert.equal(meRes.status, 200);
+  const meBody = await meRes.json();
+  assert.equal(meBody.user.sub, "steve_admin");
 });

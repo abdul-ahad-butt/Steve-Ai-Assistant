@@ -339,8 +339,8 @@ async function requireAuth(c: any, next: () => Promise<void>) {
   }
 
   const token = authHeader.substring(7).trim();
-  const isProd = c.env.ENVIRONMENT === "production";
-  const jwtSecret = c.env.JWT_SECRET;
+  const isProd = String(c.env.ENVIRONMENT || "").trim() === "production";
+  const jwtSecret = String(c.env.JWT_SECRET || "").trim();
 
   if (!jwtSecret && isProd) {
     console.error("[SECURITY] Critical error: JWT_SECRET missing in production environment.");
@@ -363,7 +363,13 @@ async function optionalAuth(c: any, next: () => Promise<void>) {
   const authHeader = c.req.header("Authorization");
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.substring(7).trim();
-    const effectiveSecret = c.env.JWT_SECRET || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
+    const isProd = String(c.env.ENVIRONMENT || "").trim() === "production";
+    const jwtSecret = String(c.env.JWT_SECRET || "").trim();
+    if (!jwtSecret && isProd) {
+      await next();
+      return;
+    }
+    const effectiveSecret = jwtSecret || "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!";
     try {
       const payload = await verifyJwt(token, effectiveSecret);
       if (payload) {
@@ -2820,20 +2826,23 @@ app.get("/api/test/ratelimit", (c) => {
 app.post("/api/auth/login", async (c) => {
   try {
     const body = await c.req.json();
-    const { username, password } = body;
+    const username = typeof body?.username === "string" ? body.username.trim() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
 
     if (!username || !password) {
       return c.json({ error: "Username and password are required" }, 400);
     }
 
-    const isProd = c.env.ENVIRONMENT === "production";
-    const expectedUser = c.env.ADMIN_USERNAME || (isProd ? null : "steve_admin");
+    const isProd = String(c.env.ENVIRONMENT || "").trim() === "production";
+    const expectedUser = String(c.env.ADMIN_USERNAME || "").trim() || (isProd ? "" : "steve_admin");
     const passwordRecord =
-      c.env.ADMIN_PASSWORD_HASH ||
+      String(c.env.ADMIN_PASSWORD_HASH || "").trim() ||
       (isProd
-        ? null
+        ? ""
         : "73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1");
-    const jwtSecret = c.env.JWT_SECRET || (isProd ? null : "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!");
+    const jwtSecret =
+      String(c.env.JWT_SECRET || "").trim() ||
+      (isProd ? "" : "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!");
 
     if (isProd && (!expectedUser || !passwordRecord || !jwtSecret)) {
       console.error("[SECURITY] In production, ADMIN_USERNAME, ADMIN_PASSWORD_HASH, and JWT_SECRET must be explicitly set.");
@@ -2841,7 +2850,7 @@ app.post("/api/auth/login", async (c) => {
     }
 
     // Verify username and PBKDF2 password using constant-time comparison
-    const userMatches = expectedUser ? timingSafeEqualStr(username.trim().toLowerCase(), expectedUser.trim().toLowerCase()) : false;
+    const userMatches = expectedUser ? timingSafeEqualStr(username.toLowerCase(), expectedUser.toLowerCase()) : false;
     const passwordValid = passwordRecord ? await verifyPassword(password, passwordRecord) : false;
 
     if (!userMatches || !passwordValid) {

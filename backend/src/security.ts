@@ -69,10 +69,12 @@ export function validateEnvironmentSecurity(env: any): SecurityAuditResult {
   const isProduction = environment === "production";
 
   if (isProduction) {
-    if (env.JWT_SECRET === DEFAULT_DEV_JWT_SECRET) {
+    const cleanJwt = String(env.JWT_SECRET || "").trim();
+    const cleanHash = String(env.ADMIN_PASSWORD_HASH || "").trim();
+    if (cleanJwt === DEFAULT_DEV_JWT_SECRET) {
       warnings.push("CRITICAL: Default development JWT_SECRET is active in production. Please set a custom secret via `wrangler secret put JWT_SECRET`.");
     }
-    if (env.ADMIN_PASSWORD_HASH === DEFAULT_DEV_HASH) {
+    if (cleanHash === DEFAULT_DEV_HASH) {
       warnings.push("WARNING: Default test ADMIN_PASSWORD_HASH is active in production. Generate a unique hash using `scripts/hash_password.js`.");
     }
     if (!env.DB && !env.STEVE_DB) {
