@@ -378,14 +378,15 @@ async function optionalAuth(c: any, next: () => Promise<void>) {
 // Public Routes
 // ----------------------------------------------------
 
-app.get("/api/health", (c) => {
+app.get("/api/health", optionalAuth, (c) => {
+  const isAdmin = Boolean(c.get("user"));
   const engineUrl = c.env.ENGINE_URL || c.env.ENGINE_API_URL || "";
   const vaultEnc = checkVaultStartupConfig(c.env);
   return c.json({
     status: "healthy",
     service: "Steve Edge Backend (Cloudflare Workers)",
     environment: c.env.ENVIRONMENT || "development",
-    engineGateway: engineUrl || "Tunnel via D1/KV",
+    engineGateway: isAdmin ? (engineUrl || "Tunnel via D1/KV") : "Tunnel via D1/KV",
     model: "Gemma-4-12b-it",
     d1_connected: Boolean(c.env.DB || (c.env as any).STEVE_DB),
     kv_connected: Boolean(c.env.KV_MEMORY),
@@ -395,7 +396,8 @@ app.get("/api/health", (c) => {
 });
 
 // Deep Operational Health Check Probe (D1, KV, Colab, Telegram, Workers AI)
-app.get("/api/health/deep", async (c) => {
+app.get("/api/health/deep", optionalAuth, async (c) => {
+  const isAdmin = Boolean(c.get("user"));
   const startTime = Date.now();
   const checks: Record<string, any> = {};
   let overallHealthy = true;
@@ -440,7 +442,9 @@ app.get("/api/health/deep", async (c) => {
       clearTimeout(timeoutId);
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        checks.colab = { status: "online", latencyMs: Date.now() - colabStart, url: colabUrl, details: data };
+        checks.colab = isAdmin
+          ? { status: "online", latencyMs: Date.now() - colabStart, url: colabUrl, details: data }
+          : { status: "online", latencyMs: Date.now() - colabStart };
       } else {
         checks.colab = { status: "degraded", latencyMs: Date.now() - colabStart, httpStatus: res.status };
       }
@@ -478,7 +482,8 @@ app.get("/api/health/deep", async (c) => {
   });
 });
 
-app.get("/api/engine/health", async (c) => {
+app.get("/api/engine/health", optionalAuth, async (c) => {
+  const isAdmin = Boolean(c.get("user"));
   const { engineUrl: resolvedEngineUrl } = await resolveDynamicBrainUrls(c.env, c.req.query("fresh") === "1");
   const engineUrl = sanitizeBrainUrl(resolvedEngineUrl, (c.env as any).ALLOW_LOOPBACK_IN_TESTS === "1");
   const hasRemoteTunnel = Boolean(engineUrl);
@@ -504,9 +509,11 @@ app.get("/api/engine/health", async (c) => {
           online: true,
           connected: true,
           mode: "tunnel",
-          engineUrl,
+          engineUrl: isAdmin ? engineUrl : "",
           latencyMs,
           model: data?.model || "Gemma-4-12B-IT (Local via Tunnel)",
+          backendMode: data?.backend_mode || "",
+          driver: data?.driver || data?.backend || "",
           details: data,
         });
       }
@@ -525,7 +532,7 @@ app.get("/api/engine/health", async (c) => {
     connected: false,
     mode: "offline",
     model: "Gemma-4-12B-IT",
-    engineUrl: engineUrl || "Not registered",
+    engineUrl: isAdmin ? (engineUrl || "") : "",
     latencyMs: 0,
     error: engineUrl ? "Local engine health check did not respond" : "No public Brain 2 Quick Tunnel registered",
     instructions: "Start your laptop engine (wake_gemma_brain2.py) to bring Brain 2 online.",
@@ -613,15 +620,16 @@ async function persistBrainRegistration(
 
 // Dynamic Engine Tunnel URL Configuration (Get current / Update active tunnel)
 const handleGetBrainConfig = async (c: any) => {
+  const isAdmin = Boolean(c.get("user"));
   const records = await resolveDynamicBrainRecords(c.env, true);
   c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
-    tunnelUrl: records.brain2.url,
-    engineUrl: records.brain2.url,
+    tunnelUrl: isAdmin ? records.brain2.url : "",
+    engineUrl: isAdmin ? records.brain2.url : "",
     isCustomTunnel: Boolean(records.brain2.url && !records.brain2.url.includes("127.0.0.1")),
-    colabApiUrl: records.brain1.url,
-    brain1Meta: records.brain1,
-    brain2Meta: records.brain2,
+    colabApiUrl: isAdmin ? records.brain1.url : "",
+    brain1Meta: isAdmin ? records.brain1 : { ...records.brain1, url: "" },
+    brain2Meta: isAdmin ? records.brain2 : { ...records.brain2, url: "" },
     dualBrainMode: c.env.DUAL_BRAIN_MODE || "consensus",
   });
 };
@@ -1071,7 +1079,7 @@ app.get("/api/history/:id", optionalAuth, async (c) => {
 });
 
 // DELETE /api/history/:id - Direct alias for deleting session
-app.delete("/api/history/:id", optionalAuth, async (c) => {
+app.delete("/api/history/:id", requireAuth, async (c) => {
   const sessionId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (db) {
@@ -1132,7 +1140,7 @@ app.patch("/api/sessions/:id/language", requireAuth, async (c) => {
 });
 
 // DELETE /api/sessions/:id - Delete session and associated messages
-app.delete("/api/sessions/:id", optionalAuth, async (c) => {
+app.delete("/api/sessions/:id", requireAuth, async (c) => {
   const sessionId = c.req.param("id");
   const db = c.env.DB || (c.env as any).STEVE_DB;
   if (db) {
@@ -3079,6 +3087,9 @@ app.get("/api/brain/live-status", optionalAuth, async (c) => {
       gitCommit: topology.brain1.gitCommit,
       lastHeartbeat: topology.brain1.lastHeartbeat,
       source: topology.brain1.source,
+      backendMode: topology.brain1.backendMode || "",
+      driver: topology.brain1.driver || "",
+      runtimeDetail: topology.brain1.runtimeDetail || "",
       reason: topology.brain1.reason,
       state: topology.brain1.online ? "ONLINE" : "OFFLINE",
       error: topology.brain1.error,
@@ -3092,6 +3103,9 @@ app.get("/api/brain/live-status", optionalAuth, async (c) => {
       gitCommit: topology.brain2.gitCommit,
       lastHeartbeat: topology.brain2.lastHeartbeat,
       source: topology.brain2.source,
+      backendMode: topology.brain2.backendMode || "",
+      driver: topology.brain2.driver || "",
+      runtimeDetail: topology.brain2.runtimeDetail || "",
       reason: topology.brain2.reason,
       state: topology.brain2.online ? "ONLINE" : "OFFLINE",
       error: topology.brain2.error,
@@ -4193,7 +4207,7 @@ app.post("/api/memory/sync-from-lessons", requireAuth, async (c) => {
 });
 
 // Purge Mentor Noise from Memory Core
-app.post("/api/memory/purge-mentor-noise", optionalAuth, async (c) => {
+app.post("/api/memory/purge-mentor-noise", requireAuth, async (c) => {
   try {
     const db = c.env.DB || (c.env as any).STEVE_DB;
     if (!db) {
@@ -4208,7 +4222,7 @@ app.post("/api/memory/purge-mentor-noise", optionalAuth, async (c) => {
   }
 });
 
-app.post("/api/memory/purge-noise", optionalAuth, async (c) => {
+app.post("/api/memory/purge-noise", requireAuth, async (c) => {
   try {
     const db = c.env.DB || (c.env as any).STEVE_DB;
     if (!db) {

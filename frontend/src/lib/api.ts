@@ -1276,6 +1276,9 @@ export const api = {
           gitCommit: res.brain1?.gitCommit,
           lastHeartbeat: res.brain1?.lastHeartbeat,
           source: res.brain1?.source,
+          backendMode: res.brain1?.backendMode,
+          driver: res.brain1?.driver,
+          runtimeDetail: res.brain1?.runtimeDetail,
           reason: res.brain1?.reason || res.brain1?.error,
           state: (res.brain1?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
           error: res.brain1?.error,
@@ -1289,6 +1292,9 @@ export const api = {
           gitCommit: res.brain2?.gitCommit,
           lastHeartbeat: res.brain2?.lastHeartbeat,
           source: res.brain2?.source,
+          backendMode: res.brain2?.backendMode,
+          driver: res.brain2?.driver,
+          runtimeDetail: res.brain2?.runtimeDetail,
           reason: res.brain2?.reason || res.brain2?.error,
           state: (res.brain2?.online ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
           error: res.brain2?.error,
@@ -2291,37 +2297,77 @@ export interface FirebaseInjectResponse {
   error?: string;
 }
 
+export interface BrainEndpointTelemetry {
+  name: string;
+  model?: string;
+  url: string;
+  online: boolean;
+  latencyMs?: number;
+  gitCommit?: string;
+  lastHeartbeat?: number;
+  source?: string;
+  backendMode?: string;
+  driver?: string;
+  runtimeDetail?: string;
+  reason?: string;
+  state: "ONLINE" | "OFFLINE";
+  error?: string;
+}
+
 export interface LiveBrainStatusResponse {
-  primaryBrain: {
-    name: string;
-    model?: string;
-    url: string;
-    online: boolean;
-    latencyMs?: number;
-    gitCommit?: string;
-    lastHeartbeat?: number;
-    source?: string;
-    reason?: string;
-    state: "ONLINE" | "OFFLINE";
-    error?: string;
-  };
-  secondaryBrain: {
-    name: string;
-    model?: string;
-    url: string;
-    online: boolean;
-    latencyMs?: number;
-    gitCommit?: string;
-    lastHeartbeat?: number;
-    source?: string;
-    reason?: string;
-    state: "ONLINE" | "OFFLINE";
-    error?: string;
-  };
+  primaryBrain: BrainEndpointTelemetry;
+  secondaryBrain: BrainEndpointTelemetry;
   activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "BRAINS_OFFLINE";
   mode?: "dual" | "brain1_only" | "brain2_only" | "offline";
   lastChecked?: number;
   timestamp: string;
+}
+
+export interface BrainRuntimeBadgeInfo {
+  mode: "real_llm" | "template_fallback" | "unknown";
+  badgeText: string;
+  noticeText: string | null;
+}
+
+export function describeBrainRuntimeMode(brain?: {
+  online?: boolean;
+  backendMode?: string;
+  driver?: string;
+  model?: string;
+  runtimeDetail?: string;
+}): BrainRuntimeBadgeInfo {
+  const modeRaw = (brain?.backendMode || "").trim().toLowerCase();
+  const driverRaw = (brain?.driver || "").trim();
+  const modelRaw = (brain?.model || "").trim();
+
+  if (modeRaw === "real_llm") {
+    const cleanDriver = driverRaw || "ollama";
+    const cleanModel = modelRaw || "gemma3:12b";
+    return {
+      mode: "real_llm",
+      badgeText: `Real LLM · ${cleanDriver} (${cleanModel})`,
+      noticeText: null,
+    };
+  }
+
+  if (
+    modeRaw === "template_fallback" ||
+    driverRaw === "template_fallback" ||
+    driverRaw === "gemma-dynamic-engine"
+  ) {
+    return {
+      mode: "template_fallback",
+      badgeText: "Template Fallback",
+      noticeText:
+        "Template Fallback — run Ollama (ollama pull gemma3:12b) or add a GGUF file in engine/models/ to enable real Gemma inference",
+    };
+  }
+
+  return {
+    mode: "unknown",
+    badgeText: brain?.online ? "Connected" : "Offline",
+    noticeText: null,
+  };
 }
 
 export interface AppReleaseManifest {

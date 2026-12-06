@@ -30,7 +30,7 @@ import {
   Plus,
   KeyRound,
 } from "lucide-react";
-import { api, DEFAULT_DRIVE_VAULT_URL } from "../lib/api";
+import { api, describeBrainRuntimeMode, DEFAULT_DRIVE_VAULT_URL } from "../lib/api";
 import type {
   HealthResponse,
   User,
@@ -842,22 +842,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {brainTelemetry?.secondaryBrain && (
-                  <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-slate-300 flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      {brainTelemetry.secondaryBrain.online
-                        ? `Model: ${brainTelemetry.secondaryBrain.model || "Gemma-4-12B-IT"}${
-                            brainTelemetry.secondaryBrain.gitCommit ? ` • commit ${brainTelemetry.secondaryBrain.gitCommit}` : ""
-                          }`
-                        : `Reason: ${brainTelemetry.secondaryBrain.reason || brainTelemetry.secondaryBrain.error || "Wake daemon offline"}`}
-                    </span>
-                    {brainTelemetry.secondaryBrain.lastHeartbeat ? (
-                      <span className="text-[10px] text-cyan-300">
-                        Heartbeat: {new Date(brainTelemetry.secondaryBrain.lastHeartbeat).toLocaleTimeString()}
-                      </span>
-                    ) : null}
-                  </div>
-                )}
+                {brainTelemetry?.secondaryBrain && (() => {
+                  const rtInfo = describeBrainRuntimeMode(brainTelemetry.secondaryBrain);
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span>
+                            {brainTelemetry.secondaryBrain.online
+                              ? `Model: ${brainTelemetry.secondaryBrain.model || "Gemma-4-12B-IT"}${
+                                  brainTelemetry.secondaryBrain.gitCommit
+                                    ? ` • commit ${brainTelemetry.secondaryBrain.gitCommit}`
+                                    : ""
+                                }`
+                              : `Reason: ${
+                                  brainTelemetry.secondaryBrain.reason ||
+                                  brainTelemetry.secondaryBrain.error ||
+                                  "Wake daemon offline"
+                                }`}
+                          </span>
+                          {brainTelemetry.secondaryBrain.online && rtInfo.mode === "real_llm" && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/45 text-emerald-300 text-[10px]">
+                              {rtInfo.badgeText}
+                            </span>
+                          )}
+                        </span>
+                        {brainTelemetry.secondaryBrain.lastHeartbeat ? (
+                          <span className="text-[10px] text-cyan-300">
+                            Heartbeat: {new Date(brainTelemetry.secondaryBrain.lastHeartbeat).toLocaleTimeString()}
+                          </span>
+                        ) : null}
+                      </div>
+                      {rtInfo.noticeText && (
+                        <div className="text-[11px] font-mono px-2.5 py-2 rounded-lg bg-amber-950/60 border border-amber-500/45 text-amber-200 leading-relaxed">
+                          {rtInfo.noticeText}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   Laptop daemon (<code>wake_gemma_brain2.py</code>) auto-registers on boot &amp; heartbeats every 45s:

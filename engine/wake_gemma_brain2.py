@@ -496,6 +496,62 @@ def _persist_tunnel_info(tunnel_url: str) -> None:
         }, f, indent=2)
 
 
+def _is_ollama_listening(timeout: float = 1.5) -> bool:
+    """Checks whether local Ollama server responds on 127.0.0.1:11434."""
+    base = (os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434/v1").strip().rstrip("/")
+    tags_url = base[:-3] + "/api/tags" if base.endswith("/v1") else "http://127.0.0.1:11434/api/tags"
+    try:
+        req = urllib.request.Request(tags_url, headers={"User-Agent": "Steve-OllamaProbe/1.0"}, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def ensure_ollama_running(max_wait_seconds: float = 8.0) -> bool:
+    """Probes local Ollama and starts `ollama serve` hidden on Windows if installed."""
+    if _is_ollama_listening(timeout=1.5):
+        logger.info("[OLLAMA] Local Ollama server is already listening on 127.0.0.1:11434.")
+        return True
+
+    ollama_candidates = [
+        shutil.which("ollama"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Ollama\ollama.exe"),
+    ]
+    ollama_bin = next((cand for cand in ollama_candidates if cand and os.path.isfile(cand)), None)
+    if not ollama_bin:
+        logger.info("[OLLAMA] Ollama binary not found on PATH or standard Windows install path; skipping auto-start.")
+        return False
+
+    logger.info(f"[OLLAMA] Starting hidden local Ollama daemon: {ollama_bin} serve")
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
+
+    try:
+        subprocess.Popen(
+            [ollama_bin, "serve"],
+            cwd=os.path.dirname(ollama_bin) or ENGINE_DIR,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+    except Exception as exc:
+        logger.warning(f"[OLLAMA] Failed spawning ollama serve: {exc}")
+        return False
+
+    deadline = time.time() + max_wait_seconds
+    while time.time() < deadline:
+        if _is_ollama_listening(timeout=1.0):
+            logger.info("[OLLAMA] Ollama daemon is ready on 127.0.0.1:11434.")
+            return True
+        time.sleep(0.5)
+
+    logger.warning("[OLLAMA] Started ollama serve but port 11434 did not respond within 8s.")
+    return False
+
+
 def run_wake_loop():
     if not _acquire_single_instance_lock():
         return
@@ -522,6 +578,9 @@ def run_wake_loop():
     cf_proc = None
     last_registered_url = None
     unhealthy_streak = 0
+
+    # Step 0: Auto-start local Ollama daemon if installed so engine/app.py initializes straight into real_llm
+    ensure_ollama_running(max_wait_seconds=8.0)
 
     # Step 1: Ensure engine is running without spawning duplicate processes if already booting
     if not is_local_engine_healthy():

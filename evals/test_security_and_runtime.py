@@ -164,7 +164,48 @@ class EngineAuthAndRuntimeTests(unittest.TestCase):
         wake_src = (ENGINE_DIR / "wake_gemma_brain2.py").read_text(encoding="utf-8")
         self.assertIn("Global\\\\SteveBrain2AutoWakeMutex", wake_src)
         self.assertIn("engine_app.log", wake_src)
+        self.assertIn("ensure_ollama_running", wake_src)
         self.assertTrue(hasattr(wake_mod, "run_wake_loop"))
+
+    def test_archive_detection_and_colab_launcher_py_compile(self):
+        rt = llm_runtime_mod.LocalGemmaRuntime()
+        with (
+            mock.patch.object(llm_runtime_mod, "probe_ollama_backend", return_value=(False, "", "", "offline")),
+            mock.patch.object(llm_runtime_mod, "find_gguf_model", return_value=None),
+            mock.patch.object(llm_runtime_mod, "find_transformers_model_dir", return_value=None),
+            mock.patch.object(
+                llm_runtime_mod,
+                "find_unextracted_model_archive",
+                return_value=str(REPO_ROOT / "gemma-4-transformers-gemma-4-12b-it-v2.tar.gz"),
+            ),
+        ):
+            st = rt.initialize(allow_network_probe=True)
+            self.assertEqual(st["backend_mode"], "template_fallback")
+            self.assertIn("unextracted archive", st["detail"].lower())
+            self.assertIn("ollama pull gemma3:12b", st["detail"])
+
+        colab_script = ENGINE_DIR / "colab_brain1_launcher.py"
+        self.assertTrue(colab_script.is_file(), "colab_brain1_launcher.py must exist")
+        src = colab_script.read_text(encoding="utf-8")
+        self.assertIn("X-Steve-Engine-Secret", src)
+        self.assertIn("STEVE_BRAIN_SYNC_KEY", src)
+        self.assertNotIn("steve_brain_sync_2026", src)
+        import py_compile
+
+        py_compile.compile(str(colab_script), doraise=True)
+
+    def test_ollama_autostart_invokes_serve_when_binary_exists(self):
+        with (
+            mock.patch.object(wake_mod, "_is_ollama_listening", side_effect=[False, True]),
+            mock.patch.object(wake_mod.shutil, "which", return_value="C:\\Ollama\\ollama.exe"),
+            mock.patch.object(wake_mod.os.path, "isfile", return_value=True),
+            mock.patch.object(wake_mod.subprocess, "Popen") as mock_popen,
+        ):
+            ok = wake_mod.ensure_ollama_running(max_wait_seconds=2.0)
+            self.assertTrue(ok)
+            mock_popen.assert_called_once()
+            args, _ = mock_popen.call_args
+            self.assertEqual(args[0], ["C:\\Ollama\\ollama.exe", "serve"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const compiledDir = path.resolve(__dirname, "..", ".tmp-tests");
 
 const { app } = require(path.join(compiledDir, "index.js"));
-const { createJwt } = require(path.join(compiledDir, "auth.js"));
+const { createJwt, verifyPassword } = require(path.join(compiledDir, "auth.js"));
 const { getEngineSecretHeader } = require(path.join(compiledDir, "security.js"));
 const { invalidateBrainUrl } = require(path.join(compiledDir, "brainOrchestrator.js"));
 
@@ -164,13 +165,23 @@ test("GET /api/health/brains and /api/brain/live-status redact raw brain URLs wh
 
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () =>
-    new Response(JSON.stringify({ ok: true, status: "healthy" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    new Response(
+      JSON.stringify({
+        ok: true,
+        status: "healthy",
+        model: "gemma3:12b",
+        backend_mode: "real_llm",
+        driver: "ollama",
+        detail: "Auto-detected Gemma model via local OpenAI server",
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
 
   try {
-    // Public (no JWT) -> URLs MUST be redacted
+    // Public (no JWT) -> URLs MUST be redacted across all health & config routes
     const pubHealth = await app.request("http://localhost/api/health/brains?fresh=1", {}, env);
     assert.equal(pubHealth.status, 200);
     const pubHealthBody = await pubHealth.json();
@@ -178,6 +189,8 @@ test("GET /api/health/brains and /api/brain/live-status redact raw brain URLs wh
     assert.equal(pubHealthBody.brain2.url, "");
     assert.equal(pubHealthBody.brain1.online, true);
     assert.equal(pubHealthBody.brain2.online, true);
+    assert.equal(pubHealthBody.brain2.backendMode, "real_llm");
+    assert.equal(pubHealthBody.brain2.driver, "ollama");
     assert.equal(pubHealthBody.mode, "dual");
 
     const pubLive = await app.request("http://localhost/api/brain/live-status?fresh=1", {}, env);
@@ -186,6 +199,36 @@ test("GET /api/health/brains and /api/brain/live-status redact raw brain URLs wh
     assert.equal(pubLiveBody.primaryBrain.url, "");
     assert.equal(pubLiveBody.secondaryBrain.url, "");
     assert.equal(pubLiveBody.primaryBrain.online, true);
+    assert.equal(pubLiveBody.secondaryBrain.backendMode, "real_llm");
+    assert.equal(pubLiveBody.secondaryBrain.driver, "ollama");
+
+    const pubCfg = await app.request("http://localhost/api/engine/config", {}, env);
+    assert.equal(pubCfg.status, 200);
+    const pubCfgBody = await pubCfg.json();
+    assert.equal(pubCfgBody.tunnelUrl, "");
+    assert.equal(pubCfgBody.engineUrl, "");
+    assert.equal(pubCfgBody.colabApiUrl, "");
+    assert.equal(pubCfgBody.brain1Meta.url, "");
+    assert.equal(pubCfgBody.brain2Meta.url, "");
+
+    const pubSettings = await app.request("http://localhost/api/settings/brains", {}, env);
+    assert.equal(pubSettings.status, 200);
+    const pubSettingsBody = await pubSettings.json();
+    assert.equal(pubSettingsBody.tunnelUrl, "");
+    assert.equal(pubSettingsBody.colabApiUrl, "");
+
+    const pubEngineHealth = await app.request("http://localhost/api/engine/health?fresh=1", {}, env);
+    assert.equal(pubEngineHealth.status, 200);
+    const pubEngineHealthBody = await pubEngineHealth.json();
+    assert.equal(pubEngineHealthBody.engineUrl, "");
+
+    const pubDeep = await app.request("http://localhost/api/health/deep", {}, {
+      ...env,
+      COLAB_QWYTHOS_API_URL: b1Url,
+    });
+    assert.equal(pubDeep.status, 200);
+    const pubDeepBody = await pubDeep.json();
+    assert.equal(pubDeepBody.subsystems?.colab?.url, undefined);
 
     // Authenticated Admin JWT -> raw URLs preserved
     const jwt = await createJwt({ sub: "steve_admin", role: "admin" }, env.JWT_SECRET, 3600);
@@ -202,4 +245,33 @@ test("GET /api/health/brains and /api/brain/live-status redact raw brain URLs wh
     globalThis.fetch = origFetch;
     invalidateBrainUrl();
   }
+});
+
+test("Destructive session and memory purge routes require admin JWT (401 unauthenticated)", async () => {
+  const env = makeEnv();
+  const checks = [
+    ["DELETE", "/api/history/test-session-1"],
+    ["DELETE", "/api/sessions/test-session-1"],
+    ["POST", "/api/memory/purge-mentor-noise"],
+    ["POST", "/api/memory/purge-noise"],
+  ];
+  for (const [method, pathUrl] of checks) {
+    const res = await app.request(`http://localhost${pathUrl}`, { method }, env);
+    assert.equal(res.status, 401, `Expected 401 for unauthenticated ${method} ${pathUrl}, got ${res.status}`);
+  }
+});
+
+test("scripts/provision_secrets.ps1 PBKDF2 record verifies with backend verifyPassword() in -DryRun mode", async () => {
+  if (process.platform !== "win32") return;
+  const scriptPath = path.resolve(__dirname, "..", "..", "scripts", "provision_secrets.ps1");
+  const samplePass = "TestPass_Verify_2026!";
+  const generatedRecord = execFileSync(
+    "powershell",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-DryRun", "-VerifyPasswordPlain", samplePass],
+    { encoding: "utf8" }
+  ).trim();
+
+  assert.match(generatedRecord, /^[0-9a-f]{32}:100000:[0-9a-f]{64}$/);
+  assert.equal(await verifyPassword(samplePass, generatedRecord), true);
+  assert.equal(await verifyPassword("wrong-password", generatedRecord), false);
 });

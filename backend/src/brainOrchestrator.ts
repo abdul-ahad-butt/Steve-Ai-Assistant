@@ -107,6 +107,9 @@ export interface BrainStatus {
   gitCommit?: string;
   lastHeartbeat?: number;
   source?: string;
+  backendMode?: string;
+  driver?: string;
+  runtimeDetail?: string;
   reason?: string;
   error?: string;
 }
@@ -425,6 +428,9 @@ async function probeSingleBrain(
   latencyMs: number;
   model?: string;
   gitCommit?: string;
+  backendMode?: string;
+  driver?: string;
+  runtimeDetail?: string;
   error?: string;
   reason?: string;
   status?: number;
@@ -480,6 +486,9 @@ async function probeSingleBrain(
   if (res.ok) {
     let model: string | undefined;
     let gitCommit: string | undefined;
+    let backendMode: string | undefined;
+    let driver: string | undefined;
+    let runtimeDetail: string | undefined;
     try {
       const ct = (res.headers.get("content-type") || "").toLowerCase();
       if (ct.includes("application/json")) {
@@ -489,9 +498,24 @@ async function probeSingleBrain(
           (typeof json?.data?.[0]?.id === "string" && json.data[0].id) ||
           undefined;
         gitCommit = typeof json?.git_commit === "string" ? json.git_commit : undefined;
+        backendMode = typeof json?.backend_mode === "string" ? json.backend_mode : undefined;
+        driver =
+          (typeof json?.driver === "string" && json.driver) ||
+          (typeof json?.backend === "string" && json.backend) ||
+          undefined;
+        runtimeDetail = typeof json?.detail === "string" ? json.detail : undefined;
       }
     } catch {}
-    return { online: true, latencyMs, model, gitCommit, status: res.status };
+    return {
+      online: true,
+      latencyMs,
+      model,
+      gitCommit,
+      backendMode,
+      driver,
+      runtimeDetail,
+      status: res.status,
+    };
   }
 
   const reason =
@@ -540,6 +564,9 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
     gitCommit: b1Health.gitCommit || rec1.gitCommit || undefined,
     lastHeartbeat: rec1.lastHeartbeat || undefined,
     source: rec1.source,
+    backendMode: b1Health.backendMode,
+    driver: b1Health.driver,
+    runtimeDetail: b1Health.runtimeDetail,
     reason: b1Health.online ? undefined : b1Health.reason || b1Health.error,
     error: b1Health.error,
   };
@@ -555,6 +582,9 @@ export async function getBrainTopology(env: any, forceRefresh = false): Promise<
     gitCommit: b2Health.gitCommit || rec2.gitCommit || undefined,
     lastHeartbeat: rec2.lastHeartbeat || undefined,
     source: rec2.source,
+    backendMode: b2Health.backendMode,
+    driver: b2Health.driver,
+    runtimeDetail: b2Health.runtimeDetail,
     reason: b2Health.online ? undefined : b2Health.reason || b2Health.error,
     error: b2Health.error,
   };

@@ -132,7 +132,21 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
   const wheelDeltaAcc = useRef<number>(0);
+  const pendingTextRef = useRef<string>("");
+  const typeFlushTimerRef = useRef<number | null>(null);
   const browserSurfaceRef = useRef<HTMLDivElement | null>(null);
+
+  const flushPendingText = useCallback(() => {
+    if (typeFlushTimerRef.current !== null) {
+      window.clearTimeout(typeFlushTimerRef.current);
+      typeFlushTimerRef.current = null;
+    }
+    const textChunk = pendingTextRef.current;
+    if (textChunk) {
+      pendingTextRef.current = "";
+      onBrowserAction("type", { text: textChunk, submit: false });
+    }
+  }, [onBrowserAction]);
 
   useEffect(() => {
     const el = browserSurfaceRef.current;
@@ -156,6 +170,11 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
         window.clearTimeout(wheelTimerRef.current);
         wheelTimerRef.current = null;
       }
+      if (typeFlushTimerRef.current !== null) {
+        window.clearTimeout(typeFlushTimerRef.current);
+        typeFlushTimerRef.current = null;
+      }
+      pendingTextRef.current = "";
     };
   }, [surface, onBrowserAction]);
 
@@ -186,12 +205,17 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
           const specialKeys = ["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
           if (specialKeys.includes(e.key)) {
             e.preventDefault();
+            flushPendingText();
             onBrowserAction("key", { key: e.key });
             return;
           }
           if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
             e.preventDefault();
-            onBrowserAction("type", { text: e.key, submit: false });
+            pendingTextRef.current += e.key;
+            if (typeFlushTimerRef.current !== null) {
+              window.clearTimeout(typeFlushTimerRef.current);
+            }
+            typeFlushTimerRef.current = window.setTimeout(flushPendingText, 140);
           }
         }}
         className="w-full flex-1 bg-[#050811] relative overflow-hidden flex items-center justify-center select-none outline-none focus:ring-1 focus:ring-cyan-400/50"
@@ -203,6 +227,7 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
             draggable={false}
             onClick={(e) => {
               browserSurfaceRef.current?.focus({ preventScroll: true });
+              flushPendingText();
               const { x, y } = mapObjectContainCoords(e.clientX, e.clientY, e.currentTarget, vpW, vpH);
               onBrowserAction("click", { x, y });
             }}
@@ -551,24 +576,39 @@ export const VirtualDevicePreview: React.FC<VirtualDevicePreviewProps> = ({
     }
   };
 
+  const browserActionQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const browserPendingCountRef = useRef(0);
+
   const handleBrowserAction = useCallback(
     async (action: "click" | "scroll" | "type" | "key" | "back" | "forward" | "reload", payload?: Record<string, any>) => {
+      browserPendingCountRef.current += 1;
       setBrowserBusy(true);
-      try {
-        const res = await api.interactiveBrowserInput({
-          action,
-          x: payload?.x,
-          y: payload?.y,
-          deltaY: payload?.deltaY,
-          text: payload?.text,
-          key: payload?.key,
-          submit: payload?.submit,
-          preset: mode,
-        });
-        setBrowserState(res);
-        if (res.url) setAddressInput(res.url);
-      } catch {}
-      setBrowserBusy(false);
+
+      const job = browserActionQueueRef.current.then(async () => {
+        try {
+          const res = await api.interactiveBrowserInput({
+            action,
+            x: payload?.x,
+            y: payload?.y,
+            deltaY: payload?.deltaY,
+            text: payload?.text,
+            key: payload?.key,
+            submit: payload?.submit,
+            preset: mode,
+          });
+          setBrowserState(res);
+          if (res.url) setAddressInput(res.url);
+        } catch {}
+      });
+
+      browserActionQueueRef.current = job.finally(() => {
+        browserPendingCountRef.current = Math.max(0, browserPendingCountRef.current - 1);
+        if (browserPendingCountRef.current === 0) {
+          setBrowserBusy(false);
+        }
+      });
+
+      return browserActionQueueRef.current;
     },
     [mode]
   );

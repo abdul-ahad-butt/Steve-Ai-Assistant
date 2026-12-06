@@ -184,6 +184,22 @@ def find_gguf_model(engine_dir: str, repo_root: str) -> Optional[str]:
     return os.path.abspath(candidates[0])
 
 
+def find_unextracted_model_archive(engine_dir: str, repo_root: str) -> Optional[str]:
+    """Detects unextracted gemma*.tar.gz archives in repo root, engine/, or engine/models/."""
+    patterns = [
+        os.path.join(repo_root, "gemma*.tar.gz"),
+        os.path.join(engine_dir, "gemma*.tar.gz"),
+        os.path.join(engine_dir, "models", "gemma*.tar.gz"),
+    ]
+    matches: List[str] = []
+    for pattern in patterns:
+        matches.extend(glob.glob(pattern))
+    if not matches:
+        return None
+    matches.sort()
+    return os.path.abspath(matches[0])
+
+
 def find_transformers_model_dir(engine_dir: str, repo_root: str) -> Optional[str]:
     """Finds an extracted HuggingFace Transformers directory with config.json + weights."""
     candidates = [
@@ -352,10 +368,21 @@ class LocalGemmaRuntime:
                 except Exception as exc:
                     logger.warning(f"[LLM-RUNTIME] Transformers backend skipped for {hf_dir}: {exc}")
 
+            archive_path = find_unextracted_model_archive(self.engine_dir, self.repo_root)
             self._driver = "template_fallback"
             self._model_name = "Gemma-4-12B-IT (fallback)"
-            self._model_path = hf_dir or ""
-            self._detail = "No local Ollama server, GGUF file, or loadable Transformers weights active; serving deterministic scaffold/tool fallback."
+            self._model_path = hf_dir or archive_path or ""
+            if archive_path:
+                self._detail = (
+                    f"Detected unextracted archive ({os.path.basename(archive_path)}). "
+                    "Extract it or run 'ollama pull gemma3:12b' (or 'ollama pull gemma3:4b' on 8-16GB RAM) "
+                    "or add a Q4_K_M .gguf file in engine/models/ to enable real local Gemma inference."
+                )
+            else:
+                self._detail = (
+                    "No local Ollama server, GGUF file, or loadable Transformers weights active; "
+                    "run 'ollama pull gemma3:12b' or add a GGUF file in engine/models/ to enable real Gemma inference."
+                )
             logger.info(f"[LLM-RUNTIME] Active backend=template_fallback ({self._detail})")
             return self.get_status()
 

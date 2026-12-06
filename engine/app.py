@@ -162,66 +162,11 @@ def get_relevant_vault_axioms(user_query: str, max_items: int = 4) -> str:
 
     return "\n".join(lines)
 
-# Model locator
-def locate_model_directory() -> Optional[str]:
-    env_path = os.getenv("MODEL_PATH")
-    if env_path and os.path.exists(env_path):
-        return env_path
-
-    candidates = [
-        os.path.join(os.path.dirname(__file__), "..", "Gemma-4-12b-it"),
-        os.path.join(os.path.dirname(__file__), "..", "gemma-4-transformers-gemma-4-12b-it-v2"),
-        os.path.join(os.path.dirname(__file__), "Gemma-4-12b-it"),
-        os.path.join(os.getcwd(), "Gemma-4-12b-it"),
-        os.path.join(os.getcwd(), "gemma-4-transformers-gemma-4-12b-it-v2"),
-        "e:\\My Agent (Steve)\\Gemma-4-12b-it",
-        "e:\\My Agent (Steve)\\gemma-4-transformers-gemma-4-12b-it-v2",
-    ]
-
-    for cand in candidates:
-        abs_cand = os.path.abspath(cand)
-        if os.path.isdir(abs_cand) and os.path.exists(os.path.join(abs_cand, "config.json")):
-            return abs_cand
-
-    # Check for GGUF weights
-    gguf_candidates = [
-        os.path.join(os.path.dirname(__file__), "..", "gemma-4-12b-it.gguf"),
-        os.path.join(os.getcwd(), "gemma-4-12b-it.gguf"),
-        "e:\\My Agent (Steve)\\gemma-4-12b-it.gguf"
-    ]
-    for gguf in gguf_candidates:
-        if os.path.isfile(gguf):
-            return gguf
-
-    archive_paths = [
-        os.path.join(os.path.dirname(__file__), "..", "gemma-4-transformers-gemma-4-12b-it-v2.tar.gz"),
-        os.path.join(os.getcwd(), "gemma-4-transformers-gemma-4-12b-it-v2.tar.gz"),
-        "e:\\My Agent (Steve)\\gemma-4-transformers-gemma-4-12b-it-v2.tar.gz"
-    ]
-    for arch in archive_paths:
-        if os.path.isfile(arch):
-            return f"archive:{arch}"
-
-    return None
-
-MODEL_DIR = locate_model_directory()
-LOADED_BACKEND = "template_fallback"
-MODEL_OBJECT = None
-TOKENIZER_OBJECT = None
-
-
-def init_model_if_available():
-    """Initializes the unified local Gemma runtime (Ollama -> llama-cpp GGUF -> Transformers -> honest fallback)."""
-    global LOADED_BACKEND
-    try:
-        status = llm_runtime.initialize(allow_network_probe=True)
-        LOADED_BACKEND = str(status.get("driver") or "template_fallback")
-    except Exception as exc:
-        logger.warning(f"[ENGINE] Runtime initialization notice: {exc}")
-        LOADED_BACKEND = "template_fallback"
-
-
-init_model_if_available()
+# Initialize unified local Gemma runtime (Ollama -> llama-cpp GGUF -> Transformers -> honest fallback)
+try:
+    llm_runtime.initialize(allow_network_probe=True)
+except Exception as _rt_init_exc:
+    logger.warning(f"[ENGINE] Runtime initialization notice: {_rt_init_exc}")
 
 # Schemas
 class ChatMessage(BaseModel):
@@ -650,9 +595,9 @@ async def health_check():
         "online": True,
         "status": "healthy",
         "model": rt.get("model") or "Gemma-4-12B-IT",
-        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
-        "driver": rt.get("driver", LOADED_BACKEND),
+        "driver": rt.get("driver", "template_fallback"),
         "detail": rt.get("detail", ""),
         "hardwareBridge": True,
         "uptime_seconds": round(uptime, 2),
@@ -683,10 +628,10 @@ async def api_engine_health():
         "status": "online",
         "service": "Steve Model Engine (Gemma-4-12b-it 17GB)",
         "model": rt.get("model") or "Gemma-4-12b-it",
-        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
-        "driver": rt.get("driver", LOADED_BACKEND),
-        "model_path": rt.get("model_path") or MODEL_DIR,
+        "driver": rt.get("driver", "template_fallback"),
+        "model_path": rt.get("model_path") or "",
         "private_network_access": True,
         "vault_entries": vault_entries,
         "uptime_seconds": round(uptime, 2),
@@ -846,9 +791,9 @@ async def direct_chat(req: Request):
     return {
         "reply": reply_text,
         "model": rt.get("model") or "Gemma-4-12b-it",
-        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend": rt.get("driver", "template_fallback"),
         "backend_mode": rt.get("backend_mode", "template_fallback"),
-        "driver": rt.get("driver", LOADED_BACKEND),
+        "driver": rt.get("driver", "template_fallback"),
         "status": "success",
         "vault_grounded": bool(vault_context)
     }

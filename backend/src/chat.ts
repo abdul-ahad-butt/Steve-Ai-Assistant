@@ -571,7 +571,11 @@ export async function queryColabQwythos(
       const t2 = setTimeout(() => ctrl2.abort(), INFERENCE_TIMEOUT_MS);
       const res2 = await fetch(`${colabUrl.replace(/\/+$/, "")}/generate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Steve-DualBrain/3.0",
+          ...getEngineSecretHeader(env),
+        },
         body: JSON.stringify({
           prompt: latestUser,
           system: systemPrompt,

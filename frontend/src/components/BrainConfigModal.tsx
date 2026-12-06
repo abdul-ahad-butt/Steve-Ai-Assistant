@@ -10,7 +10,11 @@ import {
   Globe,
   HardDrive,
 } from "lucide-react";
-import { api } from "../lib/api";
+import {
+  api,
+  describeBrainRuntimeMode,
+  type BrainEndpointTelemetry,
+} from "../lib/api";
 
 interface BrainConfigModalProps {
   isOpen: boolean;
@@ -31,27 +35,30 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
 
   const [testingBrain2, setTestingBrain2] = useState(false);
   const [testResult2, setTestResult2] = useState<{ online: boolean; latencyMs?: number; error?: string } | null>(null);
+  const [secondaryBrainTelemetry, setSecondaryBrainTelemetry] = useState<BrainEndpointTelemetry | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Load existing endpoints on open
+  // Load existing endpoints & runtime mode on open
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
 
-    api.getEngineConfig()
-      .then((cfg) => {
-        if (!active) return;
-        setSaveSuccess(null);
-        setSaveError(null);
-        setTestResult1(null);
-        setTestResult2(null);
-        if (cfg.colabApiUrl) setColabUrl(cfg.colabApiUrl);
-        if (cfg.engineUrl || cfg.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
-      })
-      .catch(() => {});
+    Promise.all([
+      api.getEngineConfig().catch(() => null),
+      api.getLiveBrainStatus(true).catch(() => null),
+    ]).then(([cfg, live]) => {
+      if (!active) return;
+      setSaveSuccess(null);
+      setSaveError(null);
+      setTestResult1(null);
+      setTestResult2(null);
+      if (cfg?.colabApiUrl) setColabUrl(cfg.colabApiUrl);
+      if (cfg?.engineUrl || cfg?.tunnelUrl) setEngineUrl(cfg.engineUrl || cfg.tunnelUrl);
+      if (live?.secondaryBrain) setSecondaryBrainTelemetry(live.secondaryBrain);
+    });
 
     return () => {
       active = false;
@@ -246,6 +253,26 @@ export const BrainConfigModal: React.FC<BrainConfigModalProps> = ({
             <p className="text-[11px] text-slate-400 leading-relaxed">
               Your laptop engine (<code>wake_gemma_brain2.py</code>) automatically registers its Cloudflare Tunnel URL here on startup, or paste it manually:
             </p>
+
+            {secondaryBrainTelemetry && (() => {
+              const rtInfo = describeBrainRuntimeMode(secondaryBrainTelemetry);
+              if (rtInfo.mode === "real_llm") {
+                return (
+                  <div className="inline-flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/45 text-emerald-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    <span>{rtInfo.badgeText}</span>
+                  </div>
+                );
+              }
+              if (rtInfo.noticeText) {
+                return (
+                  <div className="text-[11px] font-mono px-2.5 py-2 rounded-lg bg-amber-950/60 border border-amber-500/45 text-amber-200 leading-relaxed">
+                    {rtInfo.noticeText}
+                  </div>
+                );
+              }
+              return null;
+            })()}
 
             <div className="space-y-2">
               <div className="flex items-center space-x-2">
