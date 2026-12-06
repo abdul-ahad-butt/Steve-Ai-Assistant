@@ -13,7 +13,11 @@ import logging
 import asyncio
 import subprocess
 import shutil
+import hmac
 from typing import List, Optional, Dict, Any, Union
+from llm_runtime import llm_runtime, load_engine_dotenv
+
+load_engine_dotenv()
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -49,26 +53,46 @@ app = FastAPI(
     version="2.5.0"
 )
 
-# Custom Middleware for Chrome Private Network Access (PNA) and CORS
-@app.middleware("http")
-async def private_network_access_middleware(request: Request, call_next):
-    # Chrome Private Network Access preflight sends OPTIONS with Access-Control-Request-Private-Network
-    if request.method == "OPTIONS":
-        response = JSONResponse(content={"status": "ok"}, status_code=200)
-    else:
-        response = await call_next(request)
+PUBLIC_ENGINE_PATHS = {"/", "/health", "/v1/models"}
 
+
+def _apply_cors_pna_headers(response: Any, request: Request) -> Any:
+    """Applies uniform CORS and Chrome Private Network Access headers to every engine response."""
     origin = request.headers.get("origin", "*")
     response.headers["Access-Control-Allow-Origin"] = origin or "*"
     response.headers["Access-Control-Allow-Private-Network"] = "true"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS, HEAD"
     response.headers["Access-Control-Allow-Headers"] = (
-        "Content-Type, Authorization, x-mentor-keys, X-Mentor-Keys, "
-        "x-auth-token, X-Auth-Token, Access-Control-Request-Private-Network, *"
+        "Content-Type, Authorization, X-Steve-Engine-Secret, x-steve-engine-secret, "
+        "x-mentor-keys, X-Mentor-Keys, x-auth-token, X-Auth-Token, "
+        "Access-Control-Request-Private-Network, *"
     )
     response.headers["Access-Control-Expose-Headers"] = "Content-Length, X-Steve-Latency"
     response.headers["Access-Control-Allow-Credentials"] = "true"
     return response
+
+
+# Custom Middleware for Chrome Private Network Access (PNA), CORS, and Shared-Secret Auth
+@app.middleware("http")
+async def private_network_access_middleware(request: Request, call_next):
+    # Chrome Private Network Access preflight sends OPTIONS with Access-Control-Request-Private-Network
+    if request.method == "OPTIONS":
+        return _apply_cors_pna_headers(JSONResponse(content={"status": "ok"}, status_code=200), request)
+
+    if request.url.path not in PUBLIC_ENGINE_PATHS:
+        expected_secret = os.getenv("ENGINE_SHARED_SECRET", "").strip()
+        incoming_secret = (request.headers.get("x-steve-engine-secret") or "").strip()
+        if not expected_secret or not incoming_secret or not hmac.compare_digest(incoming_secret, expected_secret):
+            return _apply_cors_pna_headers(
+                JSONResponse(
+                    status_code=401,
+                    content={"error": "Unauthorized: missing or invalid X-Steve-Engine-Secret"},
+                ),
+                request,
+            )
+
+    response = await call_next(request)
+    return _apply_cors_pna_headers(response, request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -181,68 +205,21 @@ def locate_model_directory() -> Optional[str]:
     return None
 
 MODEL_DIR = locate_model_directory()
-LOADED_BACKEND = "gemma-dynamic-engine"
+LOADED_BACKEND = "template_fallback"
 MODEL_OBJECT = None
 TOKENIZER_OBJECT = None
 
+
 def init_model_if_available():
-    global LOADED_BACKEND, MODEL_OBJECT, TOKENIZER_OBJECT
-    if MODEL_DIR and not MODEL_DIR.startswith("archive:") and os.path.isdir(MODEL_DIR):
-        try:
-            import torch
-            from transformers import AutoTokenizer, AutoModelForCausalLM
+    """Initializes the unified local Gemma runtime (Ollama -> llama-cpp GGUF -> Transformers -> honest fallback)."""
+    global LOADED_BACKEND
+    try:
+        status = llm_runtime.initialize(allow_network_probe=True)
+        LOADED_BACKEND = str(status.get("driver") or "template_fallback")
+    except Exception as exc:
+        logger.warning(f"[ENGINE] Runtime initialization notice: {exc}")
+        LOADED_BACKEND = "template_fallback"
 
-            logger.info(f"Loading Gemma-4-12b-it weights from {MODEL_DIR} (use_mmap=True, low_cpu_mem_usage=True)...")
-            tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            dtype = torch.float16 if device == "cuda" else torch.float32
-
-            total_ram_gb = 8.0
-            try:
-                import psutil
-                total_ram_gb = psutil.virtual_memory().total / (1024**3)
-            except Exception:
-                pass
-
-            if device == "cpu" and total_ram_gb < 16.0:
-                logger.info(
-                    f"Host CPU RAM ({total_ram_gb:.1f} GB) is below 16 GB for full float32 12B weights. "
-                    "Running dynamic conversational engine with memory-mapped knowledge vault."
-                )
-                LOADED_BACKEND = "gemma-dynamic-engine"
-                return
-
-            model = AutoModelForCausalLM.from_pretrained(
-                MODEL_DIR,
-                torch_dtype=dtype,
-                device_map="auto" if device == "cuda" else None,
-                local_files_only=True,
-                low_cpu_mem_usage=True
-            )
-            MODEL_OBJECT = model
-            TOKENIZER_OBJECT = tokenizer
-            LOADED_BACKEND = "transformers"
-            logger.info("Loaded Gemma-4-12b-it weights via Transformers.")
-        except Exception as e:
-            logger.warning(f"Using dynamic conversational engine: {e}")
-            LOADED_BACKEND = "gemma-dynamic-engine"
-    elif MODEL_DIR and MODEL_DIR.endswith(".gguf"):
-        try:
-            from llama_cpp import Llama
-            logger.info(f"Loading GGUF weights from {MODEL_DIR} with use_mmap=True...")
-            MODEL_OBJECT = Llama(
-                model_path=MODEL_DIR,
-                n_ctx=4096,
-                use_mmap=True,
-                n_threads=os.cpu_count() or 4
-            )
-            LOADED_BACKEND = "llama-cpp-gguf"
-        except Exception as e:
-            logger.warning(f"Failed to load GGUF weights: {e}")
-            LOADED_BACKEND = "gemma-dynamic-engine"
-    else:
-        logger.info(f"Model archive detected ({MODEL_DIR}). Active dynamic conversational engine online with real-time SSE streaming.")
-        LOADED_BACKEND = "gemma-dynamic-engine"
 
 init_model_if_available()
 
@@ -291,6 +268,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: Optional[int] = 2048
     stream: Optional[bool] = False
     image: Optional[str] = None
+    images: Optional[List[str]] = None
     escalation_config: Optional[EscalationConfigModel] = None
 
 class ChatChoiceMessage(BaseModel):
@@ -666,12 +644,16 @@ def root():
 @app.get("/health")
 async def health_check():
     uptime = time.time() - START_TIME
+    rt = llm_runtime.get_status()
     return {
         "ok": True,
         "online": True,
         "status": "healthy",
-        "model": "Gemma-4-12B-IT",
-        "backend": LOADED_BACKEND,
+        "model": rt.get("model") or "Gemma-4-12B-IT",
+        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend_mode": rt.get("backend_mode", "template_fallback"),
+        "driver": rt.get("driver", LOADED_BACKEND),
+        "detail": rt.get("detail", ""),
         "hardwareBridge": True,
         "uptime_seconds": round(uptime, 2),
         "colab_api_url": COLAB_QWYTHOS_API_URL,
@@ -696,12 +678,15 @@ async def list_models():
 async def api_engine_health():
     uptime = time.time() - START_TIME
     vault_entries = len(load_knowledge_vault())
+    rt = llm_runtime.get_status()
     return {
         "status": "online",
         "service": "Steve Model Engine (Gemma-4-12b-it 17GB)",
-        "model": "Gemma-4-12b-it",
-        "backend": LOADED_BACKEND,
-        "model_path": MODEL_DIR,
+        "model": rt.get("model") or "Gemma-4-12b-it",
+        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend_mode": rt.get("backend_mode", "template_fallback"),
+        "driver": rt.get("driver", LOADED_BACKEND),
+        "model_path": rt.get("model_path") or MODEL_DIR,
         "private_network_access": True,
         "vault_entries": vault_entries,
         "uptime_seconds": round(uptime, 2),
@@ -768,6 +753,7 @@ async def api_local_ingest_qna(req: QnAIngestRequest):
 def _prepare_normalized_messages(
     raw_messages: List[Any],
     explicit_image: Optional[str] = None,
+    explicit_images: Optional[List[str]] = None,
 ) -> tuple[List[Dict[str, str]], Optional[str], List[str]]:
     """Extracts system prompt, normalized plain-text messages, and attached images."""
     system_parts: List[str] = []
@@ -775,6 +761,9 @@ def _prepare_normalized_messages(
     collected_images: List[str] = []
     if explicit_image:
         collected_images.append(explicit_image)
+    for img in (explicit_images or []):
+        if img and img not in collected_images:
+            collected_images.append(img)
 
     for m in raw_messages:
         role = m.get("role", "user") if isinstance(m, dict) else m.role
@@ -802,12 +791,18 @@ async def _collect_agent_loop_text(
     messages_dicts: List[Dict[str, str]],
     system_prompt: Optional[str] = None,
     escalation_config: Optional[Any] = None,
+    max_tokens: int = 2048,
+    temperature: float = 0.6,
+    images: Optional[List[str]] = None,
 ) -> str:
     collected_tokens: List[str] = []
     async for sse_chunk in agent_loop.run(
         messages_dicts,
         system_prompt=system_prompt,
         escalation_config=escalation_config,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        images=images,
     ):
         for line in sse_chunk.split("\n"):
             if line.startswith("data: ") and not line.startswith("data: [DONE]"):
@@ -826,20 +821,34 @@ async def direct_chat(req: Request):
     data = await req.json()
     messages_data = data.get("messages", [])
     image_data = data.get("image")
-    messages_dicts, system_prompt, _ = _prepare_normalized_messages(messages_data, explicit_image=image_data)
+    images_data = data.get("images")
+    max_tokens = int(data.get("max_tokens") or 2048)
+    temperature = float(data.get("temperature") if data.get("temperature") is not None else 0.6)
+    messages_dicts, system_prompt, collected_images = _prepare_normalized_messages(
+        messages_data, explicit_image=image_data, explicit_images=images_data
+    )
 
     user_query = next((m["content"] for m in reversed(messages_dicts) if m.get("role") == "user"), "")
     vault_context = get_relevant_vault_axioms(user_query)
 
-    reply_text = await _collect_agent_loop_text(messages_dicts, system_prompt=system_prompt)
+    reply_text = await _collect_agent_loop_text(
+        messages_dicts,
+        system_prompt=system_prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        images=collected_images,
+    )
     if not reply_text:
         normalized_objs = [ChatMessage(role=m["role"], content=m["content"]) for m in messages_dicts]
         reply_text = generate_dynamic_response(normalized_objs, image_data, vault_context=vault_context)
 
+    rt = llm_runtime.get_status()
     return {
         "reply": reply_text,
-        "model": "Gemma-4-12b-it",
-        "backend": LOADED_BACKEND,
+        "model": rt.get("model") or "Gemma-4-12b-it",
+        "backend": rt.get("driver", LOADED_BACKEND),
+        "backend_mode": rt.get("backend_mode", "template_fallback"),
+        "driver": rt.get("driver", LOADED_BACKEND),
         "status": "success",
         "vault_grounded": bool(vault_context)
     }
@@ -850,9 +859,20 @@ async def direct_chat_stream(req: Request):
     data = await req.json()
     messages_data = data.get("messages", [])
     image_data = data.get("image")
-    messages_dicts, system_prompt, _ = _prepare_normalized_messages(messages_data, explicit_image=image_data)
+    images_data = data.get("images")
+    max_tokens = int(data.get("max_tokens") or 2048)
+    temperature = float(data.get("temperature") if data.get("temperature") is not None else 0.6)
+    messages_dicts, system_prompt, collected_images = _prepare_normalized_messages(
+        messages_data, explicit_image=image_data, explicit_images=images_data
+    )
     return StreamingResponse(
-        agent_loop.run(messages_dicts, system_prompt=system_prompt),
+        agent_loop.run(
+            messages_dicts,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            images=collected_images,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -866,7 +886,11 @@ async def direct_chat_stream(req: Request):
 async def chat_completions(req: ChatCompletionRequest):
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created_ts = int(time.time())
-    messages_dicts, system_prompt, _ = _prepare_normalized_messages(req.messages, explicit_image=req.image)
+    messages_dicts, system_prompt, collected_images = _prepare_normalized_messages(
+        req.messages, explicit_image=req.image, explicit_images=req.images
+    )
+    max_tokens = req.max_tokens or 2048
+    temperature = req.temperature if req.temperature is not None else 0.6
 
     # SSE streaming if requested
     if req.stream:
@@ -875,6 +899,9 @@ async def chat_completions(req: ChatCompletionRequest):
                 messages_dicts,
                 system_prompt=system_prompt,
                 escalation_config=req.escalation_config,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                images=collected_images,
             ),
             media_type="text/event-stream",
             headers={
@@ -889,6 +916,9 @@ async def chat_completions(req: ChatCompletionRequest):
         messages_dicts,
         system_prompt=system_prompt,
         escalation_config=req.escalation_config,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        images=collected_images,
     )
     if not full_response_text:
         normalized_objs = [ChatMessage(role=m["role"], content=m["content"]) for m in messages_dicts]
@@ -1614,7 +1644,7 @@ async def background_tunnel_sync():
     """
     worker_url = os.getenv("STEVE_WORKER_URL", "https://steve-ai-assistant.pages.dev").rstrip("/")
     direct_worker = os.getenv("STEVE_DIRECT_WORKER_URL", "https://steve-ai-assistant.ahad35738.workers.dev").rstrip("/")
-    sync_key = os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+    sync_key = (os.getenv("STEVE_BRAIN_SYNC_KEY") or os.getenv("BRAIN_SYNC_KEY") or "").strip()
     engine_dir = os.path.dirname(os.path.abspath(__file__))
     endpoints = [
         f"{direct_worker}/api/system/register-brain",

@@ -17,18 +17,19 @@ set "WAKE_SCRIPT=%SCRIPT_DIR%\wake_gemma_brain2.py"
 
 if not exist "%SOURCE_VBS%" goto :source_not_found
 
-echo [1/4] Registering auto-start trigger into Windows Startup directory:
-echo       %TARGET_VBS%
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$vbs = 'Set WshShell = CreateObject(\"WScript.Shell\")' + [Environment]::NewLine + 'WshShell.CurrentDirectory = \"' + $env:SCRIPT_DIR + '\"' + [Environment]::NewLine + 'WshShell.Run Chr(34) & \"' + $env:VENV_PYTHONW + '\" & Chr(34) & \" \" & Chr(34) & \"' + $env:WAKE_SCRIPT + '\" & Chr(34), 0, False'; [System.IO.File]::WriteAllText($env:TARGET_VBS, $vbs, [System.Text.Encoding]::ASCII)"
-if errorlevel 1 goto :write_error
+echo [1/4] Cleaning duplicate legacy auto-start entries (HKCU Run + duplicate VBS)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SteveBrain2AutoWake' -ErrorAction SilentlyContinue; if (Test-Path $env:TARGET_VBS) { Remove-Item -Force -Path $env:TARGET_VBS -ErrorAction SilentlyContinue }"
 
-echo [2/4] Registering Windows Logon Auto-Start (Run Key + Scheduled Task)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SteveBrain2AutoWake' -Value ('wscript.exe \"' + $env:SOURCE_VBS + '\"'); try { $u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $env:SOURCE_VBS + '\"') -WorkingDirectory $env:SCRIPT_DIR; $trigger = New-ScheduledTaskTrigger -AtLogOn -User $u; $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'SteveBrain2AutoWake' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null; Write-Host '      Task Scheduler + HKCU Run registered cleanly!' } catch { Write-Host '      HKCU Run + Startup folder hooks registered cleanly (no admin required)!' }"
+echo [2/4] Registering single clean logon trigger (Scheduled Task: SteveBrain2AutoWake)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name; $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + $env:SOURCE_VBS + '\"') -WorkingDirectory $env:SCRIPT_DIR; $trigger = New-ScheduledTaskTrigger -AtLogOn -User $u; $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'SteveBrain2AutoWake' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null; Write-Host '      Task Scheduler trigger registered cleanly (single instance mode)!'"
 if errorlevel 1 goto :task_fallback
 goto :after_task
 
 :task_fallback
-echo       Scheduled Task registration skipped; Windows Startup VBS hook remains active.
+echo       Scheduled Task unavailable; falling back to single Startup VBS hook:
+echo       %TARGET_VBS%
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$vbs = 'Set WshShell = CreateObject(\"WScript.Shell\")' + [Environment]::NewLine + 'WshShell.CurrentDirectory = \"' + $env:SCRIPT_DIR + '\"' + [Environment]::NewLine + 'WshShell.Run Chr(34) & \"' + $env:VENV_PYTHONW + '\" & Chr(34) & \" \" & Chr(34) & \"' + $env:WAKE_SCRIPT + '\" & Chr(34), 0, False'; [System.IO.File]::WriteAllText($env:TARGET_VBS, $vbs, [System.Text.Encoding]::ASCII)"
+if errorlevel 1 goto :write_error
 
 :after_task
 echo [3/4] Startup hooks verified!

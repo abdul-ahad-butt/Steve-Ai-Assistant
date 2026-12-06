@@ -34,7 +34,7 @@ def _load_dotenv_files() -> None:
                 key, val = line.split("=", 1)
                 k = key.strip()
                 v = val.strip().strip('"').strip("'")
-                if k and k not in os.environ:
+                if k and not os.environ.get(k):
                     os.environ[k] = v
         except Exception:
             pass
@@ -43,6 +43,7 @@ def _load_dotenv_files() -> None:
 _load_dotenv_files()
 
 LOG_FILE = os.path.join(ENGINE_DIR, "wake_gemma.log")
+ENGINE_APP_LOG = os.path.join(ENGINE_DIR, "engine_app.log")
 STATUS_FILE = os.path.join(ENGINE_DIR, "brain2_status.log")
 INFO_FILE = os.path.join(ENGINE_DIR, "tunnel_info.json")
 PID_FILE = os.path.join(ENGINE_DIR, "wake_gemma.pid")
@@ -75,7 +76,8 @@ REGISTER_ENDPOINTS = [
     "https://steve-ai-assistant.pages.dev/api/brain/register",
 ]
 AUTH_LOGIN_URL = os.getenv("STEVE_AUTH_URL", f"{WORKER_BASE}/api/auth/login")
-SYNC_KEY = os.getenv("STEVE_BRAIN_SYNC_KEY") or os.getenv("BRAIN_SYNC_KEY", "steve_brain_sync_2026")
+SYNC_KEY = (os.getenv("STEVE_BRAIN_SYNC_KEY") or os.getenv("BRAIN_SYNC_KEY") or "").strip()
+ENGINE_SHARED_SECRET = os.getenv("ENGINE_SHARED_SECRET", "").strip()
 ADMIN_USERNAME = os.getenv("STEVE_ADMIN_USERNAME", "steve_admin")
 ADMIN_PASSWORD = os.getenv("STEVE_ADMIN_PASSWORD", "")
 LOCAL_HEALTH_URL = "http://127.0.0.1:8000/health"
@@ -105,8 +107,35 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
+_SINGLETON_MUTEX_HANDLE = None
+_ENGINE_LOG_FILE_HANDLE = None
+
+
 def _acquire_single_instance_lock() -> bool:
-    if os.path.isfile(PID_FILE):
+    """Acquires an OS kernel mutex on Windows (with PID metadata file) to guarantee single-daemon execution."""
+    global _SINGLETON_MUTEX_HANDLE
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            for mutex_name in ("Global\\SteveBrain2AutoWakeMutex", "Local\\SteveBrain2AutoWakeMutex"):
+                kernel32.SetLastError(0)
+                handle = kernel32.CreateMutexW(None, True, mutex_name)
+                last_err = kernel32.GetLastError()
+                if handle and last_err == 183:  # ERROR_ALREADY_EXISTS
+                    kernel32.CloseHandle(handle)
+                    logger.info(f"Another wake daemon already owns {mutex_name}. Exiting duplicate.")
+                    return False
+                if handle:
+                    _SINGLETON_MUTEX_HANDLE = handle
+                    break
+                if last_err != 5:  # Retry Local\\ only on ERROR_ACCESS_DENIED (5)
+                    break
+        except Exception as exc:
+            logger.warning(f"Windows mutex check fallback to PID lock: {exc}")
+
+    if _SINGLETON_MUTEX_HANDLE is None and os.path.isfile(PID_FILE):
         try:
             with open(PID_FILE, "r", encoding="utf-8") as f:
                 existing_pid = int((f.read() or "0").strip())
@@ -121,6 +150,20 @@ def _acquire_single_instance_lock() -> bool:
     except Exception:
         pass
     return True
+
+
+def _release_single_instance_lock() -> None:
+    """Releases OS mutex handle cleanly on daemon shutdown."""
+    global _SINGLETON_MUTEX_HANDLE
+    if sys.platform == "win32" and _SINGLETON_MUTEX_HANDLE:
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.ReleaseMutex(_SINGLETON_MUTEX_HANDLE)
+            ctypes.windll.kernel32.CloseHandle(_SINGLETON_MUTEX_HANDLE)
+        except Exception:
+            pass
+        _SINGLETON_MUTEX_HANDLE = None
 
 
 def _terminate_proc_tree(proc: subprocess.Popen | None) -> None:
@@ -163,20 +206,49 @@ def is_local_engine_healthy(timeout: float = 2.0) -> bool:
     return False
 
 
+def _open_rotating_engine_log():
+    """Opens a size-rotated file stream (5MB x 3 backups) for engine/app.py stdout+stderr."""
+    global _ENGINE_LOG_FILE_HANDLE
+    from logging.handlers import RotatingFileHandler
+
+    if _ENGINE_LOG_FILE_HANDLE is not None:
+        try:
+            _ENGINE_LOG_FILE_HANDLE.close()
+        except Exception:
+            pass
+        _ENGINE_LOG_FILE_HANDLE = None
+
+    rotator = RotatingFileHandler(
+        ENGINE_APP_LOG,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    try:
+        if os.path.isfile(ENGINE_APP_LOG) and os.path.getsize(ENGINE_APP_LOG) >= 5 * 1024 * 1024:
+            rotator.doRollover()
+    finally:
+        rotator.close()
+
+    _ENGINE_LOG_FILE_HANDLE = open(ENGINE_APP_LOG, "a", encoding="utf-8", errors="replace")
+    return _ENGINE_LOG_FILE_HANDLE
+
+
 def start_local_engine() -> subprocess.Popen:
     logger.info("Starting local Gemma-12B inference server (engine/app.py on port 8000)...")
     cmd = [VENV_PYTHON, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", "8000", "--log-level", "warning"]
-    
+
     # Run with creation flags for background execution on Windows
     creationflags = 0
     if sys.platform == "win32":
         creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
 
+    log_stream = _open_rotating_engine_log()
     proc = subprocess.Popen(
         cmd,
         cwd=ENGINE_DIR,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log_stream,
+        stderr=subprocess.STDOUT,
         creationflags=creationflags,
     )
     return proc
@@ -303,10 +375,17 @@ def register_tunnel_with_edge(tunnel_url: str) -> bool:
         "syncKey": SYNC_KEY,
     }).encode("utf-8")
 
-    headers = {"Content-Type": "application/json", "User-Agent": "Steve-AutoWake/2.0", "x-sync-key": SYNC_KEY}
+    headers = {"Content-Type": "application/json", "User-Agent": "Steve-AutoWake/2.0"}
+    if SYNC_KEY:
+        headers["x-sync-key"] = SYNC_KEY
     jwt = _ensure_worker_jwt()
     if jwt:
         headers["Authorization"] = f"Bearer {jwt}"
+    if not SYNC_KEY and not jwt:
+        msg = "Cannot register Brain 2: missing STEVE_BRAIN_SYNC_KEY / BRAIN_SYNC_KEY and admin credentials in engine/.env."
+        logger.error(msg)
+        _write_status_log("degraded", tunnel_url, False, msg)
+        return False
 
     success = False
     for ep in REGISTER_ENDPOINTS:
@@ -424,6 +503,20 @@ def run_wake_loop():
     logger.info("=================================================================")
     logger.info("Steve Brain 2 (Local Gemma-12B) Auto-Wake Daemon Initializing")
     logger.info("=================================================================")
+
+    missing_secrets = [
+        label for label, val in (
+            ("ENGINE_SHARED_SECRET", ENGINE_SHARED_SECRET),
+            ("STEVE_BRAIN_SYNC_KEY/BRAIN_SYNC_KEY", SYNC_KEY),
+        ) if not val
+    ]
+    if missing_secrets:
+        secret_err = (
+            f"CRITICAL: Missing required engine/.env variable(s): {', '.join(missing_secrets)}. "
+            "Worker authentication and /api/system/register-brain sync will fail with HTTP 401 until configured."
+        )
+        logger.error(secret_err)
+        _write_status_log("degraded", "", False, secret_err)
 
     engine_proc = None
     cf_proc = None
@@ -547,6 +640,7 @@ def run_wake_loop():
             logger.info("Shutdown requested. Cleaning up child processes...")
             _terminate_proc_tree(cf_proc)
             _terminate_proc_tree(engine_proc)
+            _release_single_instance_lock()
             try:
                 if os.path.isfile(PID_FILE):
                     os.remove(PID_FILE)

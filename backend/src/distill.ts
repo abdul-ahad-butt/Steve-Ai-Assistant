@@ -344,8 +344,16 @@ export async function executeDistillation(options: {
   db?: any;
   kv?: any;
   engineUrl?: string;
+  engineSharedSecret?: string;
 }) {
-  const { topic, provider, mentorKeys, db, engineUrl = "http://127.0.0.1:8000" } = options;
+  const {
+    topic,
+    provider,
+    mentorKeys,
+    db,
+    engineUrl = "http://127.0.0.1:8000",
+    engineSharedSecret = "",
+  } = options;
   const providerStr = Array.isArray(provider) ? provider.join(", ") : provider;
 
   // Resolve keys from D1 user_profile if missing
@@ -426,7 +434,10 @@ export async function executeDistillation(options: {
     const cleanEngineUrl = engineUrl.replace(/\/+$/, "");
     const appendRes = await fetch(`${cleanEngineUrl}/v1/train/dataset/append`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(engineSharedSecret ? { "X-Steve-Engine-Secret": engineSharedSecret } : {}),
+      },
       body: JSON.stringify({
         pairs: distilled.training_pairs || [],
         topic,

@@ -43,6 +43,14 @@ export function timingSafeEqualStr(a: string, b: string): boolean {
   return result === 0;
 }
 
+/**
+ * Returns the shared-secret authentication header for protected Brain 2 engine requests.
+ */
+export function getEngineSecretHeader(env?: any): Record<string, string> {
+  const secret = String(env?.ENGINE_SHARED_SECRET || "").trim();
+  return secret ? { "X-Steve-Engine-Secret": secret } : {};
+}
+
 export interface SecurityAuditResult {
   isSecure: boolean;
   environment: string;

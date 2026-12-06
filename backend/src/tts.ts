@@ -6,6 +6,7 @@
 
 import { isEngineReachable, recordEngineFailure, recordEngineSuccess } from "./chat";
 import { resolveVoiceForLanguage } from "./languageEngine";
+import { getEngineSecretHeader } from "./security";
 
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 export const DEFAULT_CANONICAL_VOICE_ID = "hi-IN-MadhurNeural";
@@ -446,7 +447,7 @@ export async function synthesizeNeuralAudio(
       const timeoutId = setTimeout(() => controller.abort(), 600);
       const res = await fetch(`${engineUrl.replace(/\/+$/, "")}/api/voice/synthesize`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getEngineSecretHeader(env) },
         body: JSON.stringify({ text: clean, language, voiceId: targetVoice }),
         signal: controller.signal,
       });

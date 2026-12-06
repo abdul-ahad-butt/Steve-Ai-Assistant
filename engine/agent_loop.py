@@ -15,6 +15,8 @@ from typing import AsyncGenerator, Dict, Any, List, Optional, Set, Tuple
 from pydantic import ValidationError
 
 from tools.registry import registry, ToolCallSchema
+from llm_runtime import llm_runtime
+from system_prompt import get_steve_system_prompt
 from tools.scaffolds import (
     is_app_builder_system_prompt,
     detect_build_intent,
@@ -108,10 +110,14 @@ class AgentLoop:
         self,
         messages: List[Dict[str, str]],
         system_prompt: Optional[str] = None,
-        escalation_config: Optional[Any] = None
+        escalation_config: Optional[Any] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.6,
+        images: Optional[List[str]] = None,
     ) -> AsyncGenerator[str, None]:
         """
-        Executes the agent loop and yields typed SSE strings.
+        Executes real local LLM inference when Ollama / GGUF / Transformers is active;
+        otherwise executes the deterministic agent loop and yields typed SSE strings.
         Typed events: thought, tool_call, tool_result, token, done, error
         """
         start_time = time.time()
@@ -127,7 +133,33 @@ class AgentLoop:
         logger.info(f"Classified query '{user_query[:50]}' as: {classification}")
 
         # -------------------------------------------------------------
-        # BRANCH 1: CASUAL REQUEST
+        # PRIMARY PATH: REAL LOCAL LLM (Ollama / llama.cpp GGUF / Transformers)
+        # -------------------------------------------------------------
+        if await llm_runtime.ensure_ready(refresh_ollama=True):
+            yielded_real_tokens = False
+            fell_back = False
+            async for event in self._run_real_llm_loop(
+                messages=messages,
+                user_query=user_query,
+                classification=classification,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                images=images,
+            ):
+                if event == "__FALLBACK_TO_DETERMINISTIC__":
+                    fell_back = not yielded_real_tokens
+                    if fell_back:
+                        break
+                    continue
+                if '"type": "token"' in event or '"type":"token"' in event:
+                    yielded_real_tokens = True
+                yield event
+            if not fell_back:
+                return
+
+        # -------------------------------------------------------------
+        # BRANCH 1: CASUAL REQUEST (template_fallback only)
         # Directly answer: NO tools, NO thought block
         # -------------------------------------------------------------
         if classification == "casual":
@@ -364,10 +396,117 @@ class AgentLoop:
         yield format_sse("done", {
             "status": "success",
             "classification": "task",
+            "backend_mode": llm_runtime.get_status().get("backend_mode", "template_fallback"),
             "critique": critique,
             "escalated": needs_escalation,
             "steps_executed": step - 1,
             "observations_count": len(observations)
+        })
+        yield "data: [DONE]\n\n"
+
+    async def _run_real_llm_loop(
+        self,
+        messages: List[Dict[str, str]],
+        user_query: str,
+        classification: str,
+        system_prompt: Optional[str] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.6,
+        images: Optional[List[str]] = None,
+    ) -> AsyncGenerator[str, None]:
+        """Streams real local LLM tokens and executes local Python tool calls in standalone mode."""
+        rt_status = llm_runtime.get_status()
+        effective_sys = (system_prompt or "").strip() or get_steve_system_prompt()
+
+        if classification != "casual" and not system_prompt:
+            try:
+                from tools.memory import recall as memory_recall
+
+                recalled_data = memory_recall(query=user_query, limit=4)
+                memories = recalled_data.get("result", {}).get("memories", [])
+                if memories:
+                    mem_lines = "\n".join(f"- [{m.get('category', 'note')}] {m.get('fact', '')}" for m in memories)
+                    effective_sys += f"\n\nRelevant local memories:\n{mem_lines}"
+            except Exception:
+                pass
+
+            yield format_sse("thought", {
+                "content": f"Running live {rt_status.get('driver')} inference ({rt_status.get('model')}).",
+                "step": 1,
+            })
+
+        convo: List[Dict[str, Any]] = [{"role": "system", "content": effective_sys}]
+        for m in messages:
+            if m.get("role") != "system":
+                convo.append({"role": m.get("role", "user"), "content": m.get("content", "")})
+
+        collected_parts: List[str] = []
+        try:
+            async for chunk in llm_runtime.stream_chat(
+                convo,
+                max_tokens=max_tokens or 2048,
+                temperature=temperature,
+                images=images,
+            ):
+                collected_parts.append(chunk)
+                yield format_sse("token", {"content": chunk})
+        except Exception as exc:
+            logger.warning(f"[AGENT-LOOP] Real LLM stream interrupted: {exc}")
+            if not collected_parts:
+                yield "__FALLBACK_TO_DETERMINISTIC__"
+                return
+            yield format_sse("error", {"message": f"Local LLM stream interrupted: {exc}"})
+            yield "data: [DONE]\n\n"
+            return
+
+        full_text = "".join(collected_parts)
+
+        # Standalone local multi-hop tool support when not orchestrated externally by the Worker
+        if not system_prompt:
+            seen_calls: Set[Tuple[str, str]] = set()
+            for step in range(1, min(4, MAX_STEPS + 1)):
+                match = re.search(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", full_text)
+                if not match:
+                    break
+                try:
+                    raw_call = json.loads(match.group(1))
+                    validated = ToolCallSchema(**raw_call)
+                except Exception:
+                    break
+                if validated.tool not in getattr(self.registry, "tools", {}):
+                    break
+                sig = (validated.tool, json.dumps(validated.args, sort_keys=True))
+                if sig in seen_calls:
+                    break
+                seen_calls.add(sig)
+
+                yield format_sse("tool_call", {"tool": validated.tool, "args": validated.args, "step": step})
+                tool_out = await self.registry.execute(validated.tool, validated.args)
+                yield format_sse("tool_result", {
+                    "tool": validated.tool,
+                    "result": tool_out.get("result") if tool_out.get("success") else tool_out.get("error"),
+                    "success": tool_out.get("success", False),
+                    "step": step,
+                })
+
+                convo.append({"role": "assistant", "content": full_text})
+                convo.append({
+                    "role": "user",
+                    "content": f"[TOOL OBSERVATION for {validated.tool}]: {json.dumps(tool_out, default=str)[:4000]}\nNow answer concisely using this verified observation.",
+                })
+                follow_parts: List[str] = []
+                yield format_sse("token", {"content": "\n\n"})
+                async for chunk in llm_runtime.stream_chat(convo, max_tokens=max_tokens or 2048, temperature=temperature):
+                    follow_parts.append(chunk)
+                    yield format_sse("token", {"content": chunk})
+                full_text = "".join(follow_parts)
+
+        yield format_sse("done", {
+            "status": "success",
+            "classification": classification,
+            "backend_mode": "real_llm",
+            "driver": rt_status.get("driver", "unknown"),
+            "model": rt_status.get("model", "Gemma-4-12B-IT"),
         })
         yield "data: [DONE]\n\n"
 

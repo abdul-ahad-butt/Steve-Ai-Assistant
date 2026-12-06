@@ -29,10 +29,22 @@ export interface WorkspaceApprovalItem {
 }
 
 export class WorkspaceService {
+  private engineSharedSecret: string;
+
   constructor(
     private db: any,
-    private engineUrl: string = "http://127.0.0.1:8000"
-  ) {}
+    private engineUrl: string = "http://127.0.0.1:8000",
+    engineSharedSecret: string = ""
+  ) {
+    this.engineSharedSecret = String(engineSharedSecret || "").trim();
+  }
+
+  private getEngineHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      ...extra,
+      ...(this.engineSharedSecret ? { "X-Steve-Engine-Secret": this.engineSharedSecret } : {}),
+    };
+  }
 
   /**
    * Log an action to the D1 workspace_audit_log table
@@ -198,7 +210,7 @@ export class WorkspaceService {
       if (approval.tool === "write_workspace_file") {
         const res = await fetch(`${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/write`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: this.getEngineHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             path: payload.path || approval.target,
             content: payload.content || "",
@@ -208,7 +220,7 @@ export class WorkspaceService {
       } else if (approval.tool === "execute_command") {
         const res = await fetch(`${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/execute`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: this.getEngineHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             command: payload.command || approval.target,
           }),
@@ -302,7 +314,8 @@ export class WorkspaceService {
   ): Promise<{ success: boolean; items?: any[]; count?: number; error?: string }> {
     try {
       const res = await fetch(
-        `${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/files?path=${encodeURIComponent(path)}`
+        `${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/files?path=${encodeURIComponent(path)}`,
+        { headers: this.getEngineHeaders() }
       );
       const data = (await res.json()) as any;
 
@@ -335,7 +348,8 @@ export class WorkspaceService {
   ): Promise<{ success: boolean; content?: string; size_bytes?: number; error?: string }> {
     try {
       const res = await fetch(
-        `${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/file?path=${encodeURIComponent(path)}`
+        `${this.engineUrl.replace(/\/+$/, "")}/v1/workspace/file?path=${encodeURIComponent(path)}`,
+        { headers: this.getEngineHeaders() }
       );
       const data = (await res.json()) as any;
 

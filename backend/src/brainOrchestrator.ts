@@ -12,6 +12,7 @@
 import { AttachmentItem, ChatMessage, SteveChatOptions } from "./types";
 import { BUILTIN_SKILLS, buildMasterSystemPrompt } from "./skillsRegistry";
 import { loadEnabledD1Skills, runAutonomousToolLoop, ToolExecutionResult } from "./toolEngine";
+import { getEngineSecretHeader } from "./security";
 
 export const MAX_AUTONOMOUS_HOPS = 8;
 
@@ -752,7 +753,11 @@ async function queryBrain1(
     const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Steve-DualBrain/5.0",
+        ...getEngineSecretHeader(env),
+      },
       body: JSON.stringify({
         messages: oaiMessages,
         max_tokens: tokenBudget,
@@ -812,7 +817,11 @@ async function queryBrain2(
     const { oaiMessages, primaryImage, allImages } = prepareMessagesAndImages(messages, systemPrompt, options);
     let res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Steve-DualBrain/5.0",
+        ...getEngineSecretHeader(env),
+      },
       body: JSON.stringify({
         messages: oaiMessages,
         max_tokens: tokenBudget,
@@ -832,7 +841,11 @@ async function queryBrain2(
     if (!res || !res.ok) {
       res = await fetch(`${cleanUrl}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Steve-DualBrain/5.0",
+          ...getEngineSecretHeader(env),
+        },
         body: JSON.stringify({
           messages: oaiMessages,
           max_tokens: tokenBudget,
@@ -907,7 +920,7 @@ async function runDualBrainDeliberation(
             `Task: "${compactGoal}"\nIn 3–5 tight bullet points, outline the exact engineering/security architecture, required tools (<tool_call>), and file plan. Be concrete and brief (max 140 words).`,
         },
       ],
-      { ...options, maxTokens: 450, timeoutMs: 18000, temperature: 0.35 },
+      { ...options, maxTokens: 640, timeoutMs: 25000, temperature: 0.35 },
       "You are Brain 1 (Qwythos-9B-v2 Architect). Collaborate with Brain 2 cleanly without outputting final code yet.",
       undefined,
       env
@@ -945,7 +958,7 @@ async function runDualBrainDeliberation(
             `User Goal: "${compactGoal}"\nBrain 1 Architecture Proposal:\n${b1Plan}\n\nIn 2–4 concise bullets, validate OS/Android/hardware compatibility, edge cases, and security checks. Max 110 words.`,
         },
       ],
-      { ...options, maxTokens: 350, timeoutMs: 16000, temperature: 0.35 },
+      { ...options, maxTokens: 640, timeoutMs: 25000, temperature: 0.35 },
       "You are Brain 2 (Gemma-4-12B-IT Verifier & Hardware Specialist). Validate Brain 1's plan concisely.",
       undefined,
       env
@@ -1238,7 +1251,11 @@ export async function orchestrateChatStream(
       try {
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/5.0" },
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "Steve-DualBrain/5.0",
+            ...getEngineSecretHeader(env),
+          },
           body: JSON.stringify(bodyObj),
           signal: connectCtrl.signal,
         });

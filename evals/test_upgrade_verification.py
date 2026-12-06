@@ -391,7 +391,8 @@ console.log("App ready");
 
         with open(wake_script, "r", encoding="utf-8") as f:
             content = f.read()
-        self.assertIn("steve_brain_sync_2026", content)
+        self.assertIn("STEVE_BRAIN_SYNC_KEY", content)
+        self.assertIn("ENGINE_SHARED_SECRET", content)
         self.assertIn("brain2_gemma", content)
         self.assertIn("http://127.0.0.1:8000/health", content)
 

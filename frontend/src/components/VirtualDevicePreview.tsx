@@ -76,6 +76,46 @@ interface InteractiveSurfaceProps {
   onAndroidAction: (action: "tap" | "swipe" | "keyevent" | "text" | "refresh", payload?: Record<string, any>) => void;
 }
 
+/** Maps pointer client coordinates onto the actual object-contain rendered content box (excluding letterbox margins). */
+function mapObjectContainCoords(
+  clientX: number,
+  clientY: number,
+  imgEl: HTMLImageElement,
+  targetW: number,
+  targetH: number
+): { x: number; y: number } {
+  const rect = imgEl.getBoundingClientRect();
+  const boxW = Math.max(1, rect.width);
+  const boxH = Math.max(1, rect.height);
+  const natW = imgEl.naturalWidth > 0 ? imgEl.naturalWidth : targetW;
+  const natH = imgEl.naturalHeight > 0 ? imgEl.naturalHeight : targetH;
+  const imgRatio = natW / Math.max(1, natH);
+  const boxRatio = boxW / boxH;
+
+  let renderedW = boxW;
+  let renderedH = boxH;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (imgRatio > boxRatio) {
+    renderedW = boxW;
+    renderedH = boxW / Math.max(0.01, imgRatio);
+    offsetY = (boxH - renderedH) / 2;
+  } else {
+    renderedH = boxH;
+    renderedW = boxH * imgRatio;
+    offsetX = (boxW - renderedW) / 2;
+  }
+
+  const relX = Math.max(0, Math.min(1, (clientX - rect.left - offsetX) / Math.max(1, renderedW)));
+  const relY = Math.max(0, Math.min(1, (clientY - rect.top - offsetY) / Math.max(1, renderedH)));
+
+  return {
+    x: Math.round(relX * targetW),
+    y: Math.round(relY * targetH),
+  };
+}
+
 const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
   surface,
   mode,
@@ -92,6 +132,32 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
   const wheelDeltaAcc = useRef<number>(0);
+  const browserSurfaceRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = browserSurfaceRef.current;
+    if (!el || surface !== "browser") return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      wheelDeltaAcc.current += e.deltaY;
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => {
+        const delta = Math.max(-900, Math.min(900, Math.round(wheelDeltaAcc.current)));
+        wheelDeltaAcc.current = 0;
+        if (delta !== 0) onBrowserAction("scroll", { deltaY: delta });
+      }, 75);
+    };
+
+    el.addEventListener("wheel", handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleNativeWheel);
+      if (wheelTimerRef.current) {
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = null;
+      }
+    };
+  }, [surface, onBrowserAction]);
 
   if (surface === "app") {
     return (
@@ -112,17 +178,23 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
 
     return (
       <div
-        className="w-full flex-1 bg-[#050811] relative overflow-hidden flex items-center justify-center select-none"
-        onWheel={(e) => {
-          e.preventDefault();
-          wheelDeltaAcc.current += e.deltaY;
-          if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
-          wheelTimerRef.current = window.setTimeout(() => {
-            const delta = Math.max(-900, Math.min(900, Math.round(wheelDeltaAcc.current)));
-            wheelDeltaAcc.current = 0;
-            if (delta !== 0) onBrowserAction("scroll", { deltaY: delta });
-          }, 90);
+        ref={browserSurfaceRef}
+        tabIndex={0}
+        aria-label="Live Chromium Browser Canvas (click to focus and type)"
+        onKeyDown={(e) => {
+          if (!browserState?.active) return;
+          const specialKeys = ["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+          if (specialKeys.includes(e.key)) {
+            e.preventDefault();
+            onBrowserAction("key", { key: e.key });
+            return;
+          }
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+            e.preventDefault();
+            onBrowserAction("type", { text: e.key, submit: false });
+          }
         }}
+        className="w-full flex-1 bg-[#050811] relative overflow-hidden flex items-center justify-center select-none outline-none focus:ring-1 focus:ring-cyan-400/50"
       >
         {browserState?.screenshotBase64 ? (
           <img
@@ -130,9 +202,8 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
             alt={browserState.title || "Interactive Browser Frame"}
             draggable={false}
             onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * vpW;
-              const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * vpH;
+              browserSurfaceRef.current?.focus({ preventScroll: true });
+              const { x, y } = mapObjectContainCoords(e.clientX, e.clientY, e.currentTarget, vpW, vpH);
               onBrowserAction("click", { x, y });
             }}
             className="w-full h-full object-contain cursor-crosshair"
@@ -181,26 +252,21 @@ const InteractiveScreenContent: React.FC<InteractiveSurfaceProps> = ({
           alt={androidFrame.model || "Android Live Screen"}
           draggable={false}
           onPointerDown={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const x = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * devW);
-            const y = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * devH);
-            dragStartRef.current = { x, y };
+            dragStartRef.current = mapObjectContainCoords(e.clientX, e.clientY, e.currentTarget, devW, devH);
           }}
           onPointerUp={(e) => {
             const start = dragStartRef.current;
             dragStartRef.current = null;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const endX = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * devW);
-            const endY = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * devH);
+            const end = mapObjectContainCoords(e.clientX, e.clientY, e.currentTarget, devW, devH);
             if (!start) {
-              onAndroidAction("tap", { x: endX, y: endY });
+              onAndroidAction("tap", { x: end.x, y: end.y });
               return;
             }
-            const dist = Math.hypot(endX - start.x, endY - start.y);
+            const dist = Math.hypot(end.x - start.x, end.y - start.y);
             if (dist > 36) {
-              onAndroidAction("swipe", { x: start.x, y: start.y, endX, endY });
+              onAndroidAction("swipe", { x: start.x, y: start.y, endX: end.x, endY: end.y });
             } else {
-              onAndroidAction("tap", { x: endX, y: endY });
+              onAndroidAction("tap", { x: end.x, y: end.y });
             }
           }}
           className="w-full h-full object-contain cursor-pointer"
@@ -507,7 +573,11 @@ export const VirtualDevicePreview: React.FC<VirtualDevicePreviewProps> = ({
     [mode]
   );
 
+  const androidPollInFlightRef = useRef(false);
+
   const fetchAndroidFrame = useCallback(async () => {
+    if (androidPollInFlightRef.current) return;
+    androidPollInFlightRef.current = true;
     setAndroidBusy(true);
     try {
       const frame = await api.getDeviceScreen();
@@ -515,6 +585,7 @@ export const VirtualDevicePreview: React.FC<VirtualDevicePreviewProps> = ({
     } catch (err: any) {
       setAndroidFrame({ success: false, connected: false, error: err?.message || "Failed contacting Brain 2 ADB bridge." });
     } finally {
+      androidPollInFlightRef.current = false;
       setAndroidBusy(false);
     }
   }, []);
@@ -552,21 +623,26 @@ export const VirtualDevicePreview: React.FC<VirtualDevicePreviewProps> = ({
     }).catch(() => {});
   }, [mode, surface, browserState?.active]);
 
-  // Auto-poll Android mirror screen every 1.2s while Android Mirror tab is active
+  // Sequential in-flight-guarded ADB mirror polling while Android Mirror tab is active
   useEffect(() => {
     if (surface !== "android_mirror") return;
-    const kick = window.setTimeout(() => {
-      void fetchAndroidFrame();
-    }, 0);
-    if (!androidLiveAuto) {
-      return () => window.clearTimeout(kick);
-    }
-    const t = window.setInterval(() => {
-      void fetchAndroidFrame();
-    }, 1200);
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const pollLoop = (delayMs: number) => {
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        await fetchAndroidFrame();
+        if (!cancelled && androidLiveAuto) {
+          pollLoop(900);
+        }
+      }, delayMs);
+    };
+
+    pollLoop(0);
     return () => {
-      window.clearTimeout(kick);
-      window.clearInterval(t);
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [surface, androidLiveAuto, fetchAndroidFrame]);
 

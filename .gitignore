@@ -41,6 +41,7 @@ engine/tunnel_info.json
 dist/
 dist-ssr/
 build/
+.tmp-tests/
 
 # Logs & PIDs
 *.log

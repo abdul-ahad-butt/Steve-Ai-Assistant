@@ -260,6 +260,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   // ── Brain endpoint handlers ──────────────────────────────────────
+  const formatBrain1Reason = (rawReason?: string | null): string => {
+    const raw = String(rawReason || "").trim();
+    if (!raw) return "Not reachable";
+    if (/530|tunnel|cloudflare/i.test(raw)) {
+      return "Colab T4 session stopped or tunnel expired — re-run your Colab launcher cell";
+    }
+    return raw;
+  };
+
   const handleTestBrain1 = async () => {
     const trimmed = colabUrl.trim();
     if (!trimmed) return;
@@ -715,19 +724,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {brainTelemetry?.primaryBrain && (
-                  <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-slate-300 flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      {brainTelemetry.primaryBrain.online
-                        ? `Model: ${brainTelemetry.primaryBrain.model || "empero-ai/Qwythos-9B-v2"}${
-                            brainTelemetry.primaryBrain.gitCommit ? ` • commit ${brainTelemetry.primaryBrain.gitCommit}` : ""
-                          }`
-                        : `Reason: ${brainTelemetry.primaryBrain.reason || brainTelemetry.primaryBrain.error || "Not reachable"}`}
-                    </span>
-                    {brainTelemetry.primaryBrain.lastHeartbeat ? (
-                      <span className="text-[10px] text-cyan-300">
-                        Heartbeat: {new Date(brainTelemetry.primaryBrain.lastHeartbeat).toLocaleTimeString()}
+                  <div className="text-[11px] font-mono px-2.5 py-2 rounded-lg bg-black/35 border border-white/10 text-slate-300 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {brainTelemetry.primaryBrain.online
+                          ? `Model: ${brainTelemetry.primaryBrain.model || "empero-ai/Qwythos-9B-v2"}${
+                              brainTelemetry.primaryBrain.gitCommit ? ` • commit ${brainTelemetry.primaryBrain.gitCommit}` : ""
+                            }`
+                          : formatBrain1Reason(brainTelemetry.primaryBrain.reason || brainTelemetry.primaryBrain.error)}
                       </span>
-                    ) : null}
+                      <span className="text-[10px] text-cyan-300">
+                        Last heartbeat:{" "}
+                        {brainTelemetry.primaryBrain.lastHeartbeat
+                          ? new Date(brainTelemetry.primaryBrain.lastHeartbeat).toLocaleTimeString()
+                          : "No heartbeat recorded"}
+                      </span>
+                    </div>
+                    {!brainTelemetry.primaryBrain.online && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={handleTestBrain1}
+                          disabled={testingBrain1 || !colabUrl.trim()}
+                          className="px-2 py-1 rounded-md bg-purple-900/70 hover:bg-purple-800 border border-purple-500/40 text-purple-200 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                        >
+                          {testingBrain1 ? "Testing..." : "Test Now"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRefreshBrainTelemetry}
+                          disabled={refreshingBrains}
+                          className="px-2 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 border border-white/15 text-slate-200 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                        >
+                          {refreshingBrains ? "Refreshing..." : "Refresh Live Status"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -767,7 +799,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span>
                         {testResult1.online
                           ? `Connected — Qwythos-9B-Claude-Mythos (${testResult1.latencyMs ?? 0}ms)`
-                          : `Unreachable: ${testResult1.error || "Connection timed out"}`}
+                          : formatBrain1Reason(testResult1.error || "Connection timed out")}
                       </span>
                     </div>
                   )}

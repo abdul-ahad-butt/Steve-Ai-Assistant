@@ -902,12 +902,12 @@ def _capture_android_screen_sync(device_serial: Optional[str] = None) -> Dict[st
             from PIL import Image  # optional fast JPEG downscale for smooth tunnel streaming
 
             im = Image.open(io.BytesIO(raw_png)).convert("RGB")
-            max_w = 540
+            max_w = 720
             if im.width > max_w:
                 new_h = max(1, int(im.height * (max_w / float(im.width))))
                 im = im.resize((max_w, new_h), Image.Resampling.BILINEAR)
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=72)
+            im.save(buf, format="JPEG", quality=68)
             encoded_data_uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
         except Exception:
             encoded_data_uri = "data:image/png;base64," + base64.b64encode(raw_png).decode("ascii")

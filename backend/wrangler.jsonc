@@ -14,29 +14,13 @@
     "crons": ["0 */6 * * *"]
   },
   "vars": {
-    "ENVIRONMENT": "development",
-    "ENGINE_API_URL": "http://127.0.0.1:8000",
-    "ENGINE_URL": "http://127.0.0.1:8000",
+    "ENVIRONMENT": "production",
+    "ENGINE_API_URL": "",
+    "ENGINE_URL": "",
     "ADMIN_USERNAME": "steve_admin",
-    // Default PBKDF2 hash for password 'SteveSecure2026!' with salt 'steve_salt_edge_auth_v1'
-    // Format: hex_salt:iterations:hex_hash
-    "ADMIN_PASSWORD_HASH": "73746576655f73616c745f656467655f617574685f7631:100000:4172392044f86ddbf378d2e870ad24ce4b0dfa3515b80319af6351e3e1a4fdd1",
-    "JWT_SECRET": "steve-edge-super-secure-jwt-secret-key-32chars-minimum-needed!",
-    "TELEGRAM_BOT_TOKEN": "",
     "TELEGRAM_ALLOWED_CHAT_IDS": "",
-    "TELEGRAM_SECRET_TOKEN": "steve_webhook_guard_token_2026",
     "COLAB_QWYTHOS_API_URL": "",
     "DUAL_BRAIN_MODE": "consensus"
-  },
-  "unsafe": {
-    "bindings": [
-      {
-        "name": "API",
-        "type": "service",
-        "service": "steve-ai-assistant",
-        "environment": "production"
-      }
-    ]
   },
   "d1_databases": [
     {

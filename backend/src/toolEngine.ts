@@ -16,6 +16,7 @@ import {
   gmailSearchEmails,
   gmailSendEmail,
 } from "./gmailEngine";
+import { getEngineSecretHeader } from "./security";
 
 async function callBrain2LocalEndpoint(
   env: any,
@@ -35,7 +36,11 @@ async function callBrain2LocalEndpoint(
   try {
     const res = await fetch(`${cleanEngine}${path}`, {
       method,
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge-Bridge/5.5" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Steve-Edge-Bridge/5.5",
+        ...getEngineSecretHeader(env),
+      },
       body: method === "POST" ? JSON.stringify(payload || {}) : undefined,
       signal: ctrl.signal,
     });

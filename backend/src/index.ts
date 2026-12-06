@@ -41,7 +41,7 @@ import {
   scaffoldMultiFileProject,
 } from "./tools";
 import { synthesizeNeuralAudio } from "./tts";
-import { scrubSecrets, timingSafeEqualStr, validateEnvironmentSecurity } from "./security";
+import { scrubSecrets, timingSafeEqualStr, validateEnvironmentSecurity, getEngineSecretHeader } from "./security";
 import {
   resolveDriveWebhookUrl,
   setActiveDriveWebhookUrl,
@@ -128,6 +128,7 @@ export interface Env {
   ENVIRONMENT: string;
   ENGINE_API_URL?: string;
   ENGINE_URL?: string;
+  ENGINE_SHARED_SECRET?: string;
   ENCRYPTION_MASTER_KEY?: string;
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD_HASH: string;
@@ -680,9 +681,9 @@ const handlePostBrainConfig = async (c: any) => {
 };
 
 app.get("/api/engine/config", optionalAuth, handleGetBrainConfig);
-app.post("/api/engine/config", optionalAuth, handlePostBrainConfig);
+app.post("/api/engine/config", requireAuth, handlePostBrainConfig);
 app.get("/api/settings/brains", optionalAuth, handleGetBrainConfig);
-app.post("/api/settings/brains", optionalAuth, handlePostBrainConfig);
+app.post("/api/settings/brains", requireAuth, handlePostBrainConfig);
 
 // POST /api/brain/register & /api/system/register-brain - Zero-Touch Auto-Registration Webhook for Colab & Local Engine
 const handleBrainRegister = async (c: any) => {
@@ -700,9 +701,14 @@ const handleBrainRegister = async (c: any) => {
       body.syncKey || body.secret || c.req.header("x-sync-key") || c.req.header("x-brain-secret") || ""
     ).trim();
 
-    const expectedSyncKey = c.env.BRAIN_SYNC_KEY || "steve_brain_sync_2026";
-    if (syncKey && syncKey !== expectedSyncKey) {
-      return c.json({ error: "Unauthorized: Invalid brain sync key" }, 403);
+    const authUser = c.get("user");
+    const expectedSyncKey = String(c.env.BRAIN_SYNC_KEY || "").trim();
+    const hasValidSyncKey =
+      Boolean(syncKey) &&
+      Boolean(expectedSyncKey) &&
+      timingSafeEqualStr(syncKey, expectedSyncKey);
+    if (!authUser && !hasValidSyncKey) {
+      return c.json({ error: "Unauthorized: Valid admin JWT or matching BRAIN_SYNC_KEY is required" }, 401);
     }
 
     if (!brain || (brain !== "brain1_qwythos" && brain !== "brain2_gemma")) {
@@ -759,8 +765,8 @@ const handleBrainRegister = async (c: any) => {
   }
 };
 
-app.post("/api/brain/register", handleBrainRegister);
-app.post("/api/system/register-brain", handleBrainRegister);
+app.post("/api/brain/register", optionalAuth, handleBrainRegister);
+app.post("/api/system/register-brain", optionalAuth, handleBrainRegister);
 
 // POST /api/brain/test-endpoint & /api/brains/test - Test any brain endpoint live from edge server
 const handleTestBrainEndpoint = async (c: any) => {
@@ -795,8 +801,8 @@ const handleTestBrainEndpoint = async (c: any) => {
   }
 };
 
-app.post("/api/brain/test-endpoint", optionalAuth, handleTestBrainEndpoint);
-app.post("/api/brains/test", optionalAuth, handleTestBrainEndpoint);
+app.post("/api/brain/test-endpoint", requireAuth, handleTestBrainEndpoint);
+app.post("/api/brains/test", requireAuth, handleTestBrainEndpoint);
 
 // ═════════════════════════════════════════════════════════════════════════════
 // CENTRAL D1 DATABASE SCHEMA INITIALIZER (TIER 1 PERSISTENT STORAGE)
@@ -2313,7 +2319,11 @@ async function proxyToBrain2Engine(env: any, path: string, payload?: unknown, me
     const tid = setTimeout(() => ctrl.abort(), 30000);
     const res = await fetch(`${cleanEngine}${path}`, {
       method,
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-Edge/5.0" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Steve-Edge/5.0",
+        ...getEngineSecretHeader(env),
+      },
       body: method === "POST" ? JSON.stringify(payload || {}) : undefined,
       signal: ctrl.signal,
     });
@@ -3026,23 +3036,25 @@ app.post("/api/telegram/webhook", async (c) => {
 });
 
 // GET /api/health/brains - Real-Time Autonomous Dual-Brain Topology Prober
-app.get("/api/health/brains", async (c) => {
+app.get("/api/health/brains", optionalAuth, async (c) => {
   const fresh = c.req.query("fresh") === "1";
   const topology = await getBrainTopology(c.env, fresh);
+  const isAdmin = Boolean(c.get("user"));
   c.header("Cache-Control", "no-store, max-age=0");
   return c.json({
     mode: topology.mode,
-    brain1: topology.brain1,
-    brain2: topology.brain2,
+    brain1: isAdmin ? topology.brain1 : { ...topology.brain1, url: "" },
+    brain2: isAdmin ? topology.brain2 : { ...topology.brain2, url: "" },
     lastChecked: topology.lastChecked,
     timestamp: new Date().toISOString(),
   });
 });
 
 // GET /api/brain/live-status - Real-Time Autonomous Dual-Brain Telemetry Prober (Backwards Compatible)
-app.get("/api/brain/live-status", async (c) => {
+app.get("/api/brain/live-status", optionalAuth, async (c) => {
   const fresh = c.req.query("fresh") === "1";
   const topology = await getBrainTopology(c.env, fresh);
+  const isAdmin = Boolean(c.get("user"));
 
   let activeRoutingMode: "DUAL_BRAIN_COOPERATIVE" | "PRIMARY_COLAB_ACTIVE" | "SECONDARY_LOCAL_ACTIVE" | "CLOUD_FALLBACK" = "CLOUD_FALLBACK";
   if (topology.mode === "dual") {
@@ -3061,7 +3073,7 @@ app.get("/api/brain/live-status", async (c) => {
     primaryBrain: {
       name: topology.brain1.name,
       model: topology.brain1.model,
-      url: topology.brain1.url,
+      url: isAdmin ? topology.brain1.url : "",
       online: topology.brain1.online,
       latencyMs: topology.brain1.latencyMs,
       gitCommit: topology.brain1.gitCommit,
@@ -3074,7 +3086,7 @@ app.get("/api/brain/live-status", async (c) => {
     secondaryBrain: {
       name: topology.brain2.name,
       model: topology.brain2.model,
-      url: topology.brain2.url,
+      url: isAdmin ? topology.brain2.url : "",
       online: topology.brain2.online,
       latencyMs: topology.brain2.latencyMs,
       gitCommit: topology.brain2.gitCommit,
@@ -4668,7 +4680,7 @@ app.get("/api/workspace/files", requireAuth, async (c) => {
   const path = c.req.query("path") || ".";
   const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
-  const service = new WorkspaceService(db, engineUrl);
+  const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
   const user = (c.get("user") as any)?.username || "admin";
   const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4682,7 +4694,7 @@ app.get("/api/workspace/file", requireAuth, async (c) => {
 
   const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
-  const service = new WorkspaceService(db, engineUrl);
+  const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
   const user = (c.get("user") as any)?.username || "admin";
   const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4700,7 +4712,7 @@ app.post("/api/workspace/write", requireAuth, async (c) => {
 
     const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const service = new WorkspaceService(db, engineUrl);
+    const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
     const user = (c.get("user") as any)?.username || "admin";
     const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4732,7 +4744,7 @@ app.post("/api/workspace/execute", requireAuth, async (c) => {
 
     const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const service = new WorkspaceService(db, engineUrl);
+    const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
     const user = (c.get("user") as any)?.username || "admin";
     const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4758,7 +4770,7 @@ app.get("/api/workspace/approvals", requireAuth, async (c) => {
   const status = c.req.query("status");
   const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
-  const service = new WorkspaceService(db, engineUrl);
+  const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
   const approvals = await service.getApprovals(status);
   return c.json({ success: true, approvals: approvals || [] });
 });
@@ -4771,7 +4783,7 @@ app.post("/api/workspace/approve", requireAuth, async (c) => {
 
     const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const service = new WorkspaceService(db, engineUrl);
+    const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
     const user = (c.get("user") as any)?.username || "web_admin";
     const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4791,7 +4803,7 @@ app.post("/api/workspace/reject", requireAuth, async (c) => {
 
     const engineUrl = await resolveWorkspaceEngineUrl(c.env);
     const db = c.env.DB || (c.env as any).STEVE_DB;
-    const service = new WorkspaceService(db, engineUrl);
+    const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
     const user = (c.get("user") as any)?.username || "web_admin";
     const ip = c.req.header("cf-connecting-ip") || c.req.header("x-forwarded-for") || "";
 
@@ -4808,7 +4820,7 @@ app.get("/api/workspace/audit", requireAuth, async (c) => {
   const action = c.req.query("action");
   const engineUrl = await resolveWorkspaceEngineUrl(c.env);
   const db = c.env.DB || (c.env as any).STEVE_DB;
-  const service = new WorkspaceService(db, engineUrl);
+  const service = new WorkspaceService(db, engineUrl, c.env.ENGINE_SHARED_SECRET);
   const logs = await service.getAuditLogs(limit, action);
   return c.json({ success: true, logs: logs || [] });
 });
@@ -4833,7 +4845,7 @@ app.get("/api/evals/results", requireAuth, async (c) => {
       });
     }
     const res = await fetch(`${engineUrl}/v1/evals/results`, {
-      headers: { "User-Agent": "Steve-Edge-Backend/2.0" },
+      headers: { "User-Agent": "Steve-Edge-Backend/2.0", ...getEngineSecretHeader(c.env) },
     });
     if (res.status === 530 || res.status === 502 || res.status === 503) {
       markBrainOffline("brain2", true, c.env);
@@ -4950,6 +4962,7 @@ app.post("/api/train/distill", requireAuth, async (c) => {
       db,
       kv: c.env.KV_MEMORY,
       engineUrl,
+      engineSharedSecret: c.env.ENGINE_SHARED_SECRET,
     });
 
     return c.json(result);
@@ -4968,7 +4981,9 @@ app.get("/api/train/dataset", requireAuth, async (c) => {
         data: { total_pairs: 4, topics_count: 4, status: "Engine offline (cached stats)", offline: true },
       });
     }
-    const res = await fetch(`${engineUrl}/v1/train/dataset/stats`);
+    const res = await fetch(`${engineUrl}/v1/train/dataset/stats`, {
+      headers: getEngineSecretHeader(c.env),
+    });
     if (res.status === 530 || res.status === 502 || res.status === 503) {
       markBrainOffline("brain2", true, c.env);
     }
@@ -5309,6 +5324,8 @@ app.get("/api/brain/telemetry", requireAuth, async (c) => {
     }, 500);
   }
 });
+
+export { app };
 
 export default {
   fetch: app.fetch,

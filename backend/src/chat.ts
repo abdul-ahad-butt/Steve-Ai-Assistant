@@ -6,6 +6,7 @@
  */
 
 import { ChatMessage, SteveChatOptions } from "./types";
+import { getEngineSecretHeader } from "./security";
 
 export const CORE_12_DOMAINS = [
   "Full Stack Development",
@@ -475,7 +476,8 @@ export async function queryLocalGemma(
   engineUrl: string,
   messages: ChatMessage[],
   options: SteveChatOptions,
-  systemPrompt: string
+  systemPrompt: string,
+  env?: any
 ): Promise<string> {
   const cleanUrl = engineUrl.replace(/\/+$/, "");
   const ctrl = new AbortController();
@@ -483,7 +485,7 @@ export async function queryLocalGemma(
   try {
     const res = await fetch(`${cleanUrl}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0", ...getEngineSecretHeader(env) },
       body: JSON.stringify({
         messages: [{ role: "system", content: systemPrompt }, ...messages.filter((m) => m.role !== "system")],
         temperature: options.temperature ?? 0.7,
@@ -517,7 +519,8 @@ export async function queryColabQwythos(
   colabUrl: string,
   messages: ChatMessage[],
   options: SteveChatOptions,
-  systemPrompt: string
+  systemPrompt: string,
+  env?: any
 ): Promise<string> {
   const cleanUrl = colabUrl.replace(/\/+$/, "");
   const controller = new AbortController();
@@ -532,7 +535,7 @@ export async function queryColabQwythos(
 
     const res = await fetch(`${cleanUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0" },
+      headers: { "Content-Type": "application/json", "User-Agent": "Steve-DualBrain/3.0", ...getEngineSecretHeader(env) },
       body: JSON.stringify({
         messages: oaiMessages,
         max_tokens: options.maxTokens ?? 2048,
