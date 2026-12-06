@@ -235,7 +235,7 @@ def _open_rotating_engine_log():
 
 
 def start_local_engine() -> subprocess.Popen:
-    logger.info("Starting local Gemma-12B inference server (engine/app.py on port 8000)...")
+    logger.info("Starting local Qwen2.5-Coder-7B inference server (engine/app.py on port 8000)...")
     cmd = [VENV_PYTHON, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", "8000", "--log-level", "warning"]
 
     # Run with creation flags for background execution on Windows

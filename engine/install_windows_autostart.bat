@@ -17,7 +17,7 @@ set "WAKE_SCRIPT=%SCRIPT_DIR%\wake_gemma_brain2.py"
 
 if not exist "%SOURCE_VBS%" goto :source_not_found
 
-echo [1/4] Stopping stale daemons & cleaning duplicate legacy auto-start entries...
+echo [1/4] Stopping stale daemons ^& cleaning duplicate legacy auto-start entries...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -like '*wake_gemma_brain2.py*' -or $_.CommandLine -like '*uvicorn app:app*' -or $_.CommandLine -like '*cloudflared*127.0.0.1:8000*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SteveBrain2AutoWake' -ErrorAction SilentlyContinue; if (Test-Path $env:TARGET_VBS) { Remove-Item -Force -Path $env:TARGET_VBS -ErrorAction SilentlyContinue }"
 
 echo [2/4] Registering single clean logon trigger (Scheduled Task: SteveBrain2AutoWake)...
@@ -51,7 +51,7 @@ exit /b 1
 
 :step_launch
 echo [4/4] Launching Steve Brain 2 silently in the background...
-wscript.exe "%SOURCE_VBS%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Start-ScheduledTask -TaskName 'SteveBrain2AutoWake' -ErrorAction Stop } catch { Start-Process -FilePath 'wscript.exe' -ArgumentList ([char]34 + $env:SOURCE_VBS + [char]34) -WorkingDirectory $env:SCRIPT_DIR -WindowStyle Hidden }"
 echo [DONE] Daemon started! Check engine\wake_gemma.log and engine\brain2_status.log.
 echo.
 echo =====================================================================
